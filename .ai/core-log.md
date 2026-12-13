@@ -1217,3 +1217,36 @@ The idle work is done; what follows from it is mostly about the scan path and ab
 - User Test: NOT RUN
 
 ---
+
+## 40 COMMIT Unreleased 2026-12-13T16:22:43-07:00
+
+#### Coming From:
+
+Unreleased ec0ea30
+
+#### Purpose:
+
+Make `wifi scan` stop being able to keep the machine from idling, which was the one poll loop left after entry 39.
+
+#### Outcome:
+
+Both scan callers now block, and finding out why the first attempt was not enough uncovered a regression that entry 39 had introduced and that the measurements at the time could not see. The scan work itself is the smaller half. A scan is executed by the net task, which is where `controller.scan_n` runs and where the result actually lands, but both callers polled for it instead: the kernel builtin spun on `scan_state()` calling `yield_now()`, and `/bin/wifi` waited by calling `yield_now()` a hardcoded 80,000 times, which is a delay whose duration is a property of the scheduler rather than of the clock. Completion now signals an event. `kernel/src/scheduler/mod.rs` keeps an event table as a waiter list plus a per-event generation under one mutex, `wait_event_timeout` checks the generation and registers the waiter under that same lock so a completion arriving between the request and the wait is reported instead of awaited, and the waiter also registers a deadline in the sleepers so a scan that never answers cannot hang the caller. `wake_event` is called from the net task on both the done and the error path, because a caller that only woke on success would sit out its whole timeout on exactly the failure it most wants to report. The lock order is EVENTS then SLEEPERS then SCHED, and it is written into the source because a timed event wait holds all three at once while it parks. `/bin/wifi` now sleeps 50 ms between polls, which is 20 syscalls a second instead of 80,000 context switches. Then the regression. Verifying the scan on the board kept producing `[sched] current was 31 but the CPU is on 14's stack - correcting`, and `/proc/tasks` showed a `/bin/sh` and a child both permanently `ready` and neither ever finishing, with the child at roughly 1088 bytes of stack used, so it had never really run. Two tasks leaked per affected command. Bisection, not reading, found the cause: entry 38's firmware ran the same sequences and left a clean table with `/bin/sh` correctly `blocked`; entry 39's firmware wedged on the same sequences with `sched_repaired` at 2; and reverting exactly one line -- the `set_need_resched()` that entry 39 added to `unblock_task` -- removed the wedge while keeping all the scan work, with `sched_repaired` back to 0 across repeated commands, two scans and a background job. The line was an optimisation, since a woken task otherwise waits for the running task's slice to expire, and it turns out to have bought nothing measurable: 545 context switches per second and 99.8% of ticks on the idle task with it, 545 and 99.9% without. So it is removed and `unblock_task` only marks the task ready. The mechanism connecting the request to a stale current-task value is not proven and is written down as unproven rather than guessed at, with the reproduction sequence and the `sched_repaired` counter left in the source commentary for whoever revisits it. Measured after the change, with a scan and a background job on an otherwise idle console: 1705 of 1707 ticks on the idle task, 545 context switches per second, 100.0 Hz tick, which is indistinguishable from an idle machine that never scanned. Both scan callers were exercised and both return results, each finding the same access points, and the panel still comes up with its six bands on every flash. Two process mistakes are worth recording because both produced confident wrong conclusions. The first was taking a measurement through a fabricated counter, which is now twice in two entries: `wifi scan` "hanging" was the console's output arriving after my read window had closed, and the machine had executed every queued command. The second was inferring a task leak's shape from `/proc/tasks` snapshots alone, when the per-task switch counter added in entry 39 was what made the wedge legible -- a task switched thousands of times while never running. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at forty of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values. `API-016` and `API-017` were added to the reference with their index and routing entries, and the set still parses as YAML at 81 records with no duplicate ids.
+
+#### Next Steps:
+
+The board now idles after everything it can currently do, so the remaining work is capability rather than behaviour. The largest is the display: `co5300.rs` rebuilt on the SPI peripheral against a wire shape that is known good, with a rectangle blit and a framebuffer interface behind it and DMA for the pixels, because the bit-banged path is seconds per frame and cannot become a console. Tied to it is the panel seat, which is where a watch actually needs a shell. On the network side the board is still running on the placeholder credentials, so it is associated with nothing; one `wifi connect` writes real credentials to NVS and would let SSH and Reticulum be exercised on this build, and `yogurt` is visible from the scan at around -40 dBm. Two smaller debts remain from the scheduler work: `/proc/stat` still reports system time as zero because only idle-versus-busy is distinguished, and the `vfs` blocking-acquire path in `kernel/src/vfs/mod.rs` still spins with `yield_now()` while waiting for a contended lock, which is the same shape this cycle removed from the scan path and would be worth converting to the event it now has available.
+
+#### Files Modified:
+
+- kernel/src/drivers/wifi.rs
+- kernel/src/scheduler/mod.rs
+- kernel/src/shell/commands/mod.rs
+- userland/apps/src/bin/wifi.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use libc::{arg, close, ioctl, open, println, read, uptime_ms, yield_now};
+use libc::{arg, close, ioctl, open, println, read, sleep_ms, uptime_ms};
 
 const O_RDONLY: u32 = 1;
 const WLAN_CONNECT: u32 = 1;
@@ -120,9 +120,13 @@ fn cmd_scan() -> i32 {
             println!("wifi: scan timeout");
             return 1;
         }
-        for _ in 0..80_000 {
-            yield_now();
-        }
+        // A real sleep, not the hardcoded 80,000 yields this used to do. Those
+        // yields were a delay written by guesswork: they kept this process
+        // runnable for however long 80,000 context switches take, competing with
+        // everything else on the board, and their duration depended on the
+        // scheduler rather than on the clock. Syscall 50 blocks here, so twenty
+        // polls a second cost twenty syscalls and no spinning.
+        sleep_ms(50);
     }
 }
 

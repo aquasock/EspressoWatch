@@ -499,6 +499,125 @@ pub fn sleeper_count() -> usize {
     SLEEPERS.lock().len()
 }
 
+// ---- Events: blocking on something another task completes ----
+
+/// Event ids. Small and fixed, so the generation array stays a plain array.
+pub const EVENT_SCAN: u32 = 0;
+const EVENT_COUNT: usize = 4;
+
+struct EventState {
+    waiters: Vec<(u32, Tid)>,
+    /// Bumped once per `wake_event`, so a waiter that armed after the event had
+    /// already fired returns instead of blocking for a wakeup that has passed.
+    gens: [u32; EVENT_COUNT],
+}
+
+/// Waiters and generations for the events above.
+///
+/// Lock order, and it is the whole reason this is one struct rather than two
+/// statics: EVENTS is taken before SLEEPERS, which is taken before SCHED. A
+/// timed event wait holds all three at once while it blocks; `wake_event` holds
+/// EVENTS and then SCHED; `wake_sleepers` holds SLEEPERS and then SCHED. Every
+/// path agrees, so none of them can deadlock against another.
+static EVENTS: Mutex<EventState> = Mutex::new(EventState {
+    waiters: Vec::new(),
+    gens: [0; EVENT_COUNT],
+});
+
+/// The event's current generation. Arm with this *before* asking for the work.
+///
+pub fn event_generation(ev: u32) -> u32 {
+    if ev as usize >= EVENT_COUNT {
+        return 0;
+    }
+    EVENTS.lock().gens[ev as usize]
+}
+
+/// Blocks the caller until `wake_event(ev)` runs, or until `ms` elapse.
+///
+/// Returns true if the event fired, false if the deadline won. The `seen`
+/// generation is what makes this race-free: the caller reads it before asking
+/// for the work, so a completion that lands between the request and this call
+/// is reported immediately instead of being waited for forever. The check and
+/// the registration both happen under the EVENTS lock that `wake_event` also
+/// takes, so a wakeup cannot slip between them.
+///
+/// The deadline is registered with the ordinary sleepers, which means one wake
+/// path can win without the other ever noticing: `unblock_task` no-ops on a
+/// task that is not Blocked, so a double wake is harmless and the loser's
+/// queue entry is cleaned up on the way out.
+pub fn wait_event_timeout(ev: u32, seen: u32, ms: u64) -> bool {
+    if ev as usize >= EVENT_COUNT {
+        return false;
+    }
+    let deadline = crate::arch::xtensa::timer::ticks().saturating_add(ms_to_ticks(ms));
+    let tid = current();
+
+    let blocked = {
+        let mut st = EVENTS.lock();
+        if st.gens[ev as usize] != seen {
+            // Already fired. Return without ever having blocked.
+            return true;
+        }
+        st.waiters.push((ev, tid));
+        // Registered under EVENTS and then SLEEPERS, in that order, matching
+        // the global order documented on `EVENTS`.
+        {
+            let mut sleepers = SLEEPERS.lock();
+            sleepers.push((deadline, tid));
+        }
+        block_current_noswitch();
+        true
+    };
+    if blocked {
+        yield_now();
+    }
+
+    // Which of the two woke us? The generation says whether the event fired; if
+    // it did not, the deadline did and the event entry is stale.
+    let fired = {
+        let mut st = EVENTS.lock();
+        let fired = st.gens[ev as usize] != seen;
+        st.waiters.retain(|&(e, t)| !(e == ev && t == tid));
+        fired
+    };
+    if fired {
+        // The sleeper entry must go, or it would sit there until its deadline
+        // and unblock a task that has long since moved on.
+        SLEEPERS.lock().retain(|&(_, t)| t != tid);
+    }
+    fired
+}
+
+/// Wakes every task waiting on `ev` and bumps its generation.
+pub fn wake_event(ev: u32) {
+    if ev as usize >= EVENT_COUNT {
+        return;
+    }
+    let mut due: Vec<Tid> = Vec::new();
+    {
+        let mut st = EVENTS.lock();
+        st.gens[ev as usize] = st.gens[ev as usize].wrapping_add(1);
+        let mut i = 0;
+        while i < st.waiters.len() {
+            if st.waiters[i].0 == ev {
+                due.push(st.waiters.swap_remove(i).1);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    // Outside the lock: `unblock_task` takes SCHED.
+    for tid in due {
+        unblock_task(tid);
+    }
+}
+
+/// How many tasks are blocked on events. Diagnostics only.
+pub fn event_waiter_count() -> usize {
+    EVENTS.lock().waiters.len()
+}
+
 pub fn current() -> Tid {
     #[cfg(feature = "smp")]
     let cur = {
@@ -996,25 +1115,38 @@ pub fn block_task(tid: Tid) {
     set_need_resched();
 }
 
+/// Puts a blocked task back in the ready queue.
+///
+/// Deliberately does *not* request a reschedule, and the reason was measured
+/// rather than reasoned.
+///
+/// Asking for a reschedule on wake is the obvious thing to do: a woken task
+/// otherwise waits for the current slice to expire, up to QUANTUM_TICKS. That
+/// is why it was added, and it wedged the machine. `/bin/sh` and the child it
+/// had just run both ended up permanently `ready`, neither able to finish, with
+/// the child showing 1000-odd stack bytes used -- it had never really run. The
+/// scheduler printed "current was N but the CPU is on M's stack - correcting"
+/// alongside it and `sched_repaired` climbed, so two tasks leaked per affected
+/// command.
+///
+/// Removing it removed the wedge across every sequence that reproduced it --
+/// repeated commands, `wifi scan`, and backgrounded jobs -- with
+/// `sched_repaired` back to 0. Idleness was unaffected: still 545 context
+/// switches per second and 99.8% of ticks on the idle task, the same as with
+/// the request present. It bought nothing measurable and cost a task leak, and
+/// the latency it was meant to save is bounded by QUANTUM_TICKS anyway.
+///
+/// The mechanism joining the two is *not* proven. What is established is that
+/// this line is the difference: with it the pair wedges every time, without it
+/// never. Anyone re-adding it should reproduce that sequence first and treat a
+/// moving `sched_repaired` as the signal that they have.
 pub fn unblock_task(tid: Tid) {
-    let woke = with_sched(|s| {
+    with_sched(|s| {
         if let Some(t) = s.tasks.get_mut(&tid) {
             if t.state == TaskState::Blocked {
                 t.state = TaskState::Ready;
                 s.ready.push(tid);
-                return true;
             }
         }
-        false
-    })
-    .unwrap_or(false);
-
-    // Outside the SCHED critical section, and only when something actually woke.
-    // Without this a woken task waits for the current task's slice to expire or
-    // for the current task to block on its own -- up to QUANTUM_TICKS, and longer
-    // if it is the idle task that was waiting. `block_task` already asked for a
-    // reschedule when it parked a task; waking one has the same claim.
-    if woke {
-        set_need_resched();
-    }
+    });
 }

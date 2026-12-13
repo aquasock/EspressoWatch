@@ -115,6 +115,14 @@ pub fn request_scan() {
 pub fn scan_state() -> u8 {
     SCAN_STATE.load(Ordering::Acquire)
 }
+
+/// The scan event's generation. Read it *before* calling `request_scan`, then
+/// pass it to `scheduler::wait_event_timeout`, so a scan that finishes before
+/// the caller gets around to waiting is reported immediately instead of being
+/// waited for until the timeout expires.
+pub fn scan_generation() -> u32 {
+    crate::scheduler::event_generation(crate::scheduler::EVENT_SCAN)
+}
 pub fn scan_results() -> Vec<ApInfo> {
     SCAN_RESULTS.lock().clone()
 }
@@ -432,11 +440,21 @@ fn process_wifi_cmd(controller: &mut WifiController<'static>, wc: WifiCmd) -> bo
                     *SCAN_DIAG.lock() =
                         alloc::format!("{} of {} APs in {} ms", found, total, ms);
                     SCAN_STATE.store(SCAN_DONE, Ordering::Release);
+                    // Wake whoever is blocked on this scan. Signalled from here,
+                    // where the result actually lands, rather than leaving the
+                    // caller to poll the state word: a caller that polls stays
+                    // runnable, so `wifi scan` was enough to keep the idle task
+                    // from ever running and to push /proc/loadavg to 6.
+                    crate::scheduler::wake_event(crate::scheduler::EVENT_SCAN);
                 }
                 Err(e) => {
                     let ms = uptime_ms().saturating_sub(t0);
                     *SCAN_DIAG.lock() = alloc::format!("error {:?} after {} ms", e, ms);
                     SCAN_STATE.store(SCAN_ERROR, Ordering::Release);
+                    // The error path must wake too. A caller that only wakes on
+                    // success would sit out its whole timeout on every failure,
+                    // and the failure is exactly when a prompt is most wanted.
+                    crate::scheduler::wake_event(crate::scheduler::EVENT_SCAN);
                 }
             }
             let _ = controller.connect();

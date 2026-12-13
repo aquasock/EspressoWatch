@@ -515,17 +515,24 @@ fn cmd_wifi(args: &[&str]) -> i32 {
         }
         ["scan"] | ["list"] => {
             emit_line("Scanning for networks (briefly drops the Wi-Fi link)...");
+            // Arm before requesting. The scan is executed by the net task and
+            // signals an event when the result lands, so this task blocks out of
+            // the ready queue instead of polling the state word -- polling kept
+            // it runnable, which kept the idle task from ever running, and a scan
+            // left /proc/loadavg at 6 and idle_ticks frozen until reset.
+            let seen = wifi::scan_generation();
             wifi::request_scan();
-            let start = timer::uptime_ms();
-            while wifi::scan_state() == wifi::SCAN_RUNNING {
-                if timer::uptime_ms().saturating_sub(start) > 20_000 {
-                    eprint_line(&format!(
-                        "wifi: scan timed out [diag: {}]",
-                        wifi::scan_diag()
-                    ));
-                    return 1;
-                }
-                scheduler::yield_now();
+            let fired = crate::scheduler::wait_event_timeout(
+                crate::scheduler::EVENT_SCAN,
+                seen,
+                20_000,
+            );
+            if !fired || wifi::scan_state() == wifi::SCAN_RUNNING {
+                eprint_line(&format!(
+                    "wifi: scan timed out [diag: {}]",
+                    wifi::scan_diag()
+                ));
+                return 1;
             }
             if wifi::scan_state() == wifi::SCAN_ERROR {
                 eprint_line(&format!("wifi: scan failed [diag: {}]", wifi::scan_diag()));

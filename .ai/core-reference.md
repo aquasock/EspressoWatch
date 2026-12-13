@@ -145,6 +145,8 @@ rules:
 | Where must a socket wait for data | `API-008` |
 | Is the systimer tick frozen, and why does the CPU never idle | `API-014` |
 | Why does a program that sleeps still burn CPU | `API-015` |
+| How does one task wait for another to finish | `API-016` |
+| Why do two tasks wedge in `ready` and never exit | `API-017` |
 | Why does a UDP send fail when nothing was bound | `API-009` |
 | How is a frozen board inspected without a debug probe | `TOL-004` |
 | Why must a full flash dump never be committed | `TOL-005` |
@@ -256,6 +258,8 @@ DEV-006: "The BMP581 answers at I2C 0x47 with chip id 0x50; chip id is register 
 API-013: "A boot step that runs longer than the watchdog timeout must feed it, because the RTC watchdog fires at 10 s and reboots the board; the espfs format loop erases roughly a thousand sectors and sits ahead of the first feed in the boot sequence, so without a feed inside the loop a board that needs to format boot-loops forever"
 API-014: "The systimer tick runs at 100 Hz and preempts correctly: a non-yielding userland loop keeps running while the console answers. What looked like a frozen tick was a fabricated /proc/interrupts, which derived the systimer count as uptime_ms / 10 and so printed a healthy rate regardless. The real defect is that five kernel tasks poll with yield instead of blocking, so the idle task is never scheduled, idle_ticks stays 0 and the CPU performs about 33,000 context switches per second"
 API-015: "Yield is not waiting: a loop on the clock that yields keeps the task in the ready queue, so the idle task never runs and the CPU never sleeps. Waiting is a deadline queue -- park the task out of the ready queue and let the tick put it back -- which took this board from 33,400 context switches per second and 0% idle to 545 and 99.8%, and userland reaches it as Sleep (50)"
+API-016: "Waiting for another task to finish is a generation-armed event, not a poll of a state word: the waiter reads the event generation before asking for the work and blocks, and the producer bumps it from where the result lands. A polling waiter stays in the ready queue, so the idle task never runs -- one `wifi scan` at 80,000 yields was enough to pin loadavg at 6 and freeze idle_ticks"
+API-017: "Requesting a reschedule from unblock_task wedges the scheduler: two tasks sit permanently ready, neither finishes, the child never really runs, and preempt_switch starts printing `current was N but the CPU is on M's stack` while sched_repaired climbs. It bought nothing measurable -- 545 switches per second and 99.9% idle either way -- so unblock_task only marks the task Ready"
 ```
 
 ---
@@ -1455,6 +1459,37 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "userland/apps/src/bin/sh.rs: the read loop that used to yield on an empty read"
     - "Measurement on this bench 2026-12-13 (core-log entry 39)"
   verification: "Measured before and after on the watch, idle console, 15 to 17 s windows either side. Before: 33,400 context switches per second, idle_ticks 0, /proc/loadavg 5.00. After: 545 switches per second, idle_ticks 1704 of 1707 ticks (99.8%), loadavg 3.00 momentarily and 1.00 when nothing else is up. The tick was 99.99 Hz in the same window, so the change did not trade timer accuracy for idleness. Functionality was checked rather than assumed: `time sleep 2` reports 2.021 s real with 0.000 s user and system, `uname -a`, `ls /`, `ps` and `cat /proc/tasks` all answer, and /proc/tasks shows every periodic task blocked with idle doing the switching. A residual defect was also found and recorded rather than hidden: a `wifi scan` that never completes leaves the scan path polling, after which loadavg climbs to 6 and idle_ticks stops advancing until reset."
+
+- record_id: API-016
+  kind: EXTERNAL
+  topic_id: API
+  title: "Waiting on another task is a generation-armed event, not a state poll"
+  status: VERIFIED
+  verified_date: 2026-12-13
+  statement: "When one task must wait for another to finish something, the waiter blocks on an event whose generation it read *before* asking for the work. kernel/src/scheduler/mod.rs keeps EVENTS as a waiter list plus a per-event generation under one Mutex; wait_event_timeout(ev, seen, ms) checks the generation and registers the waiter under that same lock, so a completion landing between the request and the wait is reported immediately instead of being waited for. wake_event(ev) bumps the generation and wakes the waiters. The waiter is also registered in SLEEPERS with a deadline, which gives the wait a bound; whichever path wakes it, the loser's queue entry is cleaned up on the way out."
+  consequence: "Polling a state word is the natural alternative and it is wrong here for a reason that is not about latency: a polling task stays in the ready queue, so the idle task never runs and the CPU cannot sleep. Both `wifi scan` callers did exactly that -- the kernel builtin spun on scan_state() with yield_now() and /bin/wifi called yield_now() a hardcoded 80,000 times as a delay -- and a single scan was enough to pin /proc/loadavg at 6 and stop idle_ticks advancing until reset. Completion is now signalled from the net task, which is where the scan result actually lands, and both callers block. The lock order this depends on is EVENTS then SLEEPERS then SCHED, because a timed event wait holds all three while it parks; wake_event holds EVENTS then SCHED and wake_sleepers holds SLEEPERS then SCHED, so every path agrees and none can deadlock with another. The 80,000-yield pattern is worth recognising wherever it appears: it is a delay whose duration is a property of the scheduler rather than of the clock, and it cannot be reasoned about."
+  sources:
+    - "kernel/src/scheduler/mod.rs: EVENTS, event_generation, wait_event_timeout, wake_event"
+    - "kernel/src/drivers/wifi.rs: scan_generation, and the wake_event calls on the DONE and ERROR paths"
+    - "kernel/src/shell/commands/mod.rs: the scan builtin that now blocks"
+    - "userland/apps/src/bin/wifi.rs: sleep_ms(50) replacing the 80,000 yields"
+    - "Measurement on this bench 2026-12-13 (core-log entry 40)"
+  verification: "Measured on the watch. Before, a scan left /proc/loadavg at 6 and idle_ticks frozen. After, with the scan then a background job on an otherwise idle console, 1705 of 1707 ticks landed on the idle task (99.9%) at 545 context switches per second, which is the same as with no scan at all, and the tick held 100.0 Hz. Both callers were exercised and both print results: the kernel builtin and /bin/wifi each found the same six access points. `sched_repaired` stayed 0 across repeated scans, foreground and background."
+
+- record_id: API-017
+  kind: EXTERNAL
+  topic_id: API
+  title: "Requesting a reschedule from unblock_task wedges the scheduler's notion of who is running"
+  status: VERIFIED
+  verified_date: 2026-12-13
+  statement: "Adding `set_need_resched()` to kernel/src/scheduler/mod.rs's unblock_task makes the machine wedge. The symptom is two tasks permanently in state `ready` -- `/bin/sh` and the child it had just run -- neither of which ever finishes, with the child reporting roughly 1000 bytes of stack used, so it had never really executed. Alongside them the scheduler prints `current was N but the CPU is on M's stack - correcting` and the sched_repaired counter climbs. Removing that one line removes the wedge entirely."
+  consequence: "The request is the obvious optimisation, because a task woken by `unblock_task` otherwise waits for the running task's slice to expire, up to QUANTUM_TICKS = 5. It is not worth it: with the request present idleness measured 545 context switches per second and 99.8% of ticks on the idle task, and without it 545 and 99.9%, so it bought nothing measurable and cost a task leak of two tasks per affected command. `unblock_task` therefore only moves the task to Ready and pushes it on the ready queue. The mechanism joining the request to the stale current-task value is not proven, and that is stated rather than guessed: what is established is that the line is the difference, reproduced across repeated commands, `wifi scan` and backgrounded jobs. Anyone re-adding it should reproduce those sequences and treat a moving `sched_repaired` as the signal."
+  sources:
+    - "kernel/src/scheduler/mod.rs: unblock_task and the note above it"
+    - "kernel/src/scheduler/mod.rs: preempt_switch, the stack-ownership repair and REPAIRED"
+    - "kernel/src/scheduler/process.rs: the nested-trap note, which is the other known cause of a stale current"
+    - "Measurement on this bench 2026-12-13 (core-log entry 40)"
+  verification: "Established by bisection on the board rather than by reading. The entry-38 firmware ran the same sequence -- four commands, then `wifi scan` -- and left a clean task table every time, with /bin/sh correctly `blocked`. The entry-39 firmware, which added the request, wedged a `/bin/sh` and child pair on the same sequence with sched_repaired at 2. Reverting only the request, on an otherwise identical build including the scan event work, produced a clean table with sched_repaired 0 across repeated commands, two scans and a background job."
 
 ```
 
