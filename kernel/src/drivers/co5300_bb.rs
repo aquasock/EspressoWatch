@@ -51,6 +51,22 @@ const PANEL_COL_OFFSET: u16 = 22;
 /// one. A static image can afford it.
 const BIT_DELAY: u32 = 2;
 
+/// Counts transitions on the panel's tearing-effect line, GPIO 6.
+fn te_edges() -> u32 {
+    use crate::drivers::gpio as g;
+    let _ = g::configure(6, g::PinMode::Input);
+    let mut last = g::read(6).unwrap_or(false);
+    let mut e = 0u32;
+    for _ in 0..600_000u32 {
+        let now = g::read(6).unwrap_or(false);
+        if now != last {
+            e += 1;
+            last = now;
+        }
+    }
+    e
+}
+
 #[inline(always)]
 fn idle() {
     for _ in 0..BIT_DELAY {
@@ -139,6 +155,12 @@ pub fn run(colours: &[u16]) {
     set(PIN_RST, true);
     delay_ms(200);
 
+    // DECISIVE TEST: turn the tearing-effect output OFF before anything else and
+    // measure it. TE is currently pulsing because the previous firmware enabled
+    // it and the panel has never been reset, so a pulsing TE proves nothing
+    // about whether OUR bytes arrive. If TE stops after this command, our
+    // commands reach the controller; if it keeps pulsing, not one byte of ours
+    // has ever landed and every conclusion drawn from TE so far is void.
     // Software reset, because the hardware reset line cannot be relied on.
     //
     // The pin self-test above reports GPIO 37 stuck high: it never drives low,
@@ -207,12 +229,19 @@ pub fn run(colours: &[u16]) {
     while y < DRAW_H {
         let idx = (y as usize * bars) / DRAW_H as usize;
         let c = colours[core::cmp::min(idx, bars - 1)];
+        // HIGH byte first, then low.
+        //
+        // Observed: a build sending pure red (0xF800) as low-then-high came out
+        // dark green, which is 0x00F8 -- the same two bytes assembled the other
+        // way round. So this controller takes the byte it receives FIRST as the
+        // high byte, and the usual "low byte first" note in the source project
+        // describes the SPI peripheral's byte order, not the wire order.
         let lo = (c & 0xFF) as u8;
         let hi = (c >> 8) as u8;
         let mut x = 0u16;
         while x < DRAW_W {
-            byte(lo);
             byte(hi);
+            byte(lo);
             x += 1;
         }
         y += 1;
@@ -241,6 +270,29 @@ pub fn pin_selftest() {
             hi as u8,
             lo as u8,
             if hi && !lo { "DRIVES" } else { "STUCK" }
+        );
+    }
+    // Raw register check, bypassing this kernel's gpio reader entirely: if the
+    // two disagree, the read-back is what is broken and not the pad.
+    const GPIO_IN1: usize = 0x6000_4000 + 0x0040;
+    const GPIO_ENABLE1: usize = 0x6000_4000 + 0x002C;
+    const IO_MUX37: usize = 0x6000_9000 + 0x04 + 37 * 4;
+    let _ = gpio::configure(PIN_RST, gpio::PinMode::Output);
+    let _ = gpio::write(PIN_RST, false);
+    unsafe {
+        let in1 = core::ptr::read_volatile(GPIO_IN1 as *const u32);
+        let en1 = core::ptr::read_volatile(GPIO_ENABLE1 as *const u32);
+        let mux = core::ptr::read_volatile(IO_MUX37 as *const u32);
+        println!(
+            "[bb] raw pin37: in1={:#010x} level={} oe={} mux={:#010x} mcu_sel={} fun_ie={} fun_drv={} slp_sel={}",
+            in1,
+            (in1 >> 5) & 1,
+            (en1 >> 5) & 1,
+            mux,
+            (mux >> 12) & 7,
+            (mux >> 9) & 1,
+            (mux >> 10) & 3,
+            (mux >> 1) & 1
         );
     }
     let _ = gpio::write(PIN_CS, true);

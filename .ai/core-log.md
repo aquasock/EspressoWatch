@@ -1053,3 +1053,34 @@ The operator's report on the SWRESET build decides the next cycle. Bars in six c
 - User Test: NOT RUN
 
 ---
+
+## 35 COMMIT Unreleased 2026-12-13T13:32:17-07:00
+
+#### Coming From:
+
+Unreleased 5b6904f
+
+#### Purpose:
+
+Settle whether the panel's reset pin is genuinely stuck, and find the colour fault behind a screen that shows bars but never the colours that were sent.
+
+#### Outcome:
+
+Entry 34's conclusion was wrong and the instrument that produced it was at fault, not the pin. Reading GPIO 37 through this kernel's own `gpio::read` reported it stuck high and that reading was taken at face value; reading the same pad through raw registers on the same boot reported `in1=0x00009c96 level=0 oe=1 mux=0x00001a00 mcu_sel=1 fun_drv=2 slp_sel=0`, which is a pad with its output enabled and its level genuinely low. The reset pulse has therefore been reaching the panel all along, and the self-test that said otherwise is itself the defect: `gpio::read` returns a stale or wrong level for pin 37 while the register behind it says the pad is driving. That is recorded as an open defect in the pin reader rather than in the panel, and the self-test's verdict string is not to be trusted until it is fixed. With the reset ruled back in, the operator's description of the glass supplied the actual fault: a build that sent **one solid colour, pure red** produced the same picture as the six-bar build, described as brighter green across the drawable rectangle and slightly darker at its edges. One uniform colour across the framebuffer area is the correct shape for a solid fill, so the geometry, window and reset are all working and only the value is wrong -- red `0xF800` arriving as `0x00F8`, which is dark green. Those are the same two bytes assembled in the opposite order, so this controller takes the byte it receives **first** as the high byte. The source project's note that the panel wants the low byte first describes the ESP-IDF peripheral, which reverses bytes as it shifts them out; it does not describe the order on the wire, and bit-banging sends bytes exactly in the order written. The pixel path now sends the high byte first, and the six-bar pattern is restored so a wrong order stays visible by name rather than as a single ambiguous colour. What is not yet established is whether the glass now shows six correct colours; the operator has not reported on this build. The image is 2568256 bytes with sha256 beginning `44c6ce17`, written at `0x20000`. User Test is NOT RUN because the operator has not reported on this build. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: thirty-five of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, one file, and allowed Status values.
+
+#### Next Steps:
+
+The operator's report on this build tells the next cycle in one line. Six named colours in order means the display works end to end and the remaining work is speed and the rest of the API: the bit-banged rate is seconds per frame and suits a static image only, so the next move is to rebuild on the SPI peripheral with the wire shape now known good, and then to move frames by DMA. Colours present but in the wrong order or shade means the byte swap is right and the RGB565 bit layout differs from the standard, which the six-bar pattern shows directly. And unchanged bars or no change at all would mean the pixel writes still do not land, in which case the next instrument is one the log has never used: read one of the controller's own read-back registers, such as `0x0A` and `0x0B`, which would report whether the panel answers at all. That question was never asked because this project's records describe the panel as write-only, and the working firmware on this same board proves something on that bus responds. Two defects are now owed in their own right and should not be folded into display work: `gpio::read` returns a wrong level for pin 37, which invalidated a whole cycle's conclusion and would do so again; and the pin self-test needs to stop reporting a verdict from a reader that can be wrong, or at least to print the raw register beside it so the two disagree in front of the reader rather than silently. Carried and unchanged: the systimer tick still reports 1 for the whole session so nothing preempts, `drivers::gps::submit_time` needs a UART-backed driver, the RTC at `0x51` is reachable and undriven, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's records rather than this board's.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300_bb.rs
+- kernel/src/main.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
