@@ -961,3 +961,35 @@ The operator's look settles this build, and the split is clean: pixels mean the 
 - User Test: NOT RUN
 
 ---
+
+## 32 COMMIT Unreleased 2026-12-13T13:01:57-07:00
+
+#### Coming From:
+
+Unreleased 6fa65bd
+
+#### Purpose:
+
+Drive the panel by bit-banging plain GPIOs instead of through the SPI peripheral, so that whether the bytes reach it stops depending on any driver configuration.
+
+#### Outcome:
+
+A bit-banged bring-up now runs to completion on the watch: `kernel/src/drivers/co5300_bb.rs` claims GPIO 40 for the clock, 38 for data, 41 for chip select and 37 for reset as plain outputs, sends the reference init table, sets a window at `67..386 x 45..444` and sends a full 320 by 400 RGB565 frame, all reported by the boot log with no fault. The number is the only testable part without eyes on the glass, and it is right: 67 is the 45-pixel drawable origin plus the 22-column offset between the controller's RAM and the visible glass. Nothing about this path touches esp-hal's SPI, the GPIO matrix's SPI signals, DMA, or any command and address phase width -- four pads are driven high and low in the order the protocol requires, in SPI mode 0 with the data line set while the clock is low. That matters because every previous attempt depended on the peripheral emitting phases correctly, which no return code from a write-only panel can confirm, and eight builds on that dependency produced nothing. `main.rs` no longer calls the SPI driver at boot; the driver is left in the tree for a rebuild once the wire is known to work, and the earlier `co5300.rs` is untouched rather than deleted. What this cycle does not establish is whether the glass shows anything: the panel never acknowledges, so completion of the sequence is not evidence of a picture, and the operator has not reported on this build. Two outcomes are possible and they mean opposite things. Bars mean the fault was in the SPI path all along, and the wire is now known good. A dark glass with the pins toggled by hand means the panel is not receiving commands at all, which puts the fault upstream of any transfer code -- the rail, the reset line, the expander gate, or the connection to the glass -- and makes further driver work pointless until that is settled. The image is 2567136 bytes with sha256 beginning `587e3d4d`, written at `0x20000`. User Test is NOT RUN because the operator has not reported on this build. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: thirty-two of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, three eligible paths, and allowed Status values.
+
+#### Next Steps:
+
+The operator's look decides between two very different next cycles and both are cheap from here. If bars appear, the display path is proven and the work is to rebuild the driver on the SPI peripheral with a known-good wire as the reference, and then to move the frame by DMA because the bit-banged rate is seconds per frame and only suits a static image. If the glass is dark even though plain GPIOs stepped through the whole sequence, then no amount of driver work will help and the next step is electrical rather than programmatic: confirm the panel's rail is actually present at the module rather than only reported by the AXP2101, confirm the reset line reaches the panel rather than only being driven, and check whether the expander's P07 is gating the panel's supply in series with the PMU rail rather than instead of it. One measurement would settle the last of those and has not been made: read P07's input register on the expander and confirm the pin's own level, not just its latch. Carried and unchanged: the systimer tick still reports 1 for the whole session so nothing preempts, `drivers::gps::submit_time` needs a UART-backed driver, the RTC at `0x51` is reachable and undriven, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's records rather than this board's.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300_bb.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/main.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

@@ -393,45 +393,22 @@ fn main() -> ! {
         println!("[xl9555] not present at {:#04x}", drivers::xl9555::ADDR);
     }
 
-    match drivers::co5300::init(
-        peripherals.SPI3,
-        peripherals.GPIO40,
-        peripherals.GPIO38,
-        peripherals.GPIO39,
-        peripherals.GPIO42,
-        peripherals.GPIO45,
-        peripherals.GPIO41,
-        peripherals.GPIO37,
-    ) {
-        Ok(()) => match drivers::co5300::bring_up() {
-            Ok(()) => {
-                // RGB565: red, green, blue, white, black, then a grey so a
-                // stuck bit shows as a visible seam rather than a missing bar.
-                const BARS: [u16; 6] = [0xF800, 0x07E0, 0x001F, 0xFFFF, 0x0000, 0x8410];
-                match drivers::co5300::colour_bars(&BARS) {
-                    Ok(()) => {
-                        println!(
-                            "[lcd] CO5300 {}x{} up at origin {},{}, {} colour bars drawn",
-                            drivers::co5300::PANEL_W,
-                            drivers::co5300::PANEL_H,
-                            drivers::co5300::ORIGIN_X,
-                            drivers::co5300::ORIGIN_Y,
-                            BARS.len()
-                        );
-                        // The panel never acknowledges; its TE line is the one
-                        // thing it reports. Pulses mean it is scanning.
-                        println!(
-                            "[lcd] TE edges in the sample window: {} (0 = panel not scanning)",
-                            drivers::co5300::te_transitions()
-                        );
-                    }
-                    Err(e) => println!("[lcd] colour bars failed: {:?}", e),
-                }
-            }
-            Err(e) => println!("[lcd] CO5300 bring-up failed: {:?}", e),
-        },
-        Err(e) => println!("[lcd] CO5300 bus init failed: {:?}", e),
-    }
+    // The CO5300 is driven by bit-banging plain GPIOs here, not through the SPI
+    // peripheral.
+    //
+    // Eight builds through esp-hal left the glass dark, and every one of them
+    // depended on the peripheral emitting its command, address and data phases
+    // correctly -- a claim no return code can confirm on a write-only panel.
+    // Bit-banging removes that dependency: no peripheral, no GPIO-matrix
+    // routing, no DMA, no phase widths, just four pads driven in the order the
+    // protocol requires. If bars appear, the wire works and the SPI driver can
+    // be rebuilt against it knowing what correct looks like. If the glass stays
+    // dark with the pins toggled by hand, the panel is not receiving commands at
+    // all and the fault is upstream of any transfer code.
+    println!("[lcd] CO5300 bring-up by bit-bang on GPIO 40/38/41/37");
+    const BARS: [u16; 6] = [0xF800, 0x07E0, 0x001F, 0xFFFF, 0x0000, 0x8410];
+    drivers::co5300_bb::run(&BARS);
+    println!("[lcd] bit-bang bring-up finished");
 
     // The RGB driver is NOT initialised on this board, and that is a
     // correctness decision rather than a simplification. It drives a WS2812B
