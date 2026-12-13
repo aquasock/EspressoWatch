@@ -175,11 +175,19 @@ pub fn run(colours: &[u16]) {
     cmd(0x2B, &[(y0 >> 8) as u8, y0 as u8, (y1 >> 8) as u8, y1 as u8]);
     println!("[bb] window set {}..{} x {}..{}", x0, x1, y0, y1);
 
-    // One chip-select window for the whole frame: 0x2C and then every pixel.
-    // Releasing the select mid-stream would end the burst and discard the rest.
+    // One chip-select window for the whole frame, using the opcode the working
+    // firmware uses: `0x32` followed by the 24-bit address `0x002C00`, then the
+    // pixel data.
+    //
+    // `0x2C` alone was tried earlier and produced nothing. It is the MIPI DCS
+    // memory-write command and ought to be equivalent, but the reference
+    // firmware does not use it: it opens the stream with `0x32` and carries
+    // RAMWR in the address phase. Since that firmware is the one that
+    // demonstrably drives this panel, its framing is what this tries next.
     let bars = colours.len();
     set(PIN_CS, false);
-    byte(0x2C);
+    byte(0x32);
+    word(0x002C00, 3);
     let mut y = 0u16;
     while y < DRAW_H {
         let idx = (y as usize * bars) / DRAW_H as usize;

@@ -993,3 +993,33 @@ The operator's look decides between two very different next cycles and both are 
 - User Test: NOT RUN
 
 ---
+
+## 33 COMMIT Unreleased 2026-12-13T13:14:40-07:00
+
+#### Coming From:
+
+Unreleased 5fc8421
+
+#### Purpose:
+
+Establish whether the dark glass is a hardware fault or a firmware one, and act on the answer.
+
+#### Outcome:
+
+The panel is healthy and this port has never driven it. A full restore of `working-2026-12-07-ssh-shell-arena.bin` -- the last TinyDesk image, which uses its own CO5300 driver on the same glass -- brought the desktop up and the operator confirmed it displays correctly, so the panel, its ribbon, its rails and its reset line are all good and every dark result recorded from entry 26 onward is a property of this port's firmware. That test should have run before the second build rather than after the ninth, and the nine builds spent on register theories were spent on a question a single restore answered. The restore also broke this port's boot in a way worth recording: the TinyDesk image carries an ESP-IDF 5.3.1 bootloader at `0x0`, and that bootloader will not start an image without an app descriptor, which this kernel's output does not carry -- the board went silent with no output at all on a hard reset. Writing the node's ESP-IDF v5.1 bootloader back at `0x0`, this project's `partitions.bin` at `0x8000` and the kernel at `0x20000` restored a booting system, and its console works because that bootloader logs to USB Serial/JTAG. Anything that restores a TinyDesk image must therefore restore a bootloader too, or the watch appears dead. With the system booting again the bit-bang driver ran unchanged except for its pixel framing, which now uses the opcode the working firmware uses: `0x32` followed by the 24-bit address `0x002C00` rather than `0x2C` alone. `0x2C` is the MIPI DCS memory-write command and ought to be equivalent, but the firmware that demonstrably drives this panel does not use it, so its framing was adopted. The sequence reported `pins claimed`, `init sequence sent`, `window set 67..386 x 45..444` and `frame sent (400 rows)` with no fault, and the partition table change also cost a full espfs reformat, which is why the first capture after flashing showed the boot stopping at the flash line and a later one showed it complete. The glass has not been looked at on this build. The image is 2567168 bytes with sha256 beginning `3864e429`, written at `0x20000`. User Test is NOT RUN because the operator has not reported on this build. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: thirty-three of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, one eligible path, and allowed Status values.
+
+#### Next Steps:
+
+The operator's report on this build decides the next cycle. Bars mean the `0x32` framing was the difference and the bit-bang driver becomes the reference the SPI driver is rebuilt against; a dark glass means the fault is narrower than any of the nine attempts have assumed, and the next instrument is a read of the panel's own state rather than another write: the init table's `0x0A` and `0x0B` read-back registers would report whether the controller accepted the sleep-out and display-on commands at all, which nothing so far has asked because the panel's documentation in this project describes it as write-only. That description is the assumption to test next, not another guess about the transfer path, since the hardware has now been shown to work and the firmware's only unexamined premise is that the panel cannot be read. A second, cheaper step is to compare the exact byte sequence the working firmware emits against the one this driver emits by capturing both on a logic analyser, which this bench does not have but which the operator may be able to arrange. Carried and unchanged: the systimer tick still reports 1 for the whole session so nothing preempts, `drivers::gps::submit_time` needs a UART-backed driver, the RTC at `0x51` is reachable and undriven, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's records rather than this board's.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300_bb.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
