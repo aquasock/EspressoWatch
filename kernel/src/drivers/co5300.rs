@@ -132,19 +132,31 @@ fn cs_low() {
     }
 }
 
-/// One register write: quad command 0x02, quad address carrying the register
-/// number in bits 15:8, then the payload. The command and address are quad too,
-/// not just the payload -- that is the part the earlier attempts got wrong.
+/// One register write: command 0x02, a 24-bit address carrying the register
+/// number in bits 15:8, then the payload.
+///
+/// **Command and address are SINGLE lane; only a pixel payload is ever quad.**
+///
+/// This is the most expensive mistake in this driver and it was made once
+/// already. ESP-IDF's `SPI_TRANS_MULTILINE_CMD`/`MULTILINE_ADDR` flags are
+/// ignored unless a `SPI_TRANS_MODE_?IO` flag is also set, and the working
+/// firmware sets neither for register writes. Dumping its peripheral settles it:
+///
+///     firmware   SPI_CTRL_REG = 0x00340000   fcmd_quad and faddr_quad clear
+///     ours was   SPI_CTRL_REG = 0x00000240   quad command, quad address
+///
+/// With quad command and address the panel received no valid command at all,
+/// which is why it never started scanning and why every write still "worked".
 fn reg_write(reg: u8, data: &[u8]) -> Result<(), esp_hal::spi::Error> {
-    let cmd = Command::_8Bit(CMD_WRITE, DataMode::Quad);
-    let addr = Address::_24Bit((reg as u32) << 8, DataMode::Quad);
+    let cmd = Command::_8Bit(CMD_WRITE, DataMode::Single);
+    let addr = Address::_24Bit((reg as u32) << 8, DataMode::Single);
     let mut guard = BUS.lock();
     let bus = match guard.as_mut() {
         Some(b) => b,
         None => return Ok(()),
     };
     cs_low();
-    let r = bus.half_duplex_write(DataMode::Quad, cmd, addr, 0, data);
+    let r = bus.half_duplex_write(DataMode::Single, cmd, addr, 0, data);
     cs_high();
     r
 }
@@ -187,6 +199,11 @@ pub fn bring_up() -> Result<(), esp_hal::spi::Error> {
         (0x2B, &[0x00, 0x00, 0x01, 0xF5], 0),
         (0x11, &[0x00], 120), // sleep out
         (0x29, &[0x00], 120), // display on
+        // Brightness, in the table at 0x00 and raised separately below. The
+        // reference firmware does it in that order and notes that omitting the
+        // second write leaves a panel that is initialised, receiving pixels,
+        // and showing them on a black screen.
+        (0x51, &[0x00], 0),
     ];
     for (reg, payload, wait) in INIT {
         reg_write(*reg, payload)?;
@@ -214,8 +231,10 @@ fn set_window(x: u16, y: u16, w: u16, h: u16) -> Result<(), esp_hal::spi::Error>
 /// big-endian RGB565 convention, and getting that wrong is a separate way to
 /// produce a driver that works and shows the wrong colours.
 fn push_pixels(pixels: &[u16]) -> Result<(), esp_hal::spi::Error> {
-    let cmd = Command::_8Bit(CMD_PIXELS, DataMode::Quad);
-    let addr = Address::_24Bit(ADDR_RAMWR, DataMode::Quad);
+    // Same rule as a register write: the command and the RAMWR address go out
+    // on one lane, and only the pixel data that follows is on four.
+    let cmd = Command::_8Bit(CMD_PIXELS, DataMode::Single);
+    let addr = Address::_24Bit(ADDR_RAMWR, DataMode::Single);
 
     let mut buf = [0u8; CHUNK_BYTES];
     let mut guard = BUS.lock();

@@ -841,3 +841,33 @@ The next cycle is the transfer shape, and the TE probe now makes it a closed loo
 - User Test: FAIL
 
 ---
+
+## 28 COMMIT Unreleased 2026-12-13T12:14:51-07:00
+
+#### Coming From:
+
+Unreleased 4e4b9f8
+
+#### Purpose:
+
+Read Escapement's own CO5300 driver instead of relying on the TinyDesk transcription, and fix the transfer that left the panel dark.
+
+#### Outcome:
+
+The panel is scanning, and the cause was a single field in the transaction shape that had been wrong since the driver was written. Reading Escapement's `patches/kernel/display/final/co5300.c` and its `STATUS.md` turned up the same fault recorded there as that project's most expensive mistake, stated in terms that named this driver exactly: command and address must be sent on **one** lane, and only a pixel payload is ever quad. ESP-IDF's `SPI_TRANS_MULTILINE_CMD` and `MULTILINE_ADDR` flags are ignored unless a `SPI_TRANS_MODE_?IO` flag is also set, and the working firmware sets neither for register writes, which the other project settled by dumping the peripheral: the firmware's `SPI_CTRL_REG` reads `0x00340000` with `fcmd_quad` and `faddr_quad` both clear, while the broken state reads `0x00000240` -- quad command, quad address, nothing else. This driver had been constructing `Command::_8Bit(CMD_WRITE, DataMode::Quad)` and `Address::_24Bit(..., DataMode::Quad)`, which is that broken state, so the panel never received a valid command and every write "succeeded" while nothing happened. The fix sets both to `DataMode::Single` for register writes, keeps the command and RAMWR address single for the pixel stream while leaving the data phase at `DataMode::Quad`, and matches the source's brightness order exactly by writing `0x51` as `0x00` in the table and raising it to `0xFF` afterwards. The init table itself already matched the reference entry for entry. The proof is the tearing-effect probe added in entry 27: `TE edges in the sample window: 32`, up from 0, which means the controller accepted the init table and is running its scan engine. That is the first positive evidence of any kind from this panel on this port, and it is the instrument that made the previous conclusion possible rather than a report of success from a write-only device. What is not yet confirmed is what the glass shows: TE proves the controller is scanning, not that the bars were addressed correctly, and the operator has not yet reported. One design risk is recorded rather than hidden: `half_duplex_write` refuses buffers over the 64-byte FIFO, so a row is pushed as many small transactions with the RAMWR marker re-issued for each, and whether re-issuing RAMWR resumes at the window's current position or restarts it has not been established on this controller -- if the bars come out as a single repeated stub rather than six bands, that is the cause, and the fix is the DMA path the reference firmware uses with 16384-pixel chunks. The card, the PMU and the expander all reported healthy on the same boot. The image is 2571360 bytes with sha256 beginning `2ed5a52c`, written at `0x20000`. User Test is NOT RUN because the operator has not reported on this build. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: twenty-eight of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, one eligible path, and allowed Status values.
+
+#### Next Steps:
+
+The operator's report on the glass is the next step and it splits three ways. If six bands appear in order, the display path is proven and the work becomes speed: the 64-byte FIFO loop costs a full frame per repaint, the reference firmware moves 16384-pixel chunks over DMA, and their measurement puts a 320x400 frame at about 101 ms at 40 MHz, which is the number any repainting application has to live with until DMA is wired up. If the bars are absent but TE still counts, the controller is running and the fault is in the window or the pixel stream. If a single stub of colour repeats instead of six bands, re-issuing RAMWR restarts the address counter on this controller rather than resuming it, which is the risk this entry records and would make DMA the mandatory fix rather than an optimisation. Two further details from the reference are worth having before touching pixels again: it sets `spics_io_num = -1` so the peripheral never drives the select, and CS is released only after a whole stream rather than per transaction, so the current driver's per-row CS pulse is a deviation worth revisiting if pixels come out wrong. Carried and unchanged: the systimer tick still reports 1 for the whole session so nothing preempts, `drivers::gps::submit_time` needs a UART-backed driver, the RTC at `0x51` is reachable and undriven, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's records rather than this board's.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
