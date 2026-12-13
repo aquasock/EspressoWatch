@@ -495,3 +495,33 @@ None.
 - User Test: N/A
 
 ---
+
+## 17 COMMIT Unreleased 2026-12-13T09:51:39-07:00
+
+#### Coming From:
+
+Unreleased f68188a
+
+#### Purpose:
+
+Answer the two questions that entry 16 recorded as deciding the shape of the port, read-only and before any watch code is written, so the plan rests on what the dependency actually provides rather than on what it was assumed to provide.
+
+#### Outcome:
+
+Both questions were answered from the esp-hal 0.23.1 source in the cargo registry at `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-hal-0.23.1`, and nothing was built, flashed or written to the watch. Four-lane QSPI is available for general transfers, so the display stage is a driver rather than a rewrite of the display path: `DataMode::Quad` exists at `src/spi/mod.rs:106`, `half_duplex_write` and `half_duplex_read` take a `DataMode` and are public at `src/spi/master.rs:822` and `788`, the DMA forms `half_duplex_write<TX: DmaTxBuffer>` and `half_duplex_read<RX: DmaRxBuffer>` are public at `1550` and `1484`, and `with_sio2` and `with_sio3` at `748` and `769` assign the WP and HD pins with no chip gating. The former functions carry `#[instability::unstable]`, which this project already enables, and the quad path is reached through the private `setup_half_duplex` at `3108` and `init_spi_data_mode` at `2563` rather than through a public configuration field, since `Config` at `445` carries only frequency, clock mode and bit order. The watch's pins map onto that API without rearrangement, with d0 38 as MOSI and SIO0, d1 39 as MISO and SIO1, d2 42 as SIO2 and WP, d3 45 as SIO3 and HD, cs 41, sck 40, rst 37 and te 6, so the four-lane wiring the board already has is what the driver needs. One constraint shapes the code and was measured from the source rather than guessed: `FIFO_SIZE` is 64 bytes on this part at `master.rs:120`, so a non-DMA quad write is capped at 64 bytes per call and a 410 by 502 frame has to take the DMA path. The caveat worth carrying is that this path is untested against a CO5300 and esp-hal says so itself, marking QSPI unstable, noting at `745` that QSPI operations are unstable and their pin configuration inefficient, and leaving a `TODO: panic if not QSPI?` at `749` in the builder; Escapement's own port did not use esp-hal at all but drove the ESP-IDF SPI master directly with an init sequence taken from the factory firmware, so first pixels remain a real milestone rather than a formality. PSRAM is mode-independent at every level inspected, so the quad swap is one feature flag and one log string: esp-hal defines both `quad-psram` and `octal-psram` at `Cargo.toml:123` and `124`, `psram_raw_parts` in `src/soc/psram_common.rs:29` is gated on `any(quad-psram, octal-psram)` and returns the range at run time, `PsramConfig` in `src/soc/esp32s3/psram.rs:101` carries the same four fields either way, and `psram_range` at `src/soc/mod.rs:30` reads `MAPPED_PSRAM.memory_range` which is filled at init rather than fixed at compile time, so SOC-002's rule that the PSRAM base must be read at boot already protects the data half and `LINK_DATA 0x3c17_0000` in `kernel/build.rs:62` is explicitly a link-time placeholder the loader biases away. What source cannot answer is whether the S3 instruction cache maps quad PSRAM with the same page geometry at `0x42800000`, and whether esp-hal's quad init sequence works on this board, because the quad path calls `esp_rom_spiflash_select_qio_pins` against efuse configuration, which is board-specific and empirical; Escapement's warning that this is a setting which either boots or produces a dead board with no explanation therefore stands until a board runs it. One further finding simplifies the first stage: the workspace builds only `kernel`, the `bootloader` crate is deliberately outside `members` per the root `Cargo.toml`, and boot is the ROM plus the esp-hal runtime packaged by espflash, so the ESP-IDF bootloader already on the watch stays and the first stage is a partition table at `0x8000` with our application at our own `ota_0` offset. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: seventeen of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `None` for Files Modified since this cycle was read-only, and allowed Status values with `N/A` for every stage.
+
+#### Next Steps:
+
+The next cycle is the first stage of the port proper and the operator has approved it: swap `octal-psram` for `quad-psram` in `kernel/Cargo.toml`, correct the `main.rs` log string that still says Octal, define this project's own `partitions.csv`, build, and flash to the watch at `/dev/ttyACM1` to reach a serial shell, which turns the PSRAM question from an inference into a measurement. That port identification matters and is not incidental: `/dev/ttyACM1` is the watch, an Espressif USB JTAG serial debug unit at `303a:1001` with MAC `80:45:6B:46:DF:54`, while `/dev/ttyACM0` is a separate TinyTang CDC device on the same bench. The bootloader stays as it is, so the cycle writes a partition table and an application and nothing else, and a full 16 MiB backup at `~/twatch-backup/pre-chan-2026-12-06.bin` with sha256 `9a8e5fc659f19785e6bbf6b3f4969f8332d33ccb57d44bdc6187e95de32e5bbe` is the way back. The display work that follows has its API settled but not its controller framing, so the CO5300 command set and the DMA transfer shape are the next unknowns after the shell stands, and the panel's power chain through the AXP2101 at `0x34` and the XL9555 at `0x20` has to work before any of it is visible. Unchanged from entry 16 and still blocking before it is relied on: `core-reference.md` carries the node's BRD, SOC, FLS and DEV records and needs the watch's facts entered from Escapement's reference library.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
