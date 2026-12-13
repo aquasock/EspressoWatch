@@ -989,6 +989,7 @@ RES: {:10}          0   context switches performed\n\
 \n\
   systimer_hz  {}\n\
   idle_ticks   {}\n\
+  asleep       {}\n\
   sched_deferred {}\n\
   sched_repaired {}\n",
                     ticks,
@@ -1000,6 +1001,7 @@ RES: {:10}          0   context switches performed\n\
                     switches,
                     crate::arch::xtensa::timer::TICK_HZ,
                     crate::scheduler::idle_ticks(),
+                    crate::scheduler::sleeper_count(),
                     crate::scheduler::deferred_switches(),
                     crate::scheduler::repaired_switches()
                 )

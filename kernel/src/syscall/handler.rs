@@ -65,6 +65,7 @@ pub fn dispatch(
         Syscall::Setuid => sys_setuid(args),
         Syscall::Priority => sys_priority(args),
         Syscall::Umask => sys_umask(args),
+        Syscall::Sleep => sys_sleep(args),
     }
 }
 
@@ -643,6 +644,29 @@ fn sys_uptime_ms(_args: &[usize]) -> isize {
 fn sys_sbrk(_args: &[usize]) -> isize {
     let free = crate::mm::stats().free;
     core::cmp::min(free, isize::MAX as usize) as isize
+}
+
+/// `sys_sleep(ms)` -- blocks the caller for at least `ms` milliseconds.
+///
+/// The task leaves the ready queue and is woken by the tick (see
+/// `scheduler::sleep_until_tick`), so a sleeping program costs nothing: no
+/// context switches, and the idle task gets the CPU in the gaps. Unlike a
+/// yielded loop this does not depend on the caller being granted the CPU again
+/// promptly, which is why a sleeping program no longer competes with a shell
+/// waiting on its keyboard.
+///
+/// Clamped rather than rejected: a caller asking to sleep for a year is asking
+/// for something the tick counter of a microcontroller cannot represent, and
+/// answering with a very long sleep is more useful than an errno. The upper
+/// bound is about eleven days.
+fn sys_sleep(args: &[usize]) -> isize {
+    let ms = (arg(args, 0) as u64).min(1_000_000_000);
+    // `_noswitch`, not `sleep_ms`: the latter ends in `yield_now`, which would
+    // re-enter dispatch from inside a handler (core-reference API-008). Marking
+    // the task Blocked and setting NEED_RESCHED is enough; the switch happens at
+    // syscall exit, the same way `sys_wait` blocks.
+    crate::scheduler::sleep_ms_noswitch(ms);
+    0
 }
 
 fn sys_yield(_args: &[usize]) -> isize {

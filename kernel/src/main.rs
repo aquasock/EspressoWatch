@@ -629,7 +629,13 @@ fn init_supervisor_task(_arg: usize) {
         scheduler::process::reap_orphans();
 
         let _ = shell::commands::run_program("init", &[]);
+        // `run_program` only returns when init has exited, so reaching here means
+        // the supervisor died and is being restarted. Yield alone turned that
+        // into a hot loop that re-forked init as fast as the scheduler would run
+        // it; a short backoff keeps a crash loop from monopolising the CPU while
+        // still restarting promptly.
         scheduler::yield_now();
+        scheduler::sleep_ms(250);
     }
 }
 
@@ -663,16 +669,28 @@ fn heartbeat_task(_arg: usize) {
 }
 
 fn sleep_ms(ms: u64) {
+    // The heartbeat has to keep sampling the button and the UART signal lines
+    // while it waits: a press on this board measured as short as 90 ms, so a
+    // single 500 ms block would miss real presses. Sampling every 50 ms bounds
+    // that, and each slice is a real sleep in which the task leaves the ready
+    // queue.
+    //
+    // This used to be a loop over `uptime_ms()` with `yield_now()` in it, which
+    // is not waiting at all: the task stayed runnable for the whole 500 ms, so
+    // the idle task never ran and the CPU spun. It was one of the five loops
+    // behind the 33,000 context switches per second measured in core-log entry
+    // 38.
+    const SLICE_MS: u64 = 50;
     let inicio = arch::xtensa::timer::uptime_ms();
-    while arch::xtensa::timer::uptime_ms().saturating_sub(inicio) < ms {
+    loop {
         session::poll_uart_signals();
-        // Sampled here, not once per sleep: the heartbeat's period is 500 ms
-        // and a press on this board measured as short as 90 ms, so a sample
-        // per period would miss real presses. This loop runs whenever the
-        // heartbeat is idle, which is most of the time, and the poll is one
-        // register read plus arithmetic.
         drivers::button::poll();
-        scheduler::yield_now();
+
+        let elapsed = arch::xtensa::timer::uptime_ms().saturating_sub(inicio);
+        if elapsed >= ms {
+            return;
+        }
+        scheduler::sleep_ms(SLICE_MS.min(ms - elapsed).max(1));
     }
 }
 

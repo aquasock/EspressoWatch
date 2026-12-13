@@ -42,6 +42,14 @@ const ECHO_CHUNK: usize = 512;
 
 const LINK_CHECK_MS: u64 = 5_000;
 
+/// How long the net task blocks when both radio queues are empty.
+///
+/// One timer tick at 100 Hz. Longer would add latency to a smoltcp retransmit
+/// timer that expires in the meantime; shorter is not expressible, because
+/// `sleep_ms` rounds up to a tick and a sub-tick sleep would return without
+/// having blocked at all -- which is the busy loop this replaces.
+const NET_IDLE_MS: u64 = 10;
+
 const SSH_RX_SIZE: usize = 4096;
 const SSH_TX_SIZE: usize = 4096;
 
@@ -395,12 +403,11 @@ fn process_wifi_cmd(controller: &mut WifiController<'static>, wc: WifiCmd) -> bo
                     Ok(v) => break Ok(v),
                     Err(e) if attempt < 3 => {
                         // Estado no listo aún (p.ej. el disconnect no ha asentado):
-                        // espera ~50ms cediendo la CPU y reintenta.
+                        // espera ~50ms y reintenta. A real sleep, not a yield loop:
+                        // the wait is measured in tens of milliseconds and there is
+                        // nothing for this task to do in the meantime.
                         let _ = e;
-                        let until = uptime_ms().saturating_add(50);
-                        while uptime_ms() < until {
-                            scheduler::yield_now();
-                        }
+                        scheduler::sleep_ms(50);
                     }
                     Err(e) => break Err(e),
                 }
@@ -619,7 +626,11 @@ pub fn net_task(_arg: usize) {
             next_retry = uptime_ms().saturating_add(3_000);
             let _ = controller.connect();
         }
-        scheduler::yield_now();
+        // Block between attempts instead of spinning. The retry cadence is set by
+        // `next_retry`, so waking every 10 ms costs nothing but lets the idle task
+        // run in between; `yield_now` here kept the net task runnable from boot
+        // until association succeeded, which on a watch with no network is forever.
+        scheduler::sleep_ms(10);
     }
 
     let mac = device.mac_address();
@@ -1133,6 +1144,15 @@ pub fn net_task(_arg: usize) {
             crate::drivers::netinfo::set_routes(&published);
         }
 
-        scheduler::yield_now();
+        // Under load, keep the CPU: a frame waiting in either direction means the
+        // next iteration has work. When both queues are empty the task has nothing
+        // to do until the radio delivers something or a smoltcp timer fires, so it
+        // blocks for a tick rather than spinning. `yield_now` here was the largest
+        // single contributor to the 33,000 switches per second in core-log entry 38.
+        if qdev.rx_len() == 0 && qdev.tx_len() == 0 {
+            scheduler::sleep_ms(NET_IDLE_MS);
+        } else {
+            scheduler::yield_now();
+        }
     }
 }

@@ -144,6 +144,7 @@ rules:
 | How do I read the real ARP and route tables | `API-007` |
 | Where must a socket wait for data | `API-008` |
 | Is the systimer tick frozen, and why does the CPU never idle | `API-014` |
+| Why does a program that sleeps still burn CPU | `API-015` |
 | Why does a UDP send fail when nothing was bound | `API-009` |
 | How is a frozen board inspected without a debug probe | `TOL-004` |
 | Why must a full flash dump never be committed | `TOL-005` |
@@ -254,6 +255,7 @@ TOL-007: "Wall time on this board is uptime plus an anchor plus a slew in progre
 DEV-006: "The BMP581 answers at I2C 0x47 with chip id 0x50; chip id is register 0x01, OSR_CONFIG 0x36 carries osr_t bits 2:0, osr_p bits 5:3 and press_en bit 6, ODR_CONFIG 0x37 carries odr_sel bits 6:2 and pwr_mode bits 1:0, and the data registers are temperature at 0x1D and pressure at 0x20, each three octets transmitted XLSB first so the most significant byte arrives last"
 API-013: "A boot step that runs longer than the watchdog timeout must feed it, because the RTC watchdog fires at 10 s and reboots the board; the espfs format loop erases roughly a thousand sectors and sits ahead of the first feed in the boot sequence, so without a feed inside the loop a board that needs to format boot-loops forever"
 API-014: "The systimer tick runs at 100 Hz and preempts correctly: a non-yielding userland loop keeps running while the console answers. What looked like a frozen tick was a fabricated /proc/interrupts, which derived the systimer count as uptime_ms / 10 and so printed a healthy rate regardless. The real defect is that five kernel tasks poll with yield instead of blocking, so the idle task is never scheduled, idle_ticks stays 0 and the CPU performs about 33,000 context switches per second"
+API-015: "Yield is not waiting: a loop on the clock that yields keeps the task in the ready queue, so the idle task never runs and the CPU never sleeps. Waiting is a deadline queue -- park the task out of the ready queue and let the tick put it back -- which took this board from 33,400 context switches per second and 0% idle to 545 and 99.8%, and userland reaches it as Sleep (50)"
 ```
 
 ---
@@ -1436,6 +1438,23 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "kernel/src/fs/procfs.rs: the Interrupts, Stat and LoadAvg arms before and after the change"
     - "Measurement on this bench 2026-12-13 (core-log entry 38)"
   verification: "Measured from the new counters on the watch. 705 ISRs across 7046 ms of idle console time is 100.07 Hz; a second sample of 3206 across 32099 ms is 99.88 Hz. Preemption was tested with a task that cannot block: `factor 30000000000000029` in the background, a 17-digit prime that holds the userland loop in trial division without a single syscall, and the console still answered `echo ALIVE`, `cat /proc/tasks` and `sleep 5` while it ran, with the tick holding 101.0 Hz (935 ISRs in 9253 ms). The same window exposes the real defect: 235704 context switches across 7046 ms, 33400 per second, loadavg 5.00 and idle_ticks 0, so the idle task is never current and the CPU never sleeps. Ratios sampled early in boot read 58 to 93 Hz because interrupts are disabled from before timer::init until the scheduler starts, so the first ~1.7 s services no ticks; that is an artefact of when the sample is taken, not a fault."
+
+- record_id: API-015
+  kind: EXTERNAL
+  topic_id: API
+  title: "Yield is not waiting: a poll loop keeps the ready queue non-empty and the CPU awake"
+  status: VERIFIED
+  verified_date: 2026-12-13
+  statement: "A task that waits by looping on a clock reading and calling yield stays in the ready queue for the whole interval, so the scheduler always has something to run and the idle task is never selected. This kernel's idle task is the only path to `waiti 0`, so a machine whose every task polls never sleeps the CPU, and each yield also costs a context switch. The fix is a deadline queue: kernel/src/scheduler/mod.rs keeps SLEEPERS as (absolute tick, tid) pairs, sleep_until_tick_noswitch parks the caller and block_current_noswitch removes it from the ready queue, and the tick calls wake_sleepers to put due tasks back through unblock_task. Userland reaches it as Sleep (50), appended to the syscall table so no existing number moved."
+  consequence: "Five kernel tasks (heartbeat, net, panel, init, the console shell) and two userland programs (sh waiting on an empty read, init on its supervisor tick) all polled this way, which is the whole of the 33,400 context switches per second measured in API-014. Converting them took the idle task from never running to 99.8% of ticks. Three rules fall out. A syscall handler must call the `_noswitch` form: `sleep_ms` ends in `yield_now`, which re-enters dispatch and is the hazard API-008 records, whereas parking the task and letting NEED_RESCHED carry it out at syscall exit is the same shape sys_wait uses. `wake_sleepers` must be called outside `with_sched`, because it takes SLEEPERS and then SCHED through unblock_task while the sleep path takes them in the same order, so nesting it under SCHED would be the one place taking them backwards and would deadlock against a task going to sleep. And the push onto SLEEPERS must happen under the SLEEPERS guard together with the block, because unblock_task no-ops on a task that is not Blocked, so a wake landing in that window is discarded and the task sleeps until a tick already counted."
+  sources:
+    - "kernel/src/scheduler/mod.rs: SLEEPERS, sleep_until_tick_noswitch, sleep_ms, sleep_ms_noswitch, wake_sleepers and the call from tick"
+    - "kernel/src/syscall/table.rs: Sleep = 50, appended after Umask = 49"
+    - "kernel/src/syscall/handler.rs: sys_sleep and why it uses the noswitch form"
+    - "userland/libc/src/lib.rs: sleep_ms issuing syscall 50"
+    - "userland/apps/src/bin/sh.rs: the read loop that used to yield on an empty read"
+    - "Measurement on this bench 2026-12-13 (core-log entry 39)"
+  verification: "Measured before and after on the watch, idle console, 15 to 17 s windows either side. Before: 33,400 context switches per second, idle_ticks 0, /proc/loadavg 5.00. After: 545 switches per second, idle_ticks 1704 of 1707 ticks (99.8%), loadavg 3.00 momentarily and 1.00 when nothing else is up. The tick was 99.99 Hz in the same window, so the change did not trade timer accuracy for idleness. Functionality was checked rather than assumed: `time sleep 2` reports 2.021 s real with 0.000 s user and system, `uname -a`, `ls /`, `ps` and `cat /proc/tasks` all answer, and /proc/tasks shows every periodic task blocked with idle doing the switching. A residual defect was also found and recorded rather than hidden: a `wifi scan` that never completes leaves the scan path polling, after which loadavg climbs to 6 and idle_ticks stops advancing until reset."
 
 ```
 

@@ -363,7 +363,12 @@ fn panel_task(arg: usize) {
         }
 
         if !busy {
-            scheduler::yield_now();
+            // Nothing to drain and nothing dirty. Sleeping a tick keeps key and
+            // output latency under 10 ms, which is below what a person can feel on
+            // a console, and lets the idle task run; `yield_now` here kept this
+            // task runnable forever and was one of the five busy loops behind the
+            // 33,000 switches per second in core-log entry 38.
+            scheduler::sleep_ms(10);
         }
     }
 }

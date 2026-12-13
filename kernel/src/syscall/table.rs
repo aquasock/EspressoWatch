@@ -102,6 +102,19 @@ pub enum Syscall {
     Priority = 48,
 
     Umask = 49,
+
+    /// Blocks the caller for a whole number of milliseconds.
+    ///
+    /// Added because userland had no way to wait. `libc::sleep_ms` used to loop
+    /// on `uptime_ms` and `yield_now`, which is not waiting: the task stays
+    /// runnable, so the idle task never runs and a program that sleeps spins at
+    /// thousands of context switches per second. Two `sh` instances doing that
+    /// while waiting for input, plus `init` on its supervisor tick, were the
+    /// whole reason this board could not idle after the kernel's own poll loops
+    /// were converted (core-log entry 39). The ABI has been extended before --
+    /// 30 calls to 50 -- and this is a new number rather than a change to any
+    /// existing one, so every binary built against the old table still works.
+    Sleep = 50,
 }
 
 impl Syscall {
@@ -157,6 +170,7 @@ impl Syscall {
             47 => Syscall::Setuid,
             48 => Syscall::Priority,
             49 => Syscall::Umask,
+            50 => Syscall::Sleep,
             _ => return None,
         };
         Some(sc)

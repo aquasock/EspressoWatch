@@ -1176,3 +1176,44 @@ The measured defect is that nothing ever idles, and it is now a defined piece of
 - User Test: NOT RUN
 
 ---
+
+## 39 COMMIT Unreleased 2026-12-13T14:28:41-07:00
+
+#### Coming From:
+
+Unreleased 9ae4991
+
+#### Purpose:
+
+Make the CPU sleep when there is nothing to do, which entry 38 identified as the real defect behind a machine that never idled.
+
+#### Outcome:
+
+The machine idles now, and the change that did it was smaller than the diagnosis suggested: the tasks were not busy, they were merely still runnable. `yield_now` does not wait. Five kernel tasks waited by looping on `uptime_ms()` and yielding — `heartbeat` in `sleep_ms`, the net task's poll loop, the panel task's idle branch, the association retry, and the console shell's empty-read path — and two userland programs did the same: `sh` yielding on a read that returned nothing, and `init` calling a `libc::sleep_ms` built the same way. A yielding task stays in the ready queue, so `policy::next_ready` always has a candidate, the idle task is never selected, and since the idle task is the only path to `waiti 0` the CPU never slept. What replaced it is a deadline queue in `kernel/src/scheduler/mod.rs`: `SLEEPERS` holds `(absolute tick, tid)` pairs, `sleep_until_tick_noswitch` parks the caller and `block_current_noswitch` takes it out of the ready queue, and `tick()` calls `wake_sleepers` to put due tasks back through `unblock_task`. The conversion used 50 ms slices in the heartbeat so a 90 ms button press is still caught, one tick in the net, panel and shell loops, and the scan retry's existing 50 ms interval became a real sleep instead of a yield loop. Three correctness details were not free and are worth naming, because each was a way to hang the machine. A syscall handler cannot use `sleep_ms` as written, because it ends in `yield_now` and that re-enters dispatch, which is the hazard `API-008` records; `sys_sleep` therefore calls the `_noswitch` form and lets NEED_RESCHED carry the switch out at syscall exit, the same shape `sys_wait` uses. `wake_sleepers` must be called outside `with_sched`, because it takes SLEEPERS and then SCHED through `unblock_task` while the sleep path takes them in that same order, so nesting it under SCHED would be the single place taking them backwards. And the push onto SLEEPERS has to happen under the same guard as the block, because `unblock_task` no-ops on a task that is not Blocked, so a wake arriving between them is discarded and the task sleeps until a tick that has already passed. Userland needed a new syscall for this and got one: `Sleep = 50`, appended after `Umask = 49` so no existing number moved and every binary built against the old table still calls the right thing. The ABI has been extended twice before, from 30 to 48 and from 48 to 50, so this is the established way to add a call here rather than a break. `libc::sleep_ms` now issues it, `sh` sleeps ten milliseconds on an empty read instead of yielding, and the `sleep` binary does the same. Measured on the watch before and after, idle console, in 15 to 17 second windows: 33,400 context switches per second became 545, `idle_ticks` went from never advancing to 1704 of 1707 ticks, and the tick itself stayed at 99.99 Hz, so idleness was not bought with timer accuracy. Functionality was checked rather than assumed. `time sleep 2` reports 2.021 s real with 0.000 s user and system, which is the whole point of the change in one line; `uname -a`, `ls /`, `ps` and `cat /proc/tasks` all answer; and `/proc/tasks` shows every periodic task blocked with idle doing the switching, which is what an idle machine should look like. A residual defect was found and is recorded rather than hidden: a `wifi scan` that never completes leaves the scan path polling, and afterwards loadavg climbs to 6 and `idle_ticks` stops advancing until a reset. That path is driven by the shell command's own timeout rather than a deadline and is the one poll loop this cycle did not convert. Two measurement mistakes were made and corrected on the way, both worth recording because both produced confident wrong conclusions: a `wifi scan` that had wedged the console turned out not to have wedged it at all, since the output arrived after my read window closed and a later probe showed the queued commands had all executed; and an earlier reading of the task table read transient states as if they were settled, which per-task switch counters then settled properly by showing three tasks incrementing in lockstep. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at thirty-nine of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values. `API-015` was added to the reference with its index and routing entries, and the set still parses as YAML at 79 records with no duplicate ids.
+
+#### Next Steps:
+
+The idle work is done; what follows from it is mostly about the scan path and about measuring rather than trusting. The `wifi scan` poll is the one loop still yielding, and it should block on the same deadline queue the others now use, with the completion signalled from wherever the scan result lands rather than by the shell spinning on a state variable. The board is also running on placeholder Wi-Fi credentials, so it is associated with nothing and SSH and Reticulum are unreachable: one `wifi connect yogurt <password>` writes the real credentials to NVS, which is where the boot path reads them, and until that happens the network half of the system is untested on this build. Beyond that, the display is still the bit-bang bring-up at seconds per frame and remains the largest piece of work on this board, and the sleep primitive now available makes a proper framebuffer pump easier to write, because a task that waits for a frame boundary can finally afford to.
+
+#### Files Modified:
+
+- kernel/src/drivers/panelterm.rs
+- kernel/src/drivers/wifi.rs
+- kernel/src/fs/procfs.rs
+- kernel/src/main.rs
+- kernel/src/scheduler/mod.rs
+- kernel/src/scheduler/task.rs
+- kernel/src/shell/mod.rs
+- kernel/src/syscall/handler.rs
+- kernel/src/syscall/table.rs
+- userland/apps/src/bin/sh.rs
+- userland/apps/src/bin/sleep.rs
+- userland/libc/src/lib.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

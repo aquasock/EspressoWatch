@@ -198,8 +198,12 @@ fn read_line(buf: &mut String) -> bool {
                 _ => {}
             },
             // Nothing typed yet. Yielding is safe here: vfs::read holds no lock
-            // once it returns.
-            Err(KError::WouldBlock) => scheduler::yield_now(),
+            // once it returns. It is also not enough on its own -- a yield keeps
+            // this loop runnable, so the console alone kept the CPU out of the
+            // idle task. Sleeping a tick costs at most 10 ms of echo latency and
+            // takes the task out of the ready queue, which is what an idle
+            // console should look like to the scheduler.
+            Err(KError::WouldBlock) => scheduler::sleep_ms(10),
             Err(_) => return false,
         }
     }

@@ -140,22 +140,31 @@ fn with_sched<R>(f: impl FnOnce(&mut Scheduler) -> R) -> Option<R> {
 /// Recoge los datos bajo el lock SCHED (solo lecturas de memoria + clones de nombre) y
 /// formatea FUERA del lock, para minimizar el tiempo con interrupciones apagadas.
 pub fn stacks_report() -> String {
-    let rows: Vec<(Tid, Option<u32>, String, TaskState, usize, usize)> = with_sched(|s| {
+    let rows: Vec<(Tid, Option<u32>, String, TaskState, usize, usize, u32)> = with_sched(|s| {
         s.tasks
             .iter()
-            .map(|(tid, t)| (*tid, t.name.clone(), t.state, t.stack_high_water(), t.stack_size))
+            .map(|(tid, t)| {
+                (
+                    *tid,
+                    t.name.clone(),
+                    t.state,
+                    t.stack_high_water(),
+                    t.stack_size,
+                    t.switches,
+                )
+            })
             .collect::<Vec<_>>()
     })
     .unwrap_or_default()
     .into_iter()
-    .map(|(tid, name, state, used, size)| {
+    .map(|(tid, name, state, used, size, switches)| {
         let pid = crate::scheduler::process::PROCESS_TABLE.lock().pid_of_tid(tid);
-        (tid, pid, name, state, used, size)
+        (tid, pid, name, state, used, size, switches)
     })
     .collect();
 
-    let mut out = String::from("pid\ttid\tname\tstate\tused\tsize\tfree\n");
-    for (tid, pid, name, state, used, size) in rows {
+    let mut out = String::from("pid\ttid\tname\tstate\tused\tsize\tfree\tsw\n");
+    for (tid, pid, name, state, used, size, switches) in rows {
         let st = match state {
             TaskState::Ready => "ready",
             TaskState::Running => "run",
@@ -167,14 +176,15 @@ pub fn stacks_report() -> String {
             None => String::from("-"),
         };
         out.push_str(&alloc::format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             pid_str,
             tid,
             name,
             st,
             used,
             size,
-            size.saturating_sub(used)
+            size.saturating_sub(used),
+            switches
         ));
     }
     out
@@ -367,9 +377,126 @@ pub fn tick() {
         IDLE_TICKS.fetch_add(1, Ordering::Relaxed);
     }
 
+    // Also outside `with_sched`, and that placement is load-bearing.
+    // `wake_sleepers` takes SLEEPERS and then SCHED (through `unblock_task`),
+    // while `sleep_until_tick` takes SLEEPERS and then SCHED (through
+    // `block_current_noswitch`). Both agree on that order, so nesting this call
+    // inside `with_sched` would be the one place taking them the other way
+    // round and would deadlock against a task going to sleep.
+    wake_sleepers();
+
     if expired {
         set_need_resched();
     }
+}
+
+/// Tasks waiting on a deadline, as `(absolute tick, tid)`.
+///
+/// The whole point of a scheduler is that a task which has nothing to do stops
+/// being runnable. Before this existed every periodic task in the kernel waited
+/// by looping on `uptime_ms()` and calling `yield_now()`, which is not waiting:
+/// the task stays in the ready queue, so the idle task never runs, the CPU never
+/// sleeps, and the machine burned about 33,000 context switches per second doing
+/// nothing. A sleeper leaves the ready queue and is put back by the tick.
+static SLEEPERS: Mutex<Vec<(usize, Tid)>> = Mutex::new(Vec::new());
+
+/// Blocks the caller until the timer tick counter reaches `deadline`.
+///
+/// `deadline` is absolute, in ticks, so a caller that wakes early or late cannot
+/// drift a period. A deadline already in the past returns immediately, which is
+/// what makes this safe to call in a loop that computes the next deadline from
+/// the previous one.
+///
+/// Kernel-task callers only. A syscall handler must use
+/// [`sleep_until_tick_noswitch`], because the `yield_now` at the end of this
+/// re-enters dispatch -- the hazard core-reference API-008 records.
+pub fn sleep_until_tick(deadline: usize) {
+    if !sleep_until_tick_noswitch(deadline) {
+        return;
+    }
+    yield_now();
+}
+
+/// Parks the caller on the sleep queue and returns whether it actually blocked.
+///
+/// Safe from a syscall handler: it marks the task Blocked and sets NEED_RESCHED
+/// but never calls `yield_now`, so the switch happens at syscall exit, which is
+/// the same shape `sys_wait` uses. The caller must not touch shared state that a
+/// waker needs after this returns.
+pub fn sleep_until_tick_noswitch(deadline: usize) -> bool {
+    let now = crate::arch::xtensa::timer::ticks();
+    if deadline <= now {
+        return false;
+    }
+
+    let tid = current();
+    // The push and the block must happen with SLEEPERS held. `unblock_task`
+    // no-ops on a task that is not Blocked, so a wake landing between the push
+    // and the block would be discarded and the task would then sleep until a
+    // tick that is already counted -- a lost wakeup with the task gone for good.
+    // `block_current_noswitch` only marks the task and sets NEED_RESCHED; the
+    // actual switch happens at the end of the syscall, by which time the guard
+    // is dropped.
+    {
+        let mut waiters = SLEEPERS.lock();
+        waiters.push((deadline, tid));
+        block_current_noswitch();
+    }
+    true
+}
+
+/// Blocks for at least `ms` milliseconds of timer ticks.
+///
+/// Rounds up, so a request for 1 ms at 100 Hz sleeps a full tick rather than
+/// returning without having blocked at all -- which would silently turn every
+/// short wait back into the busy loop this replaces.
+pub fn sleep_ms(ms: u64) {
+    let now = crate::arch::xtensa::timer::ticks();
+    sleep_until_tick(now.saturating_add(ms_to_ticks(ms)));
+}
+
+/// The syscall-handler form of [`sleep_ms`]: parks without re-entering dispatch.
+pub fn sleep_ms_noswitch(ms: u64) -> bool {
+    let now = crate::arch::xtensa::timer::ticks();
+    sleep_until_tick_noswitch(now.saturating_add(ms_to_ticks(ms)))
+}
+
+/// Rounds up, so a sub-tick sleep still sleeps a whole tick.
+fn ms_to_ticks(ms: u64) -> usize {
+    let hz = crate::arch::xtensa::timer::TICK_HZ as u64;
+    let ticks = (ms.saturating_mul(hz) + 999) / 1000;
+    ticks.max(1) as usize
+}
+
+/// Wakes every sleeper whose deadline has passed. Called from the tick.
+pub fn wake_sleepers() {
+    let now = crate::arch::xtensa::timer::ticks();
+
+    // Partition in place under the lock, then wake outside it. `unblock_task`
+    // takes SCHED, and holding SLEEPERS across that is only safe because the
+    // sleep path takes them in the same order -- see the note in `tick`.
+    let mut due: Vec<Tid> = Vec::new();
+    {
+        let mut waiters = SLEEPERS.lock();
+        let mut i = 0;
+        while i < waiters.len() {
+            if waiters[i].0 <= now {
+                let (_, tid) = waiters.swap_remove(i);
+                due.push(tid);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    for tid in due {
+        unblock_task(tid);
+    }
+}
+
+/// How many tasks are currently asleep on a deadline. Diagnostics only.
+pub fn sleeper_count() -> usize {
+    SLEEPERS.lock().len()
 }
 
 pub fn current() -> Tid {
@@ -640,6 +767,7 @@ pub fn preempt_switch(save_frame: &mut esp_hal::xtensa_lx_rt::exception::Context
 
                 if let Some(t) = s.tasks.get_mut(&cur) {
                     t.context.frame = *save_frame;
+                    t.switches = t.switches.saturating_add(1);
                 }
 
                 #[cfg(feature = "smp")]
@@ -869,12 +997,24 @@ pub fn block_task(tid: Tid) {
 }
 
 pub fn unblock_task(tid: Tid) {
-    with_sched(|s| {
+    let woke = with_sched(|s| {
         if let Some(t) = s.tasks.get_mut(&tid) {
             if t.state == TaskState::Blocked {
                 t.state = TaskState::Ready;
                 s.ready.push(tid);
+                return true;
             }
         }
-    });
+        false
+    })
+    .unwrap_or(false);
+
+    // Outside the SCHED critical section, and only when something actually woke.
+    // Without this a woken task waits for the current task's slice to expire or
+    // for the current task to block on its own -- up to QUANTUM_TICKS, and longer
+    // if it is the idle task that was waiting. `block_task` already asked for a
+    // reschedule when it parked a task; waking one has the same claim.
+    if woke {
+        set_need_resched();
+    }
 }

@@ -4,7 +4,7 @@
 use libc::{
     arg, chdir, close, dup2, getcwd, getpid, open, pipe, read, readdir, setpgid, spawn, tcsetpgrp,
     isatty, seek, set_raw, winsize, SEEK_END, SEEK_SET, Winsize,
-    umask, uptime_ms, waitpid, write, yield_now, O_APPEND, O_CREATE, O_RDONLY, O_TRUNC, O_WRONLY,
+    umask, uptime_ms, waitpid, write, yield_now, sleep_ms, O_APPEND, O_CREATE, O_RDONLY, O_TRUNC, O_WRONLY,
     PATH_MAX, WNOHANG,
 };
 
@@ -1590,7 +1590,13 @@ fn read_line(buf: &mut [u8]) -> usize {
         loop {
             let mut c = [0u8; 1];
             if read(0, &mut c) <= 0 {
-                yield_now();
+                // Nothing typed. Sleeping, not yielding: a yield leaves this task
+                // runnable, so an idle shell sent the CPU round this loop thousands
+                // of times a second and kept the machine out of idle. Ten
+                // milliseconds of added latency is below what anyone notices while
+                // typing, and it costs one syscall instead of a context switch per
+                // iteration.
+                sleep_ms(10);
                 continue;
             }
             let ch = c[0];

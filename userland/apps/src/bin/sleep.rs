@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use libc::{println, uptime_ms, yield_now};
+use libc::{println, sleep_ms, uptime_ms};
 
 /// Holds its slot long enough for a second instance to overlap it.
 ///
@@ -47,8 +47,11 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let ms = secs.saturating_mul(1000);
     let start = uptime_ms();
     println!("sleep: start t={}", start);
+    // A real sleep now: syscall 50 parks this task until the tick wakes it, so
+    // the program costs nothing while it waits. The `yield_now` this replaces kept
+    // it runnable and burned a context switch per iteration to do nothing.
     while uptime_ms().wrapping_sub(start) < ms {
-        yield_now();
+        sleep_ms(10);
     }
     println!("sleep: end   t={}", uptime_ms());
     0

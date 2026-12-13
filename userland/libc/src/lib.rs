@@ -514,9 +514,16 @@ pub fn yield_now() {
 }
 
 pub fn sleep_ms(ms: usize) {
-    let start = uptime_ms();
-    while uptime_ms().wrapping_sub(start) < ms {
-        yield_now();
+    // Syscall 50 blocks the caller in the kernel: the task leaves the ready queue
+    // and the tick puts it back. The previous body looped on `uptime_ms` and
+    // `yield_now`, which kept the task runnable for the whole interval -- so a
+    // program that slept competed for the CPU with everything else, and on this
+    // board `init` doing that on its supervisor tick plus two `sh` instances
+    // waiting for input was enough to keep the machine at 34,000 context switches
+    // per second and out of idle (core-log entry 39). Each iteration here is one
+    // syscall instead of one switch.
+    unsafe {
+        syscall(50, ms, 0, 0, 0, 0, 0);
     }
 }
 

@@ -37,6 +37,15 @@ pub struct Task {
     pub is_user: bool,
     pub affinity: Option<usize>,
 
+    /// Times this task was switched away from, i.e. how often it was running.
+    ///
+    /// A task that burns CPU without doing anything is invisible in `state`,
+    /// which only ever says Ready or Running. The count is what separates the
+    /// five poll loops that used to spin the machine at 33,000 switches per
+    /// second from the ones that actually had work. Updated only under the
+    /// scheduler lock, so a plain integer is enough.
+    pub switches: u32,
+
     pub(super) start_entry: fn(usize),
 
     pub(super) start_arg: usize,
@@ -92,6 +101,7 @@ impl Task {
             exit_code: 0,
             is_user,
             affinity: None,
+            switches: 0,
             start_entry: entry,
             start_arg: arg,
         }))
