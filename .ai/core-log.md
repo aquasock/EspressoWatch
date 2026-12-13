@@ -684,3 +684,33 @@ Wi-Fi, SSH, Reticulum and NTP are all proven on the watch now, so the display is
 - User Test: NOT RUN
 
 ---
+
+## 23 COMMIT Unreleased 2026-12-13T11:38:05-07:00
+
+#### Coming From:
+
+Unreleased 135dffd
+
+#### Purpose:
+
+Record the operator's acceptance of the Reticulum port change and correct one characterisation in entry 22 about EspressoNode's state.
+
+#### Outcome:
+
+Entry 22 is superseded in one respect only: it recorded `User Test: NOT RUN`, and the operator has since run `rnsh` against the watch and reported it working perfectly, so the second UDP port does what it was added for. Separately, entry 22 described EspressoNode as "treated as offline", and that was this agent's reading rather than the operator's meaning: the operator's instruction was that the node is not on USB, not that it is off the network, and the two are consistent with every measurement made here, since `10.10.0.32` answered ICMP and `rnsh` throughout while `/dev/ttyACM0` belonged to an unrelated TinyTang device and `/dev/ttyACM1` to the watch. The correction matters beyond tidiness because it is the reason the early `rnsh` attempt against the node's old hash `6cddf55309935ac98d74a69f77d9e702` succeeded and returned a plausible uname line, which is exactly the confusion entry 22 records; a future agent that assumes the node is off the network will repeat that mistake, and one that assumes it is unreachable over USB will not. Nothing in entry 22's technical content changes: the diagnosis, the cause, the fix in `kernel/src/drivers/rns/transport.rs` and every counter quoted there stand as written. No code was touched in this cycle. Build and Deployment are `N/A` rather than repeated from the superseded entry, because no build or flash happened. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: twenty-three of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `None` for Files Modified since no engineering file changed, and allowed Status values with `N/A` where a stage did not apply.
+
+#### Next Steps:
+
+The display is the next substantial piece and now the only large gap the operator can judge by eye: `kernel/src/drivers/st7789.rs` must become a CO5300 driver on four lanes through `half_duplex_write` with `DataMode::Quad` and DMA, behind the panel's power chain through the AXP2101 at `0x34` and the XL9555 at `0x20`, while the ST7789 driver in place today drives a controller that is not fitted and leaves the glass showing whatever the previous firmware last wrote. The systimer tick should come first and is still owed: it reports 1 for the whole session, nothing preempts, and a userland program that spins without a syscall wedges the board, which is a poor foundation for a display driver that may spin in turn. Two concrete items carry forward from this cycle: the watch answers `rnsh` at `f85fc4f3f1e8e6e68aa6b6e732be3aa8` and EspressoNode remains reachable at `10.10.0.32` with its own hash `6cddf55309935ac98d74a69f77d9e702`, so a destination that answers should be identified before its output is trusted; and `UDP_TX_PORT` of 4243 is a bench accommodation for two boards that must return to `UDP_PORT` on a board alone on its network, or be given its own value and its own host interface for a third. Carried and unchanged: `drivers::gps::submit_time` needs a UART-backed driver before the heartbeat can offer the receiver's clock, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's BRD, SOC, FLS and DEV records.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
