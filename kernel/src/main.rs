@@ -311,14 +311,22 @@ fn main() -> ! {
         core::sync::atomic::Ordering::Relaxed,
     );
 
-    // I2C moved off the carrier's GPIO 11/12. GPIO 12 is not broken out on this
-    // board at all, so SCL had to move whatever else happened. These two are on
-    // the J2 header directly beside 3.3 V and GND, and neither is a strapping
-    // pin, a JTAG pin, nor used by the display, the TF slot, the RGB LED or USB.
-    // GPIO 10 and 11 were avoided deliberately: the board carries a QMI8658 IMU
-    // on I2C and Waveshare does not document which pair it sits on, so wiring
-    // there would be a guess at its SDA/SCL orientation.
-    if let Err(e) = drivers::i2c::init(peripherals.I2C0, peripherals.GPIO4, peripherals.GPIO5) {
+    // I2C on the T-Watch Ultra: SDA GPIO 3, SCL GPIO 2.
+    //
+    // These are this board's own pins, taken from its schematic and from the
+    // TinyDesk port's board.conf rather than carried over from the Waveshare
+    // board, whose header I2C was GPIO 4/5. Everything the watch has that the
+    // node does not sits on this one bus -- the AXP2101 PMU at 0x34, which also
+    // gates the SD card's and the display's power rails, the XL9555 expander at
+    // 0x20 that gates panel power, the PCF85063A RTC at 0x51, the CST9217 touch
+    // controller at 0x1A and the DRV2605 haptic driver at 0x5A -- so with the
+    // bus on the wrong pins every one of those is unreachable at once, and an
+    // empty scan looks the same as hardware that is not fitted.
+    //
+    // The node's own sensor set is deliberately not driven here: the BMP581 at
+    // 0x47, LIS3MDL at 0x1c and SHT4x at 0x44 are parts on the Waveshare board
+    // and are not fitted to the watch.
+    if let Err(e) = drivers::i2c::init(peripherals.I2C0, peripherals.GPIO3, peripherals.GPIO2) {
         println!("[kernel] warning: i2c::init failed: {:?}", e);
     }
 

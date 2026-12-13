@@ -714,3 +714,33 @@ None.
 - User Test: PASS
 
 ---
+
+## 24 COMMIT Unreleased 2026-12-13T11:45:14-07:00
+
+#### Coming From:
+
+Unreleased e1dd56f
+
+#### Purpose:
+
+Move the I2C bus from the Waveshare board's header pins to the pins the T-Watch Ultra actually uses, which is the single change that makes the watch's own peripherals reachable at all.
+
+#### Outcome:
+
+The bus is on GPIO 3 for SDA and GPIO 2 for SCL, and `i2c scan` now finds five devices where it previously found none: `0x1a`, `0x20`, `0x34`, `0x51` and `0x5a`. Those are the CST9217 touch controller, the XL9555 expander, the AXP2101 PMU, the PCF85063A real-time clock and the DRV2605 haptic driver, which is exactly the set Escapement's reference library lists for this board and the first confirmation on this port that any of them exist. The previous pins were GPIO 4 and GPIO 5, inherited from the Waveshare ESP32-S3-LCD-1.47B's header, and the defect this cycle records is that the node's sensor drivers had been reported as finding nothing on this hardware: `[sensors] no LIS3MDL at 0x1c` and `[sensors] no BMP581 at 0x47` were both true statements about a bus that was never the right bus, and an empty scan is indistinguishable from hardware that is not fitted. The comment at the init site now states what the bus carries and why, and records that the node's sensor set is deliberately not driven here because the BMP581, LIS3MDL and SHT4x are parts on the other board. Nothing was added beyond the pin change; the PMU, expander, RTC, touch and haptic drivers still do not exist, so what this cycle buys is reachability rather than function. Two later steps are now unblocked and were verified as still blocked rather than assumed: the SD card does not mount, `ls /mnt/sd` reporting `cannot read`, which is the expected result until the AXP2101 raises ALDO1, and the display has no driver. The board was confirmed still healthy after the change, answering SSH at `10.10.0.18` with Wi-Fi associated to `yogurt` and `uname` unchanged. The image is 2561984 bytes with sha256 beginning `7e02be90`, written at `0x20000`. One measurement is worth carrying because it was nearly misread: the ADC subcommand prints a smooth even ramp of voltages across GPIO 1 to 7, which looks like clean data and is in fact pins that are floating or serving another function, since connected channels do not climb in uniform steps. User Test is NOT RUN because the operator has not read this build. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: twenty-four of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, one eligible path, and allowed Status values.
+
+#### Next Steps:
+
+The AXP2101 at `0x34` is the next driver and the highest-leverage one left: it gates the SD card's ALDO1 and the display's ALDO2, so writing its supply registers is what turns the card from unreachable into mountable and what lets the panel be powered at all, and the expander at `0x20` gates panel power a second time through P07 so both have to be up before the CO5300 is worth writing. The register facts are in Escapement's library rather than in this project's, which still carries the node's records: the rail assignments are ALDO1 SD, ALDO2 display, ALDO3 LoRa, ALDO4 sensor, BLDO1 GNSS, BLDO2 speaker, DLDO1 NFC and LDO1 GNSS backup, and a record there documents that an SD mount failed with `sdmmc_init_sd_if_cond` returning 0x108 until the rail was raised. Until that library is brought over, the AXP2101 work has no authoritative reference in this project and the first step is to enter the watch's BRD, SOC and PMU facts, which is now owed six corrections rather than five. Also unblocked and cheaper: the PCF85063A at `0x51` would give the clock without a network, which retires the NTP dependency the watchdog driver work is currently exposed to. Two standing items are unchanged and both sit under the display: the systimer tick still reports 1 for the whole session so nothing preempts, and `rgb.rs` is still driving RMT pulses down GPIO 38, which on this board is the panel's QSPI data line and must be disabled before the CO5300 driver is written or it will corrupt frames.
+
+#### Files Modified:
+
+- kernel/src/main.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
