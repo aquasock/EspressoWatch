@@ -406,7 +406,10 @@ fn main() -> ! {
     // dark with the pins toggled by hand, the panel is not receiving commands at
     // all and the fault is upstream of any transfer code.
     println!("[lcd] CO5300 bring-up by bit-bang on GPIO 40/38/41/37");
-    const BARS: [u16; 6] = [0xF800, 0x07E0, 0x001F, 0xFFFF, 0x0000, 0x8410];
+    // Diagnostic: ONE colour over the whole field. Pure red in RGB565.
+    // Whatever the operator sees identifies the byte order and bit alignment
+    // exactly, which a multi-colour pattern cannot.
+    const BARS: [u16; 1] = [0xF800];
     drivers::co5300_bb::run(&BARS);
     println!("[lcd] bit-bang bring-up finished");
 

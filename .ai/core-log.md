@@ -1023,3 +1023,33 @@ The operator's report on this build decides the next cycle. Bars mean the `0x32`
 - User Test: NOT RUN
 
 ---
+
+## 34 COMMIT Unreleased 2026-12-13T13:27:32-07:00
+
+#### Coming From:
+
+Unreleased 4230bfe
+
+#### Purpose:
+
+Find why bytes that reach the panel do not change the picture, by testing whether the panel's own pins actually drive.
+
+#### Outcome:
+
+The panel's reset line never moved, and that single fact accounts for every dark and every stale result in this log. A self-test that drives each pin high, reads the pad back, drives it low and reads again reports `pin 40: DRIVES`, `pin 38: DRIVES`, `pin 41: DRIVES` and **`pin 37: high->1 low->1 STUCK`**. GPIO 37 is the panel's RST, so the 200/300/200 ms reset pulse in every build since entry 26 has been a no-op: the pad is set low, stays high, and the controller is never reset. It therefore keeps whatever configuration and framebuffer the previous firmware left it in, which is exactly what the operator saw -- the TinyDesk image still on the glass, brightest where that firmware's framebuffer rectangle was, with its margins slightly darker, unchanged across a reboot and unchanged by a build that sent a single solid colour over the whole field. The operator's reading of that was correct and this agent's was not: entry 33 called those pixels progress, and they were the old picture. Two conclusions follow and they are both uncomfortable. Ten builds were spent on transfer protocol -- lane widths, opcodes, address phases, chip-select timing, GPIO-matrix routing, DMA versus FIFO -- when the panel was never put into a known state and none of those experiments could have been interpreted correctly, because every observation was a write to a controller that was still running somebody else's init. And the diagnostic that settled it took four lines and should have been the first thing run once a build reported success against a write-only device. The remedy applied here does not depend on the pin: MIPI DCS `0x01` is SWRESET and resets the controller over the bus, with the 120 ms settle the reference allows, and it is sent before the init table. The bit-bang driver now also prints the pin self-test on every boot so a future cycle cannot repeat the assumption. What is not yet established is why GPIO 37 does not drive; the pad is configured as an output through the same path as the other three, and on this part GPIO 33 to 37 are the octal-PSRAM pins, so one plausible cause is that the flash or PSRAM controller holds the pad at a level the GPIO matrix cannot override, which would make the pin unusable rather than merely misconfigured. That is recorded as a lead, not a conclusion. The image is 2567712 bytes with sha256 beginning `5ff5674e`, written at `0x20000`. User Test is NOT RUN because the operator has not reported on this build. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: thirty-four of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, one file, and allowed Status values.
+
+#### Next Steps:
+
+The operator's report on the SWRESET build decides the next cycle. Bars in six colours mean the reset was the whole fault, and the display path is then proven and the work moves to rebuilding it on the SPI peripheral and to DMA. The old image persisting unchanged means SWRESET does not reach the controller either, which would contradict the tearing-effect evidence that init lands, and the next step would be to establish what the previous firmware leaves configured and to reproduce that state rather than reset it -- the reference firmware's own documented behaviour is that the panel lights after a warm reboot with no code raising its rail, which suggests it does not reset the controller every boot either. Whatever the outcome, the pin self-test should be the first instrument on any future board bring-up, not the eleventh, and it belongs beside the clock self-test in the port's tools rather than inline in a driver. Separately, GPIO 37 being undrivable is worth one investigation of its own because a reset that cannot be driven is a hazard for any later work that assumes a cold panel: the check is whether forcing its IO_MUX function and enable from a register dump changes the pad's level, the same way the panel's other pins were verified. Carried and unchanged: the systimer tick still reports 1 for the whole session so nothing preempts, `drivers::gps::submit_time` needs a UART-backed driver, the RTC at `0x51` is reachable and undriven, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's records rather than this board's.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300_bb.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

@@ -127,6 +127,7 @@ pub fn run(colours: &[u16]) {
         return;
     }
     println!("[bb] pins claimed: sck {} d0 {} cs {} rst {}", PIN_SCK, PIN_D0, PIN_CS, PIN_RST);
+    pin_selftest();
 
     // Reset: HIGH 200 ms, LOW 300 ms, HIGH 200 ms, as the reference times it. A
     // shorter pulse leaves the controller in reset and every later command is
@@ -137,6 +138,20 @@ pub fn run(colours: &[u16]) {
     delay_ms(300);
     set(PIN_RST, true);
     delay_ms(200);
+
+    // Software reset, because the hardware reset line cannot be relied on.
+    //
+    // The pin self-test above reports GPIO 37 stuck high: it never drives low,
+    // so the reset pulse in this function is a no-op and the controller has been
+    // left in whatever state the previous firmware put it in. That is exactly
+    // the observed symptom -- the old TinyDesk framebuffer still on the glass,
+    // brightest where that firmware's framebuffer area was.
+    //
+    // MIPI DCS `0x01` is SWRESET and does the same job over the bus. It is the
+    // one reset that does not depend on a pad behaving. 120 ms is the settle the
+    // reference allows after it, the same as sleep-out.
+    cmd(0x01, &[]);
+    delay_ms(120);
 
     const INIT: &[(u8, &[u8], u32)] = &[
         (0xFE, &[0x00], 0),
@@ -204,4 +219,30 @@ pub fn run(colours: &[u16]) {
     }
     set(PIN_CS, true);
     println!("[bb] frame sent ({} rows)", DRAW_H);
+}
+
+/// Drives each panel pin high and low and reads the pad back.
+///
+/// Ten builds have assumed these pads move. The `gpio` driver enables the pad's
+/// input path even for an output precisely so a read reflects what is driven, so
+/// a pin that reads back what was written is one that genuinely toggles. A pin
+/// that reads a constant is not connected to its output driver at all, and no
+/// amount of protocol correctness downstream of it will matter.
+pub fn pin_selftest() {
+    for p in [PIN_SCK, PIN_D0, PIN_CS, PIN_RST] {
+        let _ = gpio::configure(p, gpio::PinMode::Output);
+        let _ = gpio::write(p, true);
+        let hi = gpio::read(p).unwrap_or(false);
+        let _ = gpio::write(p, false);
+        let lo = gpio::read(p).unwrap_or(true);
+        println!(
+            "[bb] pin {}: high->{} low->{} {}",
+            p,
+            hi as u8,
+            lo as u8,
+            if hi && !lo { "DRIVES" } else { "STUCK" }
+        );
+    }
+    let _ = gpio::write(PIN_CS, true);
+    let _ = gpio::write(PIN_RST, true);
 }
