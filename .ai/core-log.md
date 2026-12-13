@@ -744,3 +744,35 @@ The AXP2101 at `0x34` is the next driver and the highest-leverage one left: it g
 - User Test: NOT RUN
 
 ---
+
+## 25 COMMIT Unreleased 2026-12-13T11:54:12-07:00
+
+#### Coming From:
+
+Unreleased 95f8dbe
+
+#### Purpose:
+
+Add an AXP2101 driver for the watch's power rails and bring up the microSD slot, which entry 24 had described as blocked on that chip.
+
+#### Outcome:
+
+The SD card mounts and works, and the PMU driver that made it possible also corrected a premise entry 24 was carrying. `kernel/src/drivers/axp2101.rs` is new: it verifies the chip ID, dumps the rails read-only, and sets an enable bit or a voltage code by read-modify-write with the result read back and compared, because this part also feeds the SoC and an I2C write that silently fails reports success. Reading it on this board produced facts that differ from the assumption. The chip answers `0x4A` at `0x34`, so it is an AXP2101 and it is reachable now that the bus is on GPIO 3/2. The enable register `0x90` reads `0x17` at boot, which is ALDO1 the SD rail, ALDO2 the display, ALDO3 the LoRa radio and BLDO1 the GNSS receiver all already enabled, with ALDO4, BLDO2 and DLDO1 off -- so the card was never waiting for its rail to be switched on, which is what entry 24 predicted and this measurement refutes. What was wrong is that ALDO1 sat at code `0x0D`, which is 1.8 V: an SD card initialises at 3.3 V and only drops to 1.8 V after both sides agree on high-speed signalling, so a slot held at 1.8 V from reset answers nothing while its enable bit reports it as up. That is the third part on this board whose failure is silent in the same way, after the haptics and the speaker. ALDO2 already reads `0x1C`, 3.3 V, which matters for what comes next: the display is not waiting on this driver for power, only on the XL9555's P07 gate and on a driver of its own. The card rail was moved to 3.3 V and read back at `0x1C`, and a detail worth recording is that the change survived a reflash and reappeared as the boot value on the next build, because the PMU keeps its state across a firmware reset and is only cleared by losing power; a driver cannot assume it starts from the values it wrote in the previous cycle. The second half of the fix was the bus: SPI2 was still initialised on the Waveshare board's TF pins 14/15/16, and on this board GPIO 14 is not a bus line at all but the LoRa radio's IRQ. It now runs on SCK 35, MOSI 34 and MISO 33 with the card selected on GPIO 21, and because those three devices share MISO the LoRa select on GPIO 36 and the NFC select on GPIO 4 are parked high before the card is talked to, since a select left floating keeps its device driving the line and presents as a card that will not answer. With the rail at 3.3 V and the bus moved, the card reports `SDHC/SDXC, 15601664 sectors of 512 B (7618 MiB)`, the volume parses as FAT32 with label `ESPWATCH` at LBA 2048 with 4096-byte clusters and 1946140 clusters, and it mounts read-write on `/mnt/sd` at 7602 MiB. It was exercised rather than merely mounted: `echo WATCHSD > /mnt/sd/probe.txt` then `ls` showed `probe.txt` and `cat` returned `WATCHSD`, and the file was removed afterwards so the operator's card is left blank. Two observations belong to later work: the volume reported `DIRTY (was not unmounted cleanly)` and its FSInfo showed 1946139 free of 1946140 clusters, which is consistent with a freshly formatted blank card holding no files; and both the card's capacity and its cluster size differ from the Waveshare card's, which is expected and is why those values are read from the BPB rather than assumed. The image is 2565904 bytes with sha256 beginning `cc34a264`, written at `0x20000`. User Test is NOT RUN because the operator has not read this build. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: twenty-five of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, three eligible paths, and allowed Status values.
+
+#### Next Steps:
+
+The display is now the next piece and it is closer than it looked: ALDO2 already supplies 3.3 V, so what remains is the XL9555 expander at `0x20` driving P07 to gate panel power and then a CO5300 driver on four lanes through `half_duplex_write` with `DataMode::Quad` and DMA, replacing the ST7789 driver that currently drives a controller this board does not have. The RGB driver must be disabled first and this is a correctness point rather than tidiness: `rgb.rs` is pushing RMT pulse trains down GPIO 38, which on this board is the panel's QSPI data line, so any frame written before that stops will be corrupted. The PMU driver is deliberately read-mostly and has no userland command yet; a `power` or `pmu` verb that prints the snapshot and can set a rail would make the two rails the operator may want to control reachable from the shell, and the same module already holds the functions for it. The SD work exposes one more thing worth taking soon: the volume reports DIRTY, and the node's library records that a FAT clean-shutdown bit is only meaningful if the driver clears and restores it around writes, so the write path now exists on hardware and that bookkeeping should be checked against it. Carried and unchanged: the systimer tick still reports 1 for the whole session so nothing preempts, `drivers::gps::submit_time` needs a UART-backed driver, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's BRD, SOC, FLS and DEV records -- now with the AXP2101's real boot state to fold in, which contradicts the guess this cycle started from.
+
+#### Files Modified:
+
+- kernel/src/drivers/axp2101.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/main.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

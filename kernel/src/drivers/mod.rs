@@ -1,4 +1,5 @@
 pub mod adc;
+pub mod axp2101;
 pub mod ble;
 pub mod att;
 pub mod ble_hci;

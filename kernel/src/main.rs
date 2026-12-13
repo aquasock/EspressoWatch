@@ -330,20 +330,47 @@ fn main() -> ! {
         println!("[kernel] warning: i2c::init failed: {:?}", e);
     }
 
+    // The PMU first and read-only. This board's rails, including the microSD
+    // slot's and the display's, come from the AXP2101, and the point of this
+    // dump is to learn whether they are already generating at boot before any
+    // code writes to a chip that also feeds the SoC. Nothing here sets a bit.
+    if drivers::axp2101::present() {
+        drivers::axp2101::dump();
+        // Then, and only then, move the card's rail. Order matters: the dump
+        // records the state the board booted with, which is the evidence that
+        // ALDO1 was enabled at 1.8 V rather than absent.
+        let _ = drivers::axp2101::bring_up_card_rail();
+    } else {
+        println!("[axp2101] not present at {:#04x}", drivers::axp2101::ADDR);
+    }
+
     // Telemetry sources. A failure is reported and leaves the fields absent.
     drivers::sensors::init();
-    // SPI2 now serves the Waveshare's own TF slot rather than the carrier's
-    // harness: SCK 14, CMD/MOSI 15, D0/MISO 16, with CS on 21. The carrier's
-    // SCLK/MOSI/MISO at 48/38/47 are not broken out on this board's headers at
-    // all, which is why nothing answered when it probed them.
+    // SPI2 is this board's second general-purpose bus, shared by the microSD
+    // slot, the LoRa radio and the NFC reader: SCK 35, MOSI 34, MISO 33, with
+    // the card selected on its own GPIO 21. The previous pins were the Waveshare
+    // board's TF slot (14/15/16), and on this board GPIO 14 is not a bus line at
+    // all -- it is the LoRa radio's IRQ.
+    //
+    // MISO is shared between those three devices, so every other chip select has
+    // to be parked high before the card is talked to. A CS left floating low
+    // keeps its device driving the shared line, which corrupts every transaction
+    // and presents as a card that will not answer rather than as bus contention.
+    // The card's own select is handled by the SD driver; these two are parked
+    // here because nothing on this port drives LoRa or NFC yet.
     if let Err(e) = drivers::spi::init(
         peripherals.SPI2,
-        peripherals.GPIO14,
-        peripherals.GPIO15,
-        peripherals.GPIO16,
+        peripherals.GPIO35,
+        peripherals.GPIO34,
+        peripherals.GPIO33,
     ) {
         println!("[kernel] warning: spi::init failed: {:?}", e);
     }
+    let _ = drivers::gpio::configure(36, drivers::gpio::PinMode::Output); // LoRa CS
+    let _ = drivers::gpio::write(36, true);
+    let _ = drivers::gpio::configure(4, drivers::gpio::PinMode::Output); // NFC CS
+    let _ = drivers::gpio::write(4, true);
+    println!("[spi2] card bus on SCK 35 / MOSI 34 / MISO 33, CS 21; LoRa and NFC selects parked high");
 
     // The board's own display. Separate bus from the card, so a transfer here
     // cannot interleave with storage traffic.
