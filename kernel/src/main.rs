@@ -589,7 +589,25 @@ fn init_supervisor_task(_arg: usize) {
 /// entry 78, and the visible heartbeat is now the RGB bead's
 /// (drivers::statusled).
 fn heartbeat_task(_arg: usize) {
+    // Port diagnostic: proves the task loop runs and reports whether timer ticks
+    // are being serviced. Printed once so it cannot flood the console, and it is
+    // the counterpart to the print at the top of init_supervisor_task: if the
+    // heartbeat reaches here and the tick count is frozen, the timer is not
+    // firing, which is what would leave a task blocked in wait with no output.
+    let mut beat: u32 = 0;
     loop {
+        // Port diagnostic: report the tick count for the first few passes. Ticks
+        // advancing means the timer fires and preemption is possible; a count that
+        // never moves past one means the tick is serviced once and then stops,
+        // which would leave an unblocked child task never dispatched.
+        if beat < 5 {
+            println!(
+                "[sched] heartbeat beat {} timer ticks = {}",
+                beat,
+                arch::xtensa::timer::ticks()
+            );
+            beat += 1;
+        }
         drivers::watchdog::feed();
 
         // Deferred chain freeing also runs here, not only in the net task.

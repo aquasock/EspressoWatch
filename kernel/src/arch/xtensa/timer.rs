@@ -17,12 +17,24 @@ static PERIODIC: Mutex<Option<SchedTimer>> = Mutex::new(None);
 
 static TICK_HANDLER: AtomicUsize = AtomicUsize::new(0);
 
+/// How many timer interrupts have been serviced.
+///
+/// Port diagnostic. A scheduler whose tick never fires looks exactly like a
+/// scheduler whose first task blocks: nothing faults, nothing resets, and no
+/// output appears. This counter is what tells the two apart.
+pub static TICKS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn ticks() -> usize {
+    TICKS.load(Ordering::Relaxed)
+}
+
 pub fn set_tick_handler(handler: fn()) {
     TICK_HANDLER.store(handler as usize, Ordering::SeqCst);
 }
 
 #[inline(always)]
 fn invoke_tick_handler() {
+    TICKS.fetch_add(1, Ordering::Relaxed);
     let ptr = TICK_HANDLER.load(Ordering::SeqCst);
     if ptr != 0 {
         let f: fn() = unsafe { core::mem::transmute::<usize, fn()>(ptr) };

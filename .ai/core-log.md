@@ -590,3 +590,35 @@ The next cycle starts from a placed and entered `/bin/init` that then goes quiet
 - User Test: NOT RUN
 
 ---
+
+## 20 COMMIT Unreleased 2026-12-13T10:43:38-07:00
+
+#### Coming From:
+
+Unreleased 66e006b
+
+#### Purpose:
+
+Find why `/bin/init` is placed and entered but never reports, by testing whether the timer tick fires and whether the child process is dispatched.
+
+#### Outcome:
+
+The child is created and the timer stops after one tick, which is a sharper answer than entry 19's and moves the fault out of the loader and the scheduler's first switch and into the tick path. Instrumenting `spawn_child`, `wait_all` and the heartbeat task produced this sequence in one boot: `[elf] placed slot=0 text_exec=0x43800000 entry=0x43800000`, then `[spawn] init tid=6 pid=3 unblocked`, then `[wait] entering wait syscall`, then `[sched] heartbeat beat 0 timer ticks = 1`, and nothing further. Three conclusions follow and each is a measurement rather than an inference. The exec region fix from entry 19 holds, since the ordinary selftest still reports `OK: code EXECUTED from PSRAM returned 42` at the new base and `/bin/init` loads into slot 0 and is entered. The child process is real and runnable, since `spawn_child` reached `unblock_task` and printed its tid and pid, so the loader, the slot allocator and the process table are all working on this board. And the timer fires exactly once -- at 100 Hz a fifteen-second capture should show about 1500 ticks and showed one -- so after the first tick the system stops making progress entirely, with no exception, no reset and no panic text. That single fact explains the silence without any further hypothesis: `init-sup` blocks in the wait syscall for a child that is already unblocked, and if no tick is ever serviced again nothing will ever dispatch that child, so the parent waits forever and the child never runs. The heartbeat task ran once, saw a tick count of 1, and never came back around its loop to report beat 1, which places the stall between its first print and its next pass rather than in the scheduler's selection logic. What is not yet established is which of the two candidates stops the clock, and they are distinguishable: interrupts disabled and never re-enabled would freeze the tick exactly this way and is consistent with a task taking a kernel `Mutex` -- which masks interrupts for the guard's whole lifetime per API-001 -- and then blocking inside the guarded region, while a fault in the tick ISR itself would leave its own trace and none appeared. The instrumentation is `TICKS`, an atomic counter incremented at the top of `invoke_tick_handler` in `arch/xtensa/timer.rs` with a `ticks()` accessor, plus prints in `spawn_child` after `unblock_task`, in `wait_all` before and after the wait syscall, and in the heartbeat loop for its first five passes. All of it is deliberately kept in the tree, since it is the tool the next cycle needs. The image is 2585712 bytes and was written at `0x20000` with the node's bootloader still at `0x0`. User Test is NOT RUN because there is still no shell to accept. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: twenty of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, three eligible paths, and allowed Status values.
+
+#### Next Steps:
+
+The next cycle is the tick, and it is now a narrow question with two named candidates rather than an open one: either interrupts are being masked and never restored somewhere in the heartbeat's first pass, or the systimer alarm is serviced once and not re-armed. The cheapest discriminator is to read the interrupt level and the systimer's alarm target from the heartbeat on a later pass, and to test the alarm directly by re-arming it from a task and seeing whether a second tick arrives; if the count rises when the timer is re-armed from software, the ISR is not re-arming it, and if the count stays frozen even then, interrupts are off. That test needs no new hardware and answers in one build. Two smaller things belong with it because they are in the same path: the `println!` inside the heartbeat calls into the USB Serial/JTAG endpoint while the watchdog feed and the FAT32 free-chain service follow it, so print placement should move to the top of the loop where it cannot be blamed for the stall it is measuring, and the `[sched]` prints should be reduced to a single line per stage once the tick is fixed. Everything else on this port waits behind a prompt: the CO5300 display driver that must replace `st7789.rs`, currently bringing up an ST7789 on the AMOLED's QSPI pins and drawing nothing while `panelterm` correctly reports no panel driver, and the AXP2101 at `0x34` and XL9555 at `0x20` that gate panel power before anything is visible. Two carried items remain open and unchanged: the node's bootloader is in place as a working arrangement rather than a decision, and the reference library still carries the node's BRD, SOC, FLS and DEV records with five corrections now owed, the newest being that the instruction-bus exec window cannot live at `0x42800000` on a part whose data cache owns those MMU entries.
+
+#### Files Modified:
+
+- kernel/src/arch/xtensa/timer.rs
+- kernel/src/main.rs
+- kernel/src/shell/commands/mod.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
