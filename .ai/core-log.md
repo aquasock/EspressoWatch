@@ -901,3 +901,33 @@ The operator's report on the glass is the next step, and since this build is the
 - User Test: NOT RUN
 
 ---
+
+## 30 COMMIT Unreleased 2026-12-13T12:39:41-07:00
+
+#### Coming From:
+
+Unreleased e935753
+
+#### Purpose:
+
+Stream a row the way the reference firmware does, with one window, one RAMWR and continuation transfers that carry no command or address, and record that the glass is still dark.
+
+#### Outcome:
+
+The glass is still dark and this cycle did not fix it, so the entry records a corrected transfer shape and a stopping point rather than a result. The change was the last structural difference between this driver and the one that works on this board: the reference sets the window once for a whole row, enters memory-write mode once, and then holds chip select low while the row streams, with every piece after the first carrying `VARIABLE_CMD | VARIABLE_ADDR` -- no command and no address. This driver had been re-sending `0x32` with the `0x002C00` address for each 64-byte piece, which re-enters memory-write mode and restarts the address counter at the window origin, so each piece overwrote the pixels the previous one had written. That is now the reference shape, using `Command::None` and `Address::None` for the continuations, which is what those flags compile to. The panel still reports 32 tearing-effect edges, which is the same count as before, so the change neither broke the init path nor produced visible pixels. Something worth recording because it was nearly missed as evidence: the glass showed a stale Escapement frame when this port started and is now uniformly dark, and a dark uniform screen is not the same as a screen that was never written -- if the previous frame was erased rather than simply never replaced, then the init table, display-on and brightness are all reaching the controller and only the pixel payload is not, which would put the fault squarely in the data phase rather than anywhere upstream. That observation has not been confirmed with the operator and is recorded as a lead, not a conclusion. Five builds have now gone to the watch on this fault and none produced pixels, and the guesses that felt most likely -- the rail, the expander gate, the lane widths, the missing RAMWR op, the D1 routing -- have all been either refuted by measurement or fixed without effect on the glass, which means the remaining fault is somewhere the record does not yet describe. The image is 2572384 bytes with sha256 beginning `4dccf45f`, written at `0x20000`. User Test is FAIL: the operator reports the glass dark, which is the observation this cycle ends on. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: thirty of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, one eligible path, and allowed Status values.
+
+#### Next Steps:
+
+Guessing has stopped paying and the next step should remove the uncertainty rather than probe it again. Two facts would settle this and neither needs another speculative build. The first is whether the panel's previous image disappeared when this port first initialised it -- if it did, everything up to the pixel payload is proven and the work is confined to the data phase; if the glass has been dark since the very first build regardless, then the init is not landing the way the tearing-effect count suggests and that count needs re-examining. The second is a transaction the port can observe directly: the source project's clock self-test, which sets FUN_IE on the SCLK pad so its input buffer reads its own driven level, runs a transfer, and counts transitions on that pin -- zero edges proves the peripheral never reaches the pad, and that has never been run here. A blocking transfer cannot be sampled while it runs, so this needs either a DMA transfer sampled in flight or a bit-banged transaction, and bit-banging is the fallback that project itself used for I2C on this board. If neither settles it, the honest recommendation is to bit-bang the entire panel bring-up on plain GPIOs at a low clock, which removes esp-hal, the GPIO matrix and the phase-width question in one move at the cost of speed for a static image. Carried and unchanged: the systimer tick still reports 1 for the whole session so nothing preempts, `drivers::gps::submit_time` needs a UART-backed driver, the RTC at `0x51` is reachable and undriven, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's records rather than this board's.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

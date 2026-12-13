@@ -72,7 +72,7 @@ const ADDR_RAMWR: u32 = 0x002C_00;
 /// re-issues the RAMWR marker and the controller simply continues writing at the
 /// window's current position, which is why a static image is finished correctly
 /// even though it goes out in many transactions.
-const CHUNK_BYTES: usize = 64;
+const CHUNK: usize = 64;
 
 static BUS: Mutex<Option<Spi<'static, Blocking>>> = Mutex::new(None);
 static CS: Mutex<Option<Output<'static>>> = Mutex::new(None);
@@ -326,58 +326,68 @@ pub fn dump_routing() {
 /// address counter at the window origin rather than resuming it -- which is why
 /// sending a whole row as many small chunks would either be discarded or
 /// overwrite the same few pixels. One window per transfer avoids both.
-const TILE_W: u16 = 32;
-const TILE_BYTES: usize = (TILE_W as usize) * 2;
 
-/// Paints one horizontal run as a series of single-row tiles.
+/// Paints one horizontal run of one colour.
+///
+/// The shape here is the reference firmware's, and it differs from what this
+/// driver did before in a way that matters: the window is set **once** for the
+/// whole row, RAMWR is sent **once**, and then chip select is held low while the
+/// row is streamed in FIFO-sized pieces. Every piece after the first carries
+/// **no command and no address** -- `Command::None` and `Address::None` are the
+/// equivalent of ESP-IDF's `VARIABLE_CMD | VARIABLE_ADDR` continuation flags.
+///
+/// Re-sending `0x32` with the `0x002C00` address per piece, which is what this
+/// did before, re-enters memory-write mode each time and restarts the address
+/// counter at the window origin, so every piece overwrote the same pixels. That
+/// is a real difference and it is not visible from any return code.
 fn push_row(y: u16, colour: u16) -> Result<(), esp_hal::spi::Error> {
-    let mut buf = [0u8; TILE_BYTES];
-    // The controller takes the low byte of an RGB565 word first, and the
-    // peripheral shifts the high byte out first, so the low byte goes into the
-    // buffer at the lower index.
+    const ROW_BYTES: usize = (DRAW_W as usize) * 2;
+
+    // One window for the whole row.
+    set_window(ORIGIN_X, ORIGIN_Y + y, DRAW_W, 1)?;
+
+    // Enter memory-write mode once.
+    ramwr_enter()?;
+
     let lo = (colour & 0xFF) as u8;
     let hi = (colour >> 8) as u8;
-    let mut k = 0;
-    while k < TILE_W as usize {
-        buf[k * 2] = lo;
-        buf[k * 2 + 1] = hi;
-        k += 1;
-    }
 
-    let mut x = 0u16;
-    while x < DRAW_W {
-        let w = core::cmp::min(TILE_W, DRAW_W - x);
-        set_window(ORIGIN_X + x, ORIGIN_Y + y, w, 1)?;
-        ramwr_enter()?;
+    let mut guard = BUS.lock();
+    let bus = match guard.as_mut() {
+        Some(b) => b,
+        None => return Ok(()),
+    };
 
-        let cmd = Command::_8Bit(CMD_PIXELS, DataMode::Single);
-        let addr = Address::_24Bit(ADDR_RAMWR, DataMode::Single);
-        let mut guard = BUS.lock();
-        let bus = match guard.as_mut() {
-            Some(b) => b,
-            None => return Ok(()),
+    cs_low();
+    let mut sent = 0usize;
+    let mut first = true;
+    let mut buf = [0u8; CHUNK];
+    while sent < ROW_BYTES {
+        let n = core::cmp::min(CHUNK, ROW_BYTES - sent);
+        for k in 0..n / 2 {
+            buf[k * 2] = lo;
+            buf[k * 2 + 1] = hi;
+        }
+        // The first piece opens the pixel stream with 0x32 and the RAMWR
+        // address; the rest continue it with no command and no address, which
+        // is what keeps the controller's address counter advancing.
+        let (cmd, addr) = if first {
+            (
+                Command::_8Bit(CMD_PIXELS, DataMode::Single),
+                Address::_24Bit(ADDR_RAMWR, DataMode::Single),
+            )
+        } else {
+            (Command::None, Address::None)
         };
-        cs_low();
-        // The payload on all four lanes, which is what `0x32` is: the QSPI
-        // write command. Sending it single-lane was tried as a diagnostic and
-        // is wrong -- `0x32` is the quad opcode and the controller does not
-        // accept a single-lane payload for it, which is why that test produced
-        // no pixels even though the command and address are correctly single.
-        let r = bus.half_duplex_write(
-            DataMode::Quad,
-            cmd,
-            addr,
-            0,
-            &buf[..(w as usize) * 2],
-        );
+        let r = bus.half_duplex_write(DataMode::Quad, cmd, addr, 0, &buf[..n]);
+        first = false;
         if let Err(e) = r {
+            cs_high();
             return Err(e);
         }
-        // The lock is dropped at the end of each tile so a long paint cannot
-        // hold it across the whole frame.
-        drop(guard);
-        x += w;
+        sent += n;
     }
+    cs_high();
     Ok(())
 }
 
