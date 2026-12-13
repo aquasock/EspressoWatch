@@ -33,6 +33,9 @@ use crate::prelude::*;
 /// Panel pins, from the board's own wiring.
 const PIN_SCK: u8 = 40;
 const PIN_D0: u8 = 38;
+const PIN_D1: u8 = 39;
+const PIN_D2: u8 = 42;
+const PIN_D3: u8 = 45;
 const PIN_CS: u8 = 41;
 const PIN_RST: u8 = 37;
 
@@ -89,6 +92,23 @@ fn bit(b: bool) {
     set(PIN_SCK, false);
 }
 
+/// Clocks one byte out on FOUR lanes, two bits per lane.
+///
+/// This is what the QSPI pixel opcode expects. A nibble goes out per clock: the
+/// high nibble first, then the low, with its bit 3 on D3 and bit 0 on D0.
+fn quad_byte(v: u8) {
+    for nib in [(v >> 4) & 0xF, v & 0xF] {
+        set(PIN_D0, nib & 1 != 0);
+        set(PIN_D1, nib & 2 != 0);
+        set(PIN_D2, nib & 4 != 0);
+        set(PIN_D3, nib & 8 != 0);
+        idle();
+        set(PIN_SCK, true);
+        idle();
+        set(PIN_SCK, false);
+    }
+}
+
 fn byte(v: u8) {
     let mut i = 7i32;
     while i >= 0 {
@@ -107,7 +127,7 @@ fn word(v: u32, bytes: u32) {
 
 /// Claims the four pins as plain outputs and parks the bus idle.
 fn claim_pins() -> bool {
-    for p in [PIN_SCK, PIN_D0, PIN_CS, PIN_RST] {
+    for p in [PIN_SCK, PIN_D0, PIN_D1, PIN_D2, PIN_D3, PIN_CS, PIN_RST] {
         if gpio::configure(p, gpio::PinMode::Output).is_err() {
             println!("[bb] could not claim pin {}", p);
             return false;
@@ -223,6 +243,19 @@ pub fn run(colours: &[u16]) {
     // demonstrably drives this panel, its framing is what this tries next.
     let bars = colours.len();
     set(PIN_CS, false);
+    // 0x2C, not 0x32.
+    //
+    // `0x32` is the QSPI write opcode: after it the controller expects the data
+    // phase on FOUR lanes and reads each group of 4 bits as a nibble. Sending it
+    // single-lane, which is all a bit-bang can do, means the controller slices
+    // our byte stream into nibbles and reassembles it into nonsense -- which is
+    // exactly the uniform green observed, identical for every value sent,
+    // including white and black.
+    //
+    // `0x2C` is the standard MIPI DCS MEMORY_WRITE command and takes its data on
+    // one lane, which is what this driver can produce. With the init sequence
+    // proven to land (no pixels sent means a black screen), this is the variable
+    // worth isolating.
     byte(0x32);
     word(0x002C00, 3);
     let mut y = 0u16;
@@ -240,8 +273,8 @@ pub fn run(colours: &[u16]) {
         let hi = (c >> 8) as u8;
         let mut x = 0u16;
         while x < DRAW_W {
-            byte(hi);
-            byte(lo);
+            quad_byte(hi);
+            quad_byte(lo);
             x += 1;
         }
         y += 1;
@@ -258,7 +291,7 @@ pub fn run(colours: &[u16]) {
 /// that reads a constant is not connected to its output driver at all, and no
 /// amount of protocol correctness downstream of it will matter.
 pub fn pin_selftest() {
-    for p in [PIN_SCK, PIN_D0, PIN_CS, PIN_RST] {
+    for p in [PIN_SCK, PIN_D0, PIN_D1, PIN_D2, PIN_D3, PIN_CS, PIN_RST] {
         let _ = gpio::configure(p, gpio::PinMode::Output);
         let _ = gpio::write(p, true);
         let hi = gpio::read(p).unwrap_or(false);

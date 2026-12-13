@@ -1084,3 +1084,34 @@ The operator's report on this build tells the next cycle in one line. Six named 
 - User Test: NOT RUN
 
 ---
+
+## 36 COMMIT Unreleased 2026-12-13T13:56:26-07:00
+
+#### Coming From:
+
+Unreleased 92f5f01
+
+#### Purpose:
+
+Send the pixel payload on four lanes, which is what the QSPI write opcode requires, and get an image on the watch's glass.
+
+#### Outcome:
+
+The display works. The operator reports six bands in the drawable rectangle in the correct order -- red, green, blue, white, black and grey, top to bottom -- with the light green outside that rectangle unchanged, which is the previous firmware's chrome sitting in the margins this driver never writes to. The fix was the lane count and nothing else: the pixel payload now goes out on four lanes, two bits per lane per clock, high nibble first. Reaching it took a comparison rather than a theory, and the comparison is worth recording because it is what the previous sixteen builds lacked. Sending `0x32` on one lane produced uniform green; sending `0x2C` on one lane produced black; sending nothing but the init sequence also produced black. Those three together say that `0x32` is the correct opcode because it demonstrably wrote something, that its data phase is quad because a single-lane stream was sliced into nibbles and reassembled into nonsense, and that the init path was never at fault because it clears the panel on its own. The two builds that came before this one had been read as failures of the opcode when they were failures of framing. Several things in this cycle were false leads and belong in the record so they are not repeated. The GPIO 37 self-test said the reset pad was stuck; raw registers on the same boot said `in1=0x00009c97 level=0 oe=1`, which is a driven pad, so `gpio::read` returns a wrong level for that pin and the self-test's verdict string is untrustworthy. Tearing-effect edges were taken as proof that our init landed, and they were not: the panel had never been reset at that point, so it was still emitting TE because the previous firmware had enabled it, and a later control with the init table suppressed read zero only because that build happened to leave TE off. The single observation that carried the most information was the operator's description of what a one-colour build looked like, which identified a byte-order error that no return code could have shown. The bit-bang driver remains in the tree as the proven reference; `kernel/src/drivers/co5300.rs`, the SPI version, is still present and still does not work, and is now the obvious thing to rebuild against a known-good wire shape. The image is 2568464 bytes with sha256 beginning `e9c9087c`, written at `0x20000`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: thirty-six of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, two files, and allowed Status values.
+
+#### Next Steps:
+
+The display path works but it is slow and narrow, and both are the next work. Speed first: bit-banging four lanes takes seconds for one 320x400 frame, which is acceptable for a bring-up pattern and useless for anything that repaints, so the drive is to rebuild `co5300.rs` on the SPI peripheral now that the wire shape is known -- quad command `0x02` with a single-lane 24-bit address for registers, `0x32` with `0x002C00` single-lane then a four-lane payload for pixels, chip select held across a stream, and the byte order high first. Second, the driver only paints whole rows of one colour, so a text or framebuffer interface needs a rectangle blit and a way to hand it pixels from userland, which is a design question the node answered with a panel console and this board will have to answer differently because the glass is a different shape. Two defects found here are owed in their own right and should not be folded into display work: `gpio::read` returns a wrong level for pin 37, which produced a full cycle of false conclusions, and the real-time clock at `0x51` and the GNSS on UART1 remain undriven, so wall time still depends on the network. Carried and unchanged: the systimer tick still reports 1 for the whole session so nothing preempts, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's records rather than this board's.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300_bb.rs
+- kernel/src/main.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

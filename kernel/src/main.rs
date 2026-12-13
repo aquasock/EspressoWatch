@@ -407,6 +407,7 @@ fn main() -> ! {
     // all and the fault is upstream of any transfer code.
     println!("[lcd] CO5300 bring-up by bit-bang on GPIO 40/38/41/37");
     // Six bars so a wrong colour or a wrong order is visible by name.
+    // Six bars with the pixel path on 0x2C single-lane.
     const BARS: [u16; 6] = [0xF800, 0x07E0, 0x001F, 0xFFFF, 0x0000, 0x8410];
     drivers::co5300_bb::run(&BARS);
     println!("[lcd] bit-bang bring-up finished");
