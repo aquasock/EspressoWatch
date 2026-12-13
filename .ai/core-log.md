@@ -654,3 +654,33 @@ The next cycle is the timer tick, and it is the only thing standing between this
 - User Test: NOT RUN
 
 ---
+
+## 22 COMMIT Unreleased 2026-12-13T11:29:47-07:00
+
+#### Coming From:
+
+Unreleased 0ee8444
+
+#### Purpose:
+
+Find why `rnsh` fails against the watch while SSH succeeds, and make the watch's Reticulum reachable from the bench host.
+
+#### Outcome:
+
+The watch was never at fault: the host was delivering every packet meant for it to the other board. `rnsh` reported a timeout or a protocol error, and `rns` on the watch counted no link request at all, while the host reported a path and a recalled identity for the destination. Reading the host's path table settled it in one step -- both the watch and EspressoNode resolved through a single interface, `UDPInterface[TinyNode UDP/0.0.0.0:4242]`, whose `forward_ip` is `10.10.0.32`. The cause is that both boards broadcast Reticulum's UDP traffic to port 4242 and listen on 4242, because `UDP_PORT` is one constant used for both directions, and a host distinguishes peers by the interface an announce arrives on rather than by source address. With two boards on the bench the host binds only one interface to 4242, so the watch's announces were heard by the node's interface and every reply went to the node. The fix separates the two directions in `kernel/src/drivers/rns/transport.rs`: `UDP_PORT` stays 4242 for receiving, which is what the host's per-board `forward_port` targets, and a new `UDP_TX_PORT` of 4243 is used for sending, which is the port the host's existing `T-Watch Ultra UDP` interface listens on. This is a bench accommodation for running two nodes and the constant's comment says so and says to set it equal to `UDP_PORT` on a board that is alone on its network. Verified after the change: `rns announce` from the watch moved the host's path table entry to `UDPInterface[T-Watch Ultra UDP/0.0.0.0:4243]`, and `rnsh f85fc4f3f1e8e6e68aa6b6e732be3aa8 -- "uname -a; echo RNSH-OK"` returned the watch's uname line and `RNSH-OK`; the board's counters show the whole exchange, `link_requests_rx 1`, `link_proofs_tx 1`, `link_bytes_in 85`, `rnsh_versions 1`, `rnsh_commands 1` and `rnsh_exits 1`. The watch's rnsh destination is `f85fc4f3f1e8e6e68aa6b6e732be3aa8`, derived from its identity `5356a8627e869b072dfec25bce74ba5d`; the derivation was checked rather than assumed by reproducing the two destinations the board already reports, `c22838cb502feeb671cb533af88edcac` for `espressonode.node` and `f06dfed180c793c702742c22cb3174fe` for `lxmf.delivery`, from the same formula. Two facts gathered along the way belong in the record. EspressoNode is still alive at `10.10.0.32` and answers ICMP and `rnsh`, despite being treated as offline, so a destination that works may be that board rather than this one -- an `rnsh` aimed at the node's old hash `6cddf55309935ac98d74a69f77d9e702` succeeds and returns a uname line this watch would also produce. And SSH was made usable in the same session by writing this host's public key to `/etc/authorized_keys` over the serial console, which the fresh espfs could not have contained; the image is 2561968 bytes with sha256 beginning `4597bb7c`, written at `0x20000`, with the node's bootloader at `0x0`. User Test is NOT RUN because the operator has not read this build. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: twenty-two of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, one eligible path, and allowed Status values.
+
+#### Next Steps:
+
+Wi-Fi, SSH, Reticulum and NTP are all proven on the watch now, so the display is the next substantial piece and the only one the operator can judge by eye: `kernel/src/drivers/st7789.rs` has to become a CO5300 driver on four lanes through `half_duplex_write` with `DataMode::Quad` and DMA, and the panel's power chain through the AXP2101 at `0x34` and the XL9555 at `0x20` gate it, while the ST7789 driver in place today brings up a controller that is not fitted and leaves the glass showing whatever the previous firmware last wrote. Before that, the systimer tick is still owed: it reports 1 for the whole session, nothing preempts, and a userland program that spins without a syscall will wedge the board, which is a poor foundation for a display driver that may itself spin. Two smaller items are now concrete rather than speculative: the bench host's Reticulum configuration decides which board a destination reaches, so any future second board needs its own `UDP_TX_PORT` and its own host interface, and the watch's rnsh hash `f85fc4f3f1e8e6e68aa6b6e732be3aa8` should be recorded wherever the operator keeps the node's old `6cddf55309935ac98d74a69f77d9e702`. Carried and unchanged: `drivers::gps::submit_time` needs a UART-backed driver before the heartbeat can offer the receiver's clock, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's BRD, SOC, FLS and DEV records.
+
+#### Files Modified:
+
+- kernel/src/drivers/rns/transport.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

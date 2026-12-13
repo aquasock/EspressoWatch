@@ -49,6 +49,24 @@ use crate::prelude::*;
 /// The interface every node listens on and broadcasts to. This is Reticulum's
 /// own default for a UDP interface, not a choice of this project.
 pub const UDP_PORT: u16 = 4242;
+
+/// Where this node sends, which is deliberately NOT where it listens.
+///
+/// Reticulum's UDP interface broadcasts on one port and a host distinguishes
+/// peers by the interface an announce arrives on, not by the source address.
+/// With two EspressoOS boards on the same bench both broadcasting to 4242, a
+/// host that runs one interface per board binds exactly one of them to 4242 --
+/// on this bench that is the interface forwarding to the other board, so every
+/// packet meant for the watch was delivered to the node instead. The effect is
+/// silent and specific: the host learns a path to this node (it hears the
+/// announce) but the link request never arrives, so `rnsh` reports a timeout or
+/// a protocol error while `rns` on the board counts no link requests at all.
+///
+/// Sending to a second port lets each board be reachable while both keep the
+/// standard 4242 for receiving. This is a bench accommodation for running two
+/// nodes, not a Reticulum requirement; set it equal to `UDP_PORT` on a board
+/// that is the only one on its network.
+pub const UDP_TX_PORT: u16 = 4243;
 pub const BROADCAST: [u8; 4] = [255, 255, 255, 255];
 
 /// Name of the destination a path request is addressed to. Reticulum registers
@@ -280,7 +298,7 @@ pub fn service_socket(sock: &mut smoltcp::socket::udp::Socket) {
     for p in pending {
         let ep = smoltcp::wire::IpEndpoint::new(
             smoltcp::wire::IpAddress::Ipv4(smoltcp::wire::Ipv4Address::from_octets(BROADCAST)),
-            UDP_PORT,
+            UDP_TX_PORT,
         );
         if sock.can_send() {
             if sock.send_slice(&p, ep).is_err() {
