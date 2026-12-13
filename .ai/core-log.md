@@ -465,3 +465,33 @@ None.
 - User Test: PASS
 
 ---
+
+## 16 COMMIT Unreleased 2026-12-13T09:28:52-07:00
+
+#### Coming From:
+
+Unreleased 415dbaa
+
+#### Purpose:
+
+Open the EspressoWatch project by seeding its repository from EspressoNode with full history and recording the hardware differences that govern the port, so the watch work starts from a stated position rather than from an assumption that this board behaves like the last one.
+
+#### Outcome:
+
+EspressoNode is closed and offline by the operator's instruction and was not modified; the watch work continues from it at `415dbaa`. The new repository at `/run/media/vash/GIT/EspressoWatch` is a clone of EspressoNode carrying 337 commits and this log's fifteen settled entries as inherited history, with `origin` repointed to `https://github.com/aquasock/EspressoWatch.git`, which exists on GitHub and is currently empty, and with `upstream` still naming the original EspressoOS for attribution. The operator chose to carry the history rather than start fresh and to carry the board-independent reference records across while replacing the board ones, so `core-reference.md` still holds the node's BRD, SOC, FLS and DEV records and those are now wrong for this hardware rather than merely stale. Nothing was built, flashed or pushed in this cycle. The target is a LilyGo T-Watch Ultra, identified on this bench rather than assumed: `/dev/ttyACM1` is the Espressif USB JTAG serial debug unit at `303a:1001` with MAC `80:45:6B:46:DF:54`, and `/dev/ttyACM0` belongs to a separate TinyTang CDC device, so the watch is `ttyACM1` and confusing the two would write a watch image to the wrong board. Four differences from the Waveshare board decide the shape of the port and none has been verified yet. The PSRAM is quad rather than octal, and `kernel/Cargo.toml` selects `octal-psram`, which Escapement's record describes as a setting that either boots or produces a dead board with no explanation; there are no octal assumptions in `kernel/src/mm`, but whether the PSRAM exec region maps as SOC-002 describes under quad is unknown. The display is a four-lane QSPI CO5300 AMOLED rather than a single-lane SPI ST7789, and Escapement's port notes record that ESP-IDF 5.3's `esp_lcd` has no quad mode at all and that its own port drives the SPI master directly, so whether esp-hal 0.23.1 offers a usable four-lane mode is the open question that decides whether the display stage is a driver or a rewrite. The display cannot be brought up by software alone the way the node's backlight could: panel power comes from the AXP2101 PMU at I2C `0x34` raising ALDO2 and from the XL9555 expander at I2C `0x20` driving P07, so the chain to first pixels is I2C, then PMU, then expander, then panel. And the flash layout differs entirely, with the watch's own table using `ota_0` at `0x10000` and littlefs at `0x620000` against the node's factory slot at `0x20000` and espfs at `0x820000`, so this project defines its own table and writing it discards whatever the watch's storage partition holds. Recovery is covered: a full 16 MiB backup exists at `~/twatch-backup/pre-chan-2026-12-06.bin`, 16777216 bytes, sha256 `9a8e5fc659f19785e6bbf6b3f4969f8332d33ccb57d44bdc6187e95de32e5bbe`, and the watch's own `scripts/watch-backup.sh` records why that matters, having once needed the factory image because damage was in a partition rather than in the kernel. One convenience worth recording: `.ai/core.md` line 83 and line 85 already name the T Watch Ultra, so this file was written for the watch and drifted to the Nano rather than the reverse; the operator is making the four identity edits themselves, covering the title, line 7's board sentence, line 35's repository URL and line 89's data-gathering sentence, and the file was not touched by this cycle. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: sixteen of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `None` for Files Modified since no engineering file changed, and allowed Status values with `N/A` where a stage did not apply.
+
+#### Next Steps:
+
+The next work is the two open hardware questions before any port code, because both would change the plan rather than merely slow it: whether esp-hal 0.23.1 can drive the CO5300 over four data lanes, which decides whether the display stage is a driver behind the existing `st7789`-shaped interface or a rewrite of the display path, and whether the PSRAM exec region behaves as SOC-002 describes once `octal-psram` becomes `quad-psram`, which decides whether userland can run from PSRAM at all. Both are read-only investigations answerable without flashing. After them the sequence is a boot to a serial shell with our own partition table at our own offset, then I2C with the PMU and expander verified by chip ID over serial, then the panel, then touch on the CST9217 at `0x1A` with its interrupt on GPIO 12, then the remaining peripherals, the PCF85063A RTC at `0x51`, the MAX98357A on I2S, the ST25R3916 NFC on the second SPI bus and the MIA-M10Q GNSS on UART1; each stage proves one thing over the console before anything depends on it. Blocking items outside this cycle: `core-reference.md` still carries the node's board records and needs the watch's BRD, SOC, FLS and DEV facts entered from Escapement's reference library before any of them is relied on, and the seeded history has not been pushed to GitHub, which is an external publication awaiting the operator's word. The display-ownership decision inherited from the node, takeover mode against window regions against a real framebuffer, is superseded here rather than carried, because a QSPI AMOLED with touch has no panel console to take over and the watch's display question is which driver reaches the controller, not which application owns the glass.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
