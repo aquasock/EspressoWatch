@@ -5,6 +5,7 @@ pub mod att;
 pub mod ble_hci;
 pub mod button;
 pub mod clock;
+pub mod co5300;
 pub mod crypto;
 pub mod device;
 pub mod fb;

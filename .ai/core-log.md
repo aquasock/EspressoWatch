@@ -776,3 +776,35 @@ The display is now the next piece and it is closer than it looked: ALDO2 already
 - User Test: NOT RUN
 
 ---
+
+## 26 COMMIT Unreleased 2026-12-13T12:03:24-07:00
+
+#### Coming From:
+
+Unreleased 1d5224e
+
+#### Purpose:
+
+Replace the ST7789 driver with a CO5300 driver on four QSPI lanes and paint colour bars, so the watch's own AMOLED is driven for the first time by this port.
+
+#### Outcome:
+
+`kernel/src/drivers/co5300.rs` is new and the kernel reports `[lcd] CO5300 410x502 up at origin 45,45, 6 colour bars drawn`, but that line proves only that no SPI transaction returned an error. The panel is write-only and never acknowledges anything, so whether pixels actually appeared is not something this agent can establish and the record says so plainly rather than implying a verified display. The command set is transcribed from the TinyDesk port on this same board, which in turn took it from the watch's factory firmware, because no datasheet for the controller was consulted and a guessed sequence is known to fail silently here: that port's first two attempts produced no error, no busy bit and a black screen. The two wrong attempts are recorded in the module because they are the obvious ones to repeat. The first sent command and address on four lanes when they had to be single, and the second sent command and address on one lane while only the pixel payload was quad. What works, and what this driver does, is a quad command `0x02` with a quad 24-bit address carrying the register number in bits 15:8 followed by the payload, and for pixels a quad command `0x32` with address `0x002C00`, where that address and not a `0x2C` command is the memory-write marker. Chip select is driven by hand as a plain GPIO rather than by the SPI peripheral, because the controller treats a chip-select edge as end-of-burst and discards what follows. The reset pulse is 200 ms high, 300 ms low, 200 ms high; the source port used 20/120 ms at first and the controller never left reset, discarding every command with no error anywhere. Pixels are pushed low byte first, the opposite of the usual big-endian RGB565 convention, which is a separate way to get a driver that works and shows the wrong colours. Two implementation limits are recorded rather than glossed: `half_duplex_write` refuses a buffer larger than the 64-byte FIFO, so a row is pushed in 64-byte pieces with the RAMWR marker re-issued per piece and the controller continuing at the window's current position, and the DMA path that would move a frame in one transaction is not wired up. `esp-hal` does expose everything the shape needs -- `DataMode::Quad`, `Command::_8Bit(value, mode)`, `Address::_24Bit(value, mode)`, `with_sio2` and `with_sio3` -- so the quad command and address phases are expressible without touching registers directly, which is what entry 17 predicted and this cycle confirms by using it. The RGB driver is now deliberately not initialised, and that is a correctness change rather than a tidy-up: it drives a WS2812B bead on GPIO 38, which is the Waveshare board's wiring, and GPIO 38 on this board is the AMOLED's QSPI data line D0, so claiming it put RMT pulse trains down a display lane. Its RMT peripheral is still taken so nothing else reaches for it. One gate was not set and this is the likeliest reason nothing appears: panel power is also switched by the XL9555 expander at `0x20` through P07, and no expander driver exists, so what the glass does depends on whatever state that expander held from the previous firmware. Escapement's library records that the expander's configuration and output registers survive an ESP32 reset and that on a cold boot every pin is an input, which is why a panel can light after a warm reset with no code raising its rail. The card and the PMU are unaffected by this change and both reported healthy on the same boot: the SD volume mounted and the PMU still shows ALDO1 and ALDO2 at `0x1C`. The image is 2567984 bytes with sha256 beginning `d7a3b870`, written at `0x20000`. User Test is NOT RUN, and for this cycle that is the whole verification: a write-only panel can only be confirmed by the operator looking at it. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: twenty-six of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, three eligible paths, and allowed Status values.
+
+#### Next Steps:
+
+The operator's eye is the next step and nothing else can substitute for it: if bars appear the window, the reset timing, the quad command and address phases and the byte order are all correct at once, and if the glass stays dark the first thing to suspect is the XL9555's P07 gate rather than the controller, because a panel with no rail answers nothing and the driver's success line means only that the SPI calls returned. An expander driver is therefore the next piece either way, and it is small: address `0x20`, configuration and output registers per port, P07 for panel power and P06 for haptics. If bars appear but are shifted, the two offsets to check are `PANEL_COL_OFFSET` of 22 and the 45-pixel origin, both of which are measured constants from the source port rather than derived; if they appear in the wrong colours the byte order in `push_pixels` is the suspect, since the low-byte-first order is unusual and was taken from that port's notes rather than measured here. Speed is deliberately unaddressed: 64-byte pieces mean a full frame is thousands of transactions, which is acceptable for a static image and will not be acceptable for anything that repaints, so the DMA path is the next improvement after the panel is known to work. Carried and unchanged: the systimer tick still reports 1 for the whole session so nothing preempts, `drivers::gps::submit_time` needs a UART-backed driver, the RTC at `0x51` is reachable and undriven, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's records rather than this board's.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/main.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

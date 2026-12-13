@@ -372,30 +372,50 @@ fn main() -> ! {
     let _ = drivers::gpio::write(4, true);
     println!("[spi2] card bus on SCK 35 / MOSI 34 / MISO 33, CS 21; LoRa and NFC selects parked high");
 
-    // The board's own display. Separate bus from the card, so a transfer here
-    // cannot interleave with storage traffic.
-    drivers::st7789::init(
+    // The T-Watch Ultra's AMOLED: a CO5300 on four QSPI lanes, not an ST7789 on
+    // one SPI lane. The pins are the panel's own -- SCLK 40, D0..D3 38/39/42/45,
+    // CS 41, RST 37 -- and the ST7789 driver that used to run here was driving
+    // a controller this board does not have.
+    match drivers::co5300::init(
         peripherals.SPI3,
         peripherals.GPIO40,
+        peripherals.GPIO38,
+        peripherals.GPIO39,
+        peripherals.GPIO42,
         peripherals.GPIO45,
-        peripherals.GPIO46,
-    );
-    match drivers::st7789::bring_up() {
-        Ok(()) => {
-            let _ = drivers::st7789::bands();
-            let _ = drivers::st7789::set_backlight(true);
-            println!("[lcd] ST7789 {}x{} up, bands drawn", 172, 320);
-        }
-        Err(e) => println!("[lcd] not brought up ({:?})", e),
+        peripherals.GPIO41,
+        peripherals.GPIO37,
+    ) {
+        Ok(()) => match drivers::co5300::bring_up() {
+            Ok(()) => {
+                // RGB565: red, green, blue, white, black, then a grey so a
+                // stuck bit shows as a visible seam rather than a missing bar.
+                const BARS: [u16; 6] = [0xF800, 0x07E0, 0x001F, 0xFFFF, 0x0000, 0x8410];
+                match drivers::co5300::colour_bars(&BARS) {
+                    Ok(()) => println!(
+                        "[lcd] CO5300 {}x{} up at origin {},{}, {} colour bars drawn",
+                        drivers::co5300::PANEL_W,
+                        drivers::co5300::PANEL_H,
+                        drivers::co5300::ORIGIN_X,
+                        drivers::co5300::ORIGIN_Y,
+                        BARS.len()
+                    ),
+                    Err(e) => println!("[lcd] colour bars failed: {:?}", e),
+                }
+            }
+            Err(e) => println!("[lcd] CO5300 bring-up failed: {:?}", e),
+        },
+        Err(e) => println!("[lcd] CO5300 bus init failed: {:?}", e),
     }
 
-    // The RGB bead on GPIO 38, a single WS2812B-class pixel driven by RMT
-    // channel 0. init sends one black frame, so a failure here means the RMT
-    // path itself did not complete a frame.
-    match drivers::rgb::init(peripherals.RMT, peripherals.GPIO38) {
-        Ok(()) => println!("[rgb] bead on GPIO{} ready as /dev/rgb0", drivers::rgb::RGB_GPIO),
-        Err(e) => println!("[kernel] warning: rgb::init failed: {:?}", e),
-    }
+    // The RGB driver is NOT initialised on this board, and that is a
+    // correctness decision rather than a simplification. It drives a WS2812B
+    // bead on GPIO 38, which is the Waveshare board's wiring; on the T-Watch
+    // Ultra GPIO 38 is the AMOLED's QSPI data line D0. Claiming it would put RMT
+    // pulse trains down a display lane and corrupt every frame the panel
+    // receives. The bead does not exist on this board.
+    let _ = &peripherals.RMT; // kept claimed so nothing else reaches for it
+    println!("[rgb] not initialised: GPIO 38 is the panel's QSPI D0 on this board");
 
     // No panel is brought up, and no panel pin is touched.
     //
