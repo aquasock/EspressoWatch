@@ -143,6 +143,7 @@ rules:
 | Why does a closed socket panic the net task | `API-006` |
 | How do I read the real ARP and route tables | `API-007` |
 | Where must a socket wait for data | `API-008` |
+| Is the systimer tick frozen, and why does the CPU never idle | `API-014` |
 | Why does a UDP send fail when nothing was bound | `API-009` |
 | How is a frozen board inspected without a debug probe | `TOL-004` |
 | Why must a full flash dump never be committed | `TOL-005` |
@@ -252,6 +253,7 @@ RNS-019: "An NMEA RMC sentence carries position as ddmm.mmmm with a separate hem
 TOL-007: "Wall time on this board is uptime plus an anchor plus a slew in progress, and only drivers/clock.rs may move it: sources rank GpsFix over Ntp over GpsRtc over Unset, a lower rank never overwrites a higher one, corrections never jump backwards, small ones are slewed over a bounded window and large forward ones are stepped"
 DEV-006: "The BMP581 answers at I2C 0x47 with chip id 0x50; chip id is register 0x01, OSR_CONFIG 0x36 carries osr_t bits 2:0, osr_p bits 5:3 and press_en bit 6, ODR_CONFIG 0x37 carries odr_sel bits 6:2 and pwr_mode bits 1:0, and the data registers are temperature at 0x1D and pressure at 0x20, each three octets transmitted XLSB first so the most significant byte arrives last"
 API-013: "A boot step that runs longer than the watchdog timeout must feed it, because the RTC watchdog fires at 10 s and reboots the board; the espfs format loop erases roughly a thousand sectors and sits ahead of the first feed in the boot sequence, so without a feed inside the loop a board that needs to format boot-loops forever"
+API-014: "The systimer tick runs at 100 Hz and preempts correctly: a non-yielding userland loop keeps running while the console answers. What looked like a frozen tick was a fabricated /proc/interrupts, which derived the systimer count as uptime_ms / 10 and so printed a healthy rate regardless. The real defect is that five kernel tasks poll with yield instead of blocking, so the idle task is never scheduled, idle_ticks stays 0 and the CPU performs about 33,000 context switches per second"
 ```
 
 ---
@@ -1418,6 +1420,22 @@ Records are grouped in the order of the topic catalog, and numbered within each 
   verification: "Found by making the condition happen: the espfs partition was erased and the board then failed to boot, stopping at the flash-size line with no further output, and a JTAG halt caught it inside esp_rom_spiflash_erase_sector with the same sector number on two samples a minute apart. The watchdog had reset it each time and the loop restarted. After adding the feed the same blank partition formatted on the first boot, which the console shows reaching the shell and the node then announcing on the network."
 
 
+
+- record_id: API-014
+  kind: EXTERNAL
+  topic_id: API
+  title: "The systimer preempts at 100 Hz; the counter that said otherwise was fabricated"
+  status: VERIFIED
+  verified_date: 2026-12-13
+  statement: "A timer tick here is a real preemption point. kernel/src/arch/xtensa/timer.rs programs SYSTIMER alarm 0 as a PeriodicTimer at TICK_HZ = 100, and __level_1_interrupt in kernel/src/arch/xtensa/interrupts.rs calls scheduler::preempt_switch after handle_interrupts whenever need_resched is set, which scheduler::tick raises once QUANTUM_TICKS = 5 ticks have elapsed. Nothing stops the alarm, re-arms it by hand, or masks it after the first interrupt."
+  consequence: "Whether the tick was running could not be answered from the board's own files, because /proc/interrupts and /proc/stat were fabricated. The systimer line was uptime_ms / 10, the other interrupt counters were uptime_ms / 5 + 42 and uptime_ms / 2 + 100, the cpu split was user = ms / 10 with system = user / 2 and idle = ms * 3 / 10, ctxt was user * 2 and btime was the literal 1700000000. Every one of those prints what a healthy 100 Hz scheduler prints no matter what the machine is doing, so the file reported a running tick during the period the tick was believed frozen, and the belief survived because nothing contradicted it. They now report timer::ticks(), a real idle-tick count and a switch count taken at the point where the outgoing frame is replaced. The rule: a diagnostic that is computed from the quantity it is supposed to measure cannot refute anything, and a suspected fault must first be made observable."
+  sources:
+    - "kernel/src/arch/xtensa/timer.rs: TICK_HZ, the PeriodicTimer setup, TICKS and the tick handler"
+    - "kernel/src/arch/xtensa/interrupts.rs: __level_1_interrupt and the preempt_switch call"
+    - "kernel/src/scheduler/mod.rs: tick, QUANTUM_TICKS, preempt_switch, IDLE_TICKS and SWITCHES"
+    - "kernel/src/fs/procfs.rs: the Interrupts, Stat and LoadAvg arms before and after the change"
+    - "Measurement on this bench 2026-12-13 (core-log entry 38)"
+  verification: "Measured from the new counters on the watch. 705 ISRs across 7046 ms of idle console time is 100.07 Hz; a second sample of 3206 across 32099 ms is 99.88 Hz. Preemption was tested with a task that cannot block: `factor 30000000000000029` in the background, a 17-digit prime that holds the userland loop in trial division without a single syscall, and the console still answered `echo ALIVE`, `cat /proc/tasks` and `sleep 5` while it ran, with the tick holding 101.0 Hz (935 ISRs in 9253 ms). The same window exposes the real defect: 235704 context switches across 7046 ms, 33400 per second, loadavg 5.00 and idle_ticks 0, so the idle task is never current and the CPU never sleeps. Ratios sampled early in boot read 58 to 93 Hz because interrupts are disabled from before timer::init until the scheduler starts, so the first ~1.7 s services no ticks; that is an artefact of when the sample is taken, not a fault."
 
 ```
 

@@ -354,13 +354,18 @@ pub fn mark_zombie(code: i32) {
 }
 
 pub fn tick() {
-    let expired = with_sched(|s| {
+    let (expired, on_idle) = with_sched(|s| {
         if s.slice_remaining > 0 {
             s.slice_remaining -= 1;
         }
-        s.slice_remaining == 0
+        (s.slice_remaining == 0, s.current == s.idle)
     })
-    .unwrap_or(false);
+    .unwrap_or((false, false));
+
+    // Outside the lock: a counter is not worth holding the scheduler for.
+    if on_idle {
+        IDLE_TICKS.fetch_add(1, Ordering::Relaxed);
+    }
 
     if expired {
         set_need_resched();
@@ -487,12 +492,40 @@ static DEFERRED: AtomicU32 = AtomicU32::new(0);
 /// Counts times `current` was found stale and corrected from the stack pointer.
 static REPAIRED: AtomicU32 = AtomicU32::new(0);
 
+/// Ticks that arrived while the idle task was the current task.
+///
+/// `/proc/stat` used to invent its whole cpu line as fixed fractions of
+/// uptime, so it printed the same 10/30/50 split whether the machine was
+/// busy or asleep, and could not answer the one question it exists for: is
+/// anything actually running? Counting the ticks that land on idle is the
+/// cheapest honest replacement -- everything else is work.
+static IDLE_TICKS: AtomicU32 = AtomicU32::new(0);
+
+/// Context switches the scheduler actually performed.
+///
+/// Counted at the single point where the outgoing frame is replaced, so it
+/// cannot drift from reality the way a value derived from uptime does.
+static SWITCHES: AtomicU32 = AtomicU32::new(0);
+
 pub fn repaired_switches() -> u32 {
     REPAIRED.load(Ordering::Relaxed)
 }
 
 pub fn deferred_switches() -> u32 {
     DEFERRED.load(Ordering::Relaxed)
+}
+
+pub fn idle_ticks() -> u32 {
+    IDLE_TICKS.load(Ordering::Relaxed)
+}
+
+pub fn switches() -> u32 {
+    SWITCHES.load(Ordering::Relaxed)
+}
+
+/// Tasks currently sitting in the ready queue.
+pub fn runnable_count() -> usize {
+    with_sched(|s| s.ready.len()).unwrap_or(0)
 }
 
 pub fn preempt_switch(save_frame: &mut esp_hal::xtensa_lx_rt::exception::Context) {
@@ -643,6 +676,7 @@ pub fn preempt_switch(save_frame: &mut esp_hal::xtensa_lx_rt::exception::Context
                 crate::mm::mpu::configure_stack_guard(core, base, top);
 
                 if next != cur {
+                    SWITCHES.fetch_add(1, Ordering::Relaxed);
                     *save_frame = next_task.context.frame;
                     crate::mm::mpu::prepare_world_switch(
                         next_task.is_user,

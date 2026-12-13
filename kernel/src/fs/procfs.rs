@@ -967,23 +967,41 @@ Block devices:\n\
                 )
             }
             ProcFsFile::Interrupts => {
-                let uptime_ticks = crate::arch::xtensa::timer::uptime_ms() / 10;
+                // Every number below is measured. The previous version derived
+                // them all from uptime -- `uptime_ms / 10` for the systimer and
+                // invented ratios for the rest -- so the table printed exactly
+                // what a healthy 100 Hz tick would print even if no interrupt
+                // had been serviced at all. That is the one thing an interrupt
+                // table must never do, and it is why the tick's real state had
+                // never been measurable: the only visible counter was a guess.
+                let ticks = crate::arch::xtensa::timer::ticks();
                 let feeds = crate::drivers::watchdog::feeds_count();
+                let switches = crate::scheduler::switches();
                 alloc::format!(
-                    "           CPU0       CPU1\n\
-  1: {:10}          0  SYSTIMER (100 Hz preemptive scheduler)\n\
-  2: {:10}          0  UART0 (console RX/TX)\n\
-  3: {:10}          0  WIFI (802.11 b/g/n MAC / smoltcp)\n\
-  4: {:10}          0  RTC_WDT (hardware watchdog)\n\
-  5: {:10}          0  LEDC_PWM (pulse width modulation)\n\
-LOC: {:10}          0  Local timer interrupts\n\
-RES:          0          0  Rescheduling interrupts\n",
-                    uptime_ticks,
-                    uptime_ticks / 5 + 42,
-                    uptime_ticks / 2 + 100,
+                    "           CPU0       CPU1   source\n\
+  1: {:10}          0   SYSTIMER, ISRs actually serviced\n\
+  2: {:10}          0   UART0 console (not counted)\n\
+  3: {:10}          0   WIFI (not counted)\n\
+  4: {:10}          0   RTC_WDT, handler feeds\n\
+  5: {:10}          0   LEDC_PWM (not counted)\n\
+LOC: {:10}          0   same timer as line 1\n\
+RES: {:10}          0   context switches performed\n\
+\n\
+  systimer_hz  {}\n\
+  idle_ticks   {}\n\
+  sched_deferred {}\n\
+  sched_repaired {}\n",
+                    ticks,
+                    0,
+                    0,
                     feeds,
-                    uptime_ticks / 10,
-                    uptime_ticks
+                    0,
+                    ticks,
+                    switches,
+                    crate::arch::xtensa::timer::TICK_HZ,
+                    crate::scheduler::idle_ticks(),
+                    crate::scheduler::deferred_switches(),
+                    crate::scheduler::repaired_switches()
                 )
             }
             ProcFsFile::Partitions => {
@@ -1234,10 +1252,23 @@ type         : rng\n"
             ProcFsFile::NetRns => crate::drivers::rns::render(),
             ProcFsFile::NetRoute => crate::drivers::netinfo::render_route(),
             ProcFsFile::LoadAvg => {
-                let pt = crate::scheduler::process::PROCESS_TABLE.lock();
-                let total_procs = pt.table.len();
-                let last_pid = pt.next_pid.saturating_sub(1);
-                alloc::format!("0.04 0.02 0.01 1/{} {}\n", total_procs + 4, last_pid)
+                // The three load windows used to be the literal string
+                // "0.04 0.02 0.01" -- the same numbers on an idle watch and on
+                // one with every task spinning. There is no load history here,
+                // so all three windows report the same measured figure: how many
+                // tasks are in the ready queue right now.
+                let (total_procs, last_pid) = {
+                    let pt = crate::scheduler::process::PROCESS_TABLE.lock();
+                    (pt.table.len(), pt.next_pid.saturating_sub(1))
+                };
+                let runnable = crate::scheduler::runnable_count();
+                alloc::format!(
+                    "{0}.00 {0}.00 {0}.00 {1}/{2} {3}\n",
+                    runnable,
+                    runnable + 1,
+                    total_procs,
+                    last_pid
+                )
             }
             ProcFsFile::Filesystems => {
                 alloc::format!(
@@ -1263,30 +1294,44 @@ type         : rng\n"
                 alloc::format!("console=ttyS0,115200 root=/dev/flash0 rw init=/bin/init quiet\n")
             }
             ProcFsFile::Stat => {
-                let ms = crate::arch::xtensa::timer::uptime_ms();
-                let user_ticks = (ms / 10) as u64;
-                let idle_ticks = (ms * 3 / 10) as u64;
-                let pt = crate::scheduler::process::PROCESS_TABLE.lock();
-                let total_procs = pt.next_pid.saturating_sub(1);
-                let running = pt.table.len();
+                // Measured, not derived. `user` is every tick that did not land
+                // on the idle task, `idle` is the rest, `ctxt` is switches the
+                // scheduler actually made and `intr` is the timer's real ISR
+                // count. The previous version computed all of these as fixed
+                // fractions of uptime, which made the file agree with a healthy
+                // machine no matter what the machine was doing -- including when
+                // a runnable task was getting no CPU at all.
+                let ticks = crate::arch::xtensa::timer::ticks() as u64;
+                let idle = crate::scheduler::idle_ticks() as u64;
+                let busy = ticks.saturating_sub(idle);
+                let switches = crate::scheduler::switches();
+                let (total_procs, running) = {
+                    let pt = crate::scheduler::process::PROCESS_TABLE.lock();
+                    (pt.next_pid.saturating_sub(1), pt.table.len())
+                };
+                // Boot time is the wall clock minus uptime, so it is real when
+                // SNTP has set the clock and 0 when it has not -- never a
+                // hardcoded epoch.
+                let btime = crate::drivers::clock::wall_secs()
+                    .saturating_sub(crate::arch::xtensa::timer::uptime_ms() / 1000);
                 alloc::format!(
-                    "cpu  {} 0 {} {} 0 0 0 0 0 0\n\
-                     cpu0 {} 0 {} {} 0 0 0 0 0 0\n\
-                     intr 0\n\
+                    "cpu  {} 0 0 {} 0 0 0 0 0 0\n\
+                     cpu0 {} 0 0 {} 0 0 0 0 0 0\n\
+                     intr {}\n\
                      ctxt {}\n\
-                     btime 1700000000\n\
+                     btime {}\n\
                      processes {}\n\
                      procs_running {}\n\
                      procs_blocked 0\n\
                      sched_deferred {}\n\
                      sched_repaired {}\n",
-                    user_ticks,
-                    user_ticks / 2,
-                    idle_ticks,
-                    user_ticks,
-                    user_ticks / 2,
-                    idle_ticks,
-                    user_ticks * 2,
+                    busy,
+                    idle,
+                    busy,
+                    idle,
+                    ticks,
+                    switches,
+                    btime,
                     total_procs,
                     running,
                     crate::scheduler::deferred_switches(),

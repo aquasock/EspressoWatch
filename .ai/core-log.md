@@ -1145,3 +1145,34 @@ None.
 - User Test: N/A
 
 ---
+
+## 38 COMMIT Unreleased 2026-12-13T14:13:17-07:00
+
+#### Coming From:
+
+Unreleased 24b29e7
+
+#### Purpose:
+
+Settle whether the systimer tick is frozen, since that was the first open defect on this board and it could not be confirmed or denied from anything the board reported.
+
+#### Outcome:
+
+The tick was never frozen. It runs at 100 Hz and the scheduler preempts, and the reason nobody could tell was that the two files anyone would read to check -- `/proc/interrupts` and `/proc/stat` -- were fabricated from uptime. The systimer line was `uptime_ms / 10`, the UART and WiFi and PWM lines were `uptime_ms / 5 + 42`, `uptime_ms / 2 + 100` and `uptime_ms / 10`, the cpu split was user `ms / 10` with system `user / 2` and idle `ms * 3 / 10`, `ctxt` was `user * 2`, `intr` was `0`, and `btime` was the literal `1700000000`; `/proc/loadavg` was the string `0.04 0.02 0.01`. Every one of those prints what a healthy machine prints no matter what the machine is doing, so the file asserted a 100 Hz tick during exactly the period the tick was believed dead, and the belief survived because nothing contradicted it. The first measurement taken through the fabricated counter reproduced the fiction precisely -- 364 ticks against 3643 ms, 2249 against 22483 ms -- which is the tell: a ratio that is exact to three digits at every sample is a property of the formula, not of the hardware. The counters were replaced before anything else was concluded. `kernel/src/scheduler/mod.rs` now counts ticks that land on the idle task and increments a switch counter at the single point where the outgoing frame is replaced, and the procfs arms report `timer::ticks()`, that idle count, that switch count, the watchdog's real feed count and a boot time computed as wall clock minus uptime. With real numbers, the tick measures 705 interrupts across 7046 ms of idle console time, which is 100.07 Hz, and a second sample 32 s later gives 3206 across 32099 ms, or 99.88 Hz. Preemption was then tested with something that cannot yield: `factor 30000000000000029` in the background, a 17-digit prime that holds the userland loop in trial division without a single syscall, and the console answered `echo ALIVE`, `cat /proc/tasks` and `sleep 5` while it ran, with the tick holding 101.0 Hz across that window. That disproves the documented claim outright, and both places in the README that carried it now carry the measurement instead. What the counters did find is the opposite defect: 235704 context switches across 7046 ms, 33400 per second, with `/proc/loadavg` reporting 5.00 and `idle_ticks` reporting 0, so five tasks -- `heartbeat`, `net`, `panel`, `init` and the console `sh` -- sit permanently in the ready queue polling with `yield` rather than blocking on an event, the idle task is never scheduled, and the CPU never sleeps. On a watch that is a battery and thermal problem and it is the real one, but it is not the frozen tick and it is not preemption. One artefact was chased and rejected on the way: ratios sampled in the first seconds of boot read 58, 71 and 85 Hz and look like a tick losing interrupts, but interrupts are disabled from before `timer::init()` until the scheduler starts, so the first ~1.7 s services no ticks at all and the deficit is a fixed offset in the sample, not a rate. An earlier reading of 80 Hz was my own fault: pyserial raises DTR and RTS together when it opens the port, which resets the chip, so three measurements were silently taken across reboots; a raw `termios` open that never touches the modem lines does not reset it and uptime continues across the connection. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at thirty-eight of a permitted hundred entries with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values. `API-014` was added to the reference with its topic-catalog and routing entries, and the record set still parses as YAML at 78 records with no duplicate ids.
+
+#### Next Steps:
+
+The measured defect is that nothing ever idles, and it is now a defined piece of work rather than a suspicion. Each of the five polling tasks needs a real wait: the console needs to block on input readiness rather than spin for it, the heartbeat on a timer, `net` on a link event, `panel` on its own source, and `init` on a child or a signal. The acceptance test is `idle_ticks` advancing on an idle console and the switch rate falling from 33,000 per second to something proportional to the event rate, which the counters added this cycle can now show directly. Two smaller items are owed from the same session: `sleep` in userland busy-yields by design and should block once a blocking wait exists, and `/proc/stat` still reports system time as zero because only idle-versus-busy is distinguished, which is honest but coarse.
+
+#### Files Modified:
+
+- kernel/src/fs/procfs.rs
+- kernel/src/scheduler/mod.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
