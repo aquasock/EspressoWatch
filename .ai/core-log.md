@@ -1115,3 +1115,33 @@ The display path works but it is slow and narrow, and both are the next work. Sp
 - User Test: PASS
 
 ---
+
+## 37 COMMIT Unreleased 2026-12-13T14:00:20-07:00
+
+#### Coming From:
+
+Unreleased 77e00ed
+
+#### Purpose:
+
+Bring the README and the reference library up to what this board actually is, because both still described the retired Waveshare board that this project stopped targeting.
+
+#### Outcome:
+
+Both documents now describe the T-Watch Ultra, and every claim in them was either measured this session or marked as not verified here. The reference library had been carrying the node's board records since the project was seeded, flagged as owed across twenty entries; that debt is paid. Sixteen records were rewritten in place and each ends with a revision note saying what it previously said, which is what the file's own rules ask for rather than retiring ids the routing table cites: `BRD-001` to `BRD-006`, `SOC-001` and `SOC-002`, `FLS-001` to `FLS-003`, and `DEV-001` to `DEV-005`. One record was retired, `DEV-006`, which described the BMP581's register order -- that part is fitted to the other board and has no successor here, so its id is in the retired table with a note that its text is in git history. The topic catalog, the active routing table and the fast lookup index were rewritten with them, since all three are keyed by record id and their questions were about pins and parts this board does not have. Four facts the library now carries were established only in this session and could not have been written from the node's records: that the PSRAM is QUAD and the octal feature does not find it, that the instruction-bus window must be `0x43800000` because `0x42800000` belongs to the data cache's own PSRAM entries, that a CO5300 register write is single-lane command and address with only the pixel payload quad, and that the panel's D1 has no IO_MUX function and must be routed as an output or a four-lane payload arrives with one lane dead. The records parse as YAML, 77 of them, no duplicate ids, every required field present, all citing sources. The README was updated in seven places and the changes are of two kinds. Descriptive sections were corrected to this board: the title and badges, the hardware table with the panel, touch, PMU, expander, RTC and bus assignments, the flash layout, the memory map with the new instruction-bus base and QUAD PSRAM, the device table, the build and flash recipe with the `RUSTC` and linker `PATH` requirements, and the userland count from 210 to 220 which the boot log states. Claims that are no longer true were qualified rather than deleted: the panel console is marked as designed on the previous board and unreachable here, `rgb0` is marked as not initialised because GPIO 38 is a display lane on this watch, and the long list of previously fixed issues is retitled as fixed on the previous board with a note that most have not been re-verified here. A new status section replaces the old one and is deliberately plain about limits: it lists what was exercised on the watch with the evidence, names five open defects including the frozen systimer tick and the missing framebuffer interface, and has a section listing subsystems that build but are unproven on this board rather than implying they work. The host suite was run rather than quoted and reports 619 passing across 10 harnesses, replacing the 553 the document claimed. Two README figures were left alone on purpose: the changelog entries for 0.1.0 and the release before it record what was true when they were written, including the 210-binary and 255-test figures, and editing history to match the present would make the changelog worthless. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: thirty-seven of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `None` for Files Modified because a documentation cycle changes no engineering file, and allowed Status values with `N/A` for every stage.
+
+#### Next Steps:
+
+The documents now match the board, so the next work is the code paths they describe. The systimer tick is first and is a one-build problem: nothing preempts, which is a hazard for anything that spins, and the discriminating test is to re-arm the periodic alarm from software and see whether the second tick arrives. Then the display: `co5300.rs` rebuilt on the SPI peripheral against a wire shape that is now known good, a rectangle blit and a framebuffer interface behind it, and DMA because the bit-banged path is seconds per frame. The reference library still needs the watch's LoRa, NFC, GNSS, speaker and IMU facts entered when those parts are driven; at present they are recorded only as wiring, from the schematic and the TinyDesk port, and this project names no record for them. Two smaller items are owed: the wrong level `gpio::read` returns for GPIO 37, which invalidated a cycle's conclusion and would do so again, and a decision about whether the littlefs region should become a row in `partitions.csv` rather than an unallocated gap.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---

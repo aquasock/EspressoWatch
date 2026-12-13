@@ -1,7 +1,7 @@
 # EspressoOS — A `no_std` Unix-like Operating System in Rust for ESP32-S3
 
 [![Rust Version](https://img.shields.io/badge/Rust-Xtensa%20(esp)-orange?logo=rust)](https://github.com/esp-rs/rust)
-[![Target Platform](https://img.shields.io/badge/Platform-ESP32--S3%20LCD%201.47B-blue?logo=espressif)](https://www.espressif.com/en/products/socs/esp32-s3)
+[![Target Platform](https://img.shields.io/badge/Platform-LilyGo%20T--Watch%20Ultra-blue?logo=espressif)](https://www.espressif.com/en/products/socs/esp32-s3)
 [![License](https://img.shields.io/badge/License-GPLv3-blue)](LICENSE)
 [![Status](https://img.shields.io/badge/Status-Interactive%20shell%20%2B%20WiFi%20%2B%20SSH%20on%20hardware-brightgreen)](#2-status--running-on-hardware)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/JorgeGBeltre/EspressoOS)
@@ -9,7 +9,7 @@
 
 ---
 
-**EspressoOS** is a Unix-like operating system written from scratch in `no_std` Rust for the **Waveshare ESP32-S3-LCD-1.47B** (Xtensa LX7 dual-core, 16 MB external flash, 8 MB Octal PSRAM, and a fitted 172x320 ST7789 panel).
+**EspressoOS** is a Unix-like operating system written from scratch in `no_std` Rust for the **LilyGo T-Watch Ultra** (Xtensa LX7 dual-core, 16 MB flash, 8 MB QUAD PSRAM, and a fitted 410x502 CO5300 AMOLED on a four-lane QSPI bus).
 
 It operates under the Unix philosophy ("everything is a file"): preemptive multitasking with a handwritten Xtensa context switch, a Virtual File System (VFS) with `/dev`, `/proc`, `/sys`, `/run`, `/tmp`, and `/mnt/lfs` mount points, kernel device drivers reached through a unified `ioctl` pattern, an extended 50-call syscall ABI (`0..=49`), **ELF userland binaries executing from PSRAM** (relocated at load time to bypass LLVM's lack of PIC support for Xtensa and compacted at build time), a Wi-Fi and TCP/IP stack (`esp-wifi` + `smoltcp`), an **SSH-2.0 server**, a BLE advertiser, declarative Micro-Systemd service supervision (`/bin/init` + `/bin/systemctl` + `journalctl`/`coredumpctl`), interactive shells over the serial console, SSH, the on-board panel and Reticulum, and **pseudoterminals** with a kernel line discipline and full job control (`^C`, `^Z`, `SIGCONT`, `SIGWINCH`).
 
@@ -47,15 +47,26 @@ All runtime output and shells are in **English**, identifying the system as **Es
 
 | Item | Value |
 | :--- | :--- |
-| Board | Waveshare ESP32-S3-LCD-1.47B (ESP32-S3, 16 MB flash, 8 MB Octal PSRAM) |
+| Board | LilyGo T-Watch Ultra (ESP32-S3, 16 MB flash, 8 MB QUAD PSRAM) |
 | CPU | Xtensa LX7 dual-core (ProCpu + AppCpu), max frequency `CpuClock::max()` |
 | Flash | 16 MB external SPI NOR |
-| PSRAM | 8 MB Octal (`octal-psram`) — requires a release build (`--release`) |
+| PSRAM | 8 MB **QUAD** (`quad-psram`) — requires a release build (`--release`) |
 | Console | Native USB Serial/JTAG (`303a:1001`), no UART bridge fitted |
-| Display | ST7789 172x320 on SPI3 (SCLK 40, MOSI 45, CS 42, DC 41, RST 39, column offset 34) |
-| Input | BLE HID keyboard as the panel's seat keyboard; GPIO 0, 2-11, 43, 44 on header U2 |
-| Radio | 2.4 GHz Wi-Fi (STA mode) + Bluetooth Low Energy (BLE) via `esp-wifi` |
+| Display | CO5300 AMOLED 410x502, four-lane QSPI (SCLK 40, D0-D3 38/39/42/45, CS 41, RST 37, TE 6) |
+| Display window | 320x400 at origin 45,45; controller RAM is 22 columns left of the glass |
+| Touch | CST9217 at I2C `0x1A`, interrupt GPIO 12, reset via XL9555 P08 |
+| Power | AXP2101 at I2C `0x34` — ALDO1 SD, ALDO2 display, ALDO3 LoRa, BLDO1 GNSS, BLDO2 speaker, DLDO1 NFC |
+| Expander | XL9555 at I2C `0x20` — P07 panel power, P06 haptics, P05 LoRa switch |
+| RTC | PCF85063A at I2C `0x51` (present, not yet driven) |
+| Bus | One I2C bus, SDA GPIO 3 / SCL GPIO 2, carrying all five of the above |
+| Storage | microSD on a second SPI bus (SCK 35, MOSI 34, MISO 33, CS 21), shared with LoRa (CS 36) and NFC (CS 4) |
+| Radio | 2.4 GHz Wi-Fi (STA mode) + Bluetooth Low Energy via `esp-wifi` |
 | Toolchain | Espressif `esp` Rust toolchain (`xtensa-esp32s3-none-elf`), `esp-hal 0.23.1`, `espflash 3.3.0` |
+
+Two board facts decide whether a build works at all, and both fail silently:
+
+- **The PSRAM is QUAD, not octal.** `kernel/Cargo.toml` must select `quad-psram`; with `octal-psram` the initialisation does not find the part and the board fails before it can print anything.
+- **The bootloader at `0x0` is not built by this tree.** A normal `cargo build` leaves it alone, which is what makes routine flashing safe. Restoring a full 16 MiB image from another project replaces it, and an ESP-IDF v5.3.1 bootloader will refuse an image with no app descriptor — the board then produces nothing at all. The combination that boots here is a v5.1 ESP-IDF bootloader at `0x0`, this project's `partitions.bin` at `0x8000`, and the kernel at `0x20000`.
 
 > Note on serial port: the console is the ESP32-S3's native USB Serial/JTAG, and `kernel/Cargo.toml` selects `jtag-serial` in `esp-println`. There is no UART bridge on this board, so `uart` is not the path here — `esp-println` admits exactly one of `jtag-serial`, `uart` or `auto`, and this tree takes the first. Asserting DTR on the port resets the chip, which is why a raw `termios` open that leaves DTR alone does not.
 
@@ -63,53 +74,53 @@ All runtime output and shells are in **English**, identifying the system as **Es
 
 ## 2. Status — Running on Hardware
 
-EspressoOS boots and executes on physical ESP32-S3 hardware. The system acquires an IP address via DHCP over Wi-Fi, accepts SSH connections, and drives interactive shells over serial and network connections.
+EspressoOS boots on a physical T-Watch Ultra, acquires an IP address over Wi-Fi, accepts SSH connections, runs an interactive shell on the serial console, over SSH and over Reticulum, mounts a FAT32 card, and draws on the AMOLED.
 
-### Hardware-Verified Capabilities
+### Verified on this board
 
-- **Compilation & Linking**: Clean compilation in `--release` mode for `xtensa-esp32s3-none-elf`, and **553 host unit tests passing** across 11 harnesses (`python3 tools/tests/run_all.py`).
-- **Kernel Boot**: HAL initialization, 128 KB SRAM internal heap, VFS mounts (`/` EspFs on flash, `/tmp` and `/run` ramfs in RAM, `/mnt/lfs` LittleFs on NOR flash, `/dev` devfs, `/proc` procfs, `/sys` sysfs), and Linux From Scratch (LFS 13.1) FHS symlinks (`/var/run -> /run`, `/var/lock -> /run/lock`, `/etc/mtab -> /proc/self/mounts`).
-- **PSRAM Execution (PSRAM-Exec)**: 8 MB PSRAM carve-up with 2 MB reserved for userland execution (`0x42800000` on the instruction bus). Boot selftest verifies instruction execution in PSRAM returning code 42.
-- **Preemptive Multitasking & Deterministic Scheduling**: Scheduler driven by SYSTIMER at 100 Hz, 50 ms quantum, and Model B in-ISR context switching. By default, the scheduler operates on Core 0 (ProCpu), ensuring deterministic, jitter-free timing for `esp-wifi` MAC/PHY interrupts and avoiding cross-core bus contention. Opt-in dual-core SMP dispatching is available via `--features smp`. Automatic reparenting of orphan processes to PID 1 (`init-sup`) and non-blocking zombie reaping with `waitpid` (`WNOHANG`), preventing PSRAM-Exec slot leaks.
-- **Dynamic Userland ELFs**: Suite of **220 ELF binaries** (plus canonical `/bin` symlinks `[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`) executing from PSRAM with `argv` support, 32-slot pool, build-time `PT_LOAD` + `SHF_ALLOC` ELF compaction (`61.32%` of the 4 MB `factory` partition), and load-time relocation without requiring Position Independent Code (PIC).
-- **Wi-Fi + TCP/IP Stack**: Station (STA) mode, DHCP client, and active TCP/IP stack (`smoltcp`). Runtime Wi-Fi scan, connect, and disconnect. Credential persistence in flash NVS sector 0 (`0x0000_9000`).
-- **Hardened SSH-2.0 Server**: Server supporting curve25519-sha256, ssh-ed25519, and chacha20-poly1305@openssh.com.
-  - **Persistent Host Key**: Unique Ed25519 host key generated via hardware TRNG on first boot and persisted to NVS flash sector 1 (`0x0000_A000`, `ESHK` format).
-  - **Public-Key Authentication**: Supports OpenSSH `ssh-ed25519` keys in `/etc/authorized_keys` with constant-time cryptographic verification (`ct_eq`).
-  - **Connection Resilience**: 60s authentication deadline, 300s session idle timeout, and clean TCP socket teardown on remote FIN/RST (`CloseWait`).
-- **`passwd` Command & Dedicated KDF**: Userland application `/bin/passwd` creates or updates `/etc/passwd` in persistent flash storage (EspFs) using a formal Key Derivation Function: **PBKDF2-HMAC-SHA256 (RFC 8018)** with 1,000 iterations and a 16-byte hardware TRNG salt (`$pbkdf2-sha256$i=1000$<salt-hex>$<hash-hex>`), with constant-time verification (`ct_eq`) and backward compatibility for legacy hashes.
-- **Persistent EspFs & LittleFs Filesystems & VFS**: Log-structured `EspFs` on `/` (7.8 MB NOR flash) and hierarchical `LittleFs` auto-mounted on `/mnt/lfs` (60 KB NOR flash @ `0x0001_1000`, `ELFS` header + IEEE CRC32), both verified surviving physical hardware reboots (`RTC_SW_SYS_RST`) with symlinks, POSIX DAC modes, atomic rename, `chroot` root confinement, and advisory `flock`.
-- **Micro-Systemd Supervision (`/bin/init` & `/bin/systemctl`)**: Declarative `.service` unit parsing under `/etc/services.d/` with Kahn DAG topological startup ordering, `systemd-tmpfiles --create` boot initialization, `Type=simple|oneshot` lifecycle management, exponential restart backoff, live runtime control over `/run/init.ctl`, and companion observability utilities (`journalctl`, `hostnamectl`, `timedatectl`, `localectl`, `systemd-analyze`, `coredumpctl`).
-- **Persistent Userland Fault Coredumps (`ECDP`)**: Non-fatal userland CPU exceptions inside PSRAM-Exec `ITEXT` capture 64-byte CRC32-protected `ECDP` crash records into the NOR `coredump` partition (`0x00FF_0000`, exposed via `/proc/coredump` and `/bin/coredumpctl`) and terminate only the faulting process (`128 + sig`) without panicking the kernel.
-- **Hardware Cryptography & TRNG**: Drivers `/dev/sha0` exposing the hardware SHA-256 accelerator, and `/dev/random` + `/dev/urandom` streaming entropy from the on-chip True Random Number Generator.
-- **Power Management & Reboot**: Driver `/dev/power` with working software reboot.
-- **BLE Advertising & HID Input**: Beacon advertisement as `EspressoOS` via `/bin/ble`, and the panel's BLE HID keyboard decoded into the key ring with the arrow keys carried as ANSI escape sequences.
-- **Terminal Stack & Job Control**: `/dev/ptmx` and `/dev/pts/N` with a kernel line discipline (erase, kill, echo, `ISIG`, `MAX_CANON`), blocking reads that report end of file on close, `TC_WINSIZE` geometry from the client, the panel or nobody, `isatty`, and foreground process groups. `^C`, `^\`, `^Z`, `SIGCONT` and `SIGWINCH` are verified over SSH and Reticulum, which both run on an attached pty; the panel's session console delivers interrupt characters through the same `SessionChannel` path, though the panel has no size to change and so never raises `SIGWINCH`.
-- **Panel Console (`seat0`)**: The fitted 172x320 ST7789 driven as the machine's own seat — 30 text rows over a 64-row scroll ring, a parallel colour plane, UTF-8 and ANSI CSI decoding (SGR, `ESC[K`, cursor left/right/up), and wrapped-line redraws that return to the first row the logical line occupied.
-- **Interactive over Reticulum**: `rnsh` with no command serves `/bin/sh` over a Reticulum link on an attached pseudoterminal, with working arrows, `^C`, `^Z` and the client's window size.
+Everything below was exercised on the watch itself, not carried over from the board this port came from.
 
-> **Verified execution example on hardware (`ping` ICMP):**
+- **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **619 host unit tests passing** across 10 harnesses (`python3 tools/tests/run_all.py`).
+- **Boot**: kernel initialisation, 128 KB SRAM heap plus 6291456 bytes of QUAD PSRAM added at `0x3c480000`, and the full VFS mounted — espfs on `/`, ramfs on `/tmp`, `/run` and `/mnt`, procfs, sysfs, devfs and littlefs on `/mnt/lfs`.
+- **PSRAM Execution**: the instruction-bus window at `0x43800000` maps the reserved region and the boot selftest reports `code EXECUTED from PSRAM returned 42`; userland ELFs then load and run from that pool.
+- **Userland**: **220 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
+- **Shells**: an interactive userland shell on the serial console and over SSH. Verified: `uname -a` reports `EspressoOS esp32s3 0.2.0-dev`, `ls /` lists the twelve root directories, and command output round-trips.
+- **Wi-Fi + TCP/IP**: `wifi scan` returns visible access points, `wifi connect` associates and DHCP assigns an address, and `netstat -l` then shows listeners.
+- **SSH-2.0 Server**: `SSH-2.0-EspressoOS_0.1` with curve25519-sha256, ssh-ed25519 and chacha20-poly1305@openssh.com. The Ed25519 host key is generated from the hardware TRNG on first boot and persisted to NVS. Public-key login from a host is verified against `/etc/authorized_keys`.
+- **Clock**: SNTP sets wall time; `date` reports a correct date and `clock_source: ntp` with `clock_sntp: synced`.
+- **Reticulum**: this node announces (167-byte announce), receives announces from other nodes, learns live paths, and reports `allow_mode: closed` with no allow list — failing closed by design.
+- **`rnsh`**: a full remote session over Reticulum, including command execution and exit status, verified end to end with the board's own counters (`link_requests_rx`, `rnsh_versions`, `rnsh_commands`, `rnsh_exits`).
+- **microSD**: the card mounts read-write at `/mnt/sd` and a file written to it reads back byte-identical. The card's supply comes from the PMU and its bus is shared with two other parts, both of which must be deselected first.
+- **Power management**: `/dev`-reachable driver for the AXP2101, which reads the chip id, dumps every rail's enable bit and voltage code, and moves a rail by read-modify-write with the result read back.
+- **Expander**: driver for the XL9555, which reads and writes the direction and latch registers for the port that switches panel power.
+- **Display**: the CO5300 AMOLED is driven and **six colour bands render in the correct order and position** — red, green, blue, white, black and grey, top to bottom, inside the 320x400 drawable rectangle. The path is a four-lane bit-bang.
+
+> **Verified on hardware (serial console):**
 > ```text
-> esp32s3:~$ ping 192.168.2.1
-> PING 192.168.2.1 (ICMP Echo Request)...
-> 64 bytes from 192.168.2.1: icmp_seq=0 time=21 ms
-> 64 bytes from 192.168.2.1: icmp_seq=1 time=18 ms
-> 64 bytes from 192.168.2.1: icmp_seq=2 time=4 ms
-> 64 bytes from 192.168.2.1: icmp_seq=3 time=57 ms
-> 
-> --- 192.168.2.1 ping statistics ---
-> 4 packets transmitted, 4 received, 0% packet loss
+> esp32s3:~$ uname -a
+> EspressoOS esp32s3 0.2.0-dev #1 PREEMPT Xtensa-LX7-240MHz xtensa-esp32s3
+> esp32s3:~$ echo WATCH-OK
+> WATCH-OK
+> esp32s3:~$ ls /
+> bin/  etc/  home/  root/  sbin/  var/  dev/  tmp/  run/  proc/  sys/  mnt/
 > ```
 
-### Partial or Feature-Gated Capabilities
+### Known limits on this board
 
-- **I2C (`/dev/i2c0`) & SPI (`/dev/spi0`)**: Master drivers and `ioctl` interface implemented and verified on open bus.
-- **Light Sleep**: Removed (`power sleep` no longer exists). esp-hal's `rtc.sleep_light()` hangs the CPU on this hardware/HAL generation; `power deep-sleep` and `power reboot` cover the same use cases without that risk.
-- **Dual-Core Execution (SMP — `--features smp`)**: The physical ESP32-S3 SoC contains two Xtensa LX7 cores (ProCpu and AppCpu). By default, EspressoOS executes in uniprocessor mode on ProCpu to guarantee real-time Wi-Fi responsiveness and eliminate spinlock bus contention across shared peripherals. Dual-core execution is fully implemented and can be compiled in with `cargo run --release --features smp`.
-- **Hardware Memory Protection (PMS — `--features pms`)**: Baseline memory isolation (32-slot PSRAM-Exec execution pools, stack watermarking with canary bounds checking, and syscall argument validation) is active by default. The ESP32-S3 hardware Peripheral & Memory Protection Unit (PMS) is feature-gated to avoid cross-world permission traps during zero-copy DMA transfers; enabling `--features pms` activates DRAM0/IRAM0 violation monitors and enables `pms world1` W^X execution enforcement.
-- **littlefs**: Persistent hierarchical NOR flash filesystem in `kernel/src/fs/littlefs/mod.rs` backed by the 60 KB auxiliary NOR flash region (`0x0001_1000..0x0002_0000`, `ELFS` header + IEEE CRC32 integrity verification) and mounted at `/mnt/lfs`.
+These are honest gaps, not feature gates. Each was observed here.
 
----
+- **The scheduler does not preempt.** The systimer tick is serviced once and then stops, so tasks run only when they yield or block. The serial shell is safe because it blocks on input; a userland program that spins without a syscall will wedge the board. `uname` prints `PREEMPT` because that is the kernel's build string, not a claim this board has earned yet.
+- **The display path is slow and minimal.** Four-lane bit-banging takes seconds per frame, so it suits a static image only, and the driver paints whole rows of one colour — there is no rectangle blit and no framebuffer interface yet. The colour bands are a bring-up pattern, not a console.
+- **No panel console.** The panel console (`seat0`) has no driver for this glass. The CO5300 bring-up above does not connect to it, so the shell is reachable on serial, SSH and Reticulum but not on the watch face.
+- **The GNSS receiver is not driven.** It is on UART1 at 43/44, and the node's GPS driver speaks I2C to a different part, so the receiver's clock is unavailable and the heartbeat's clock offer is disabled. Wall time depends on the network or on the undriven RTC.
+- **The RTC at `0x51` is present and unaddressed.** A real-time clock would give wall time with no network; nothing reads or writes it yet.
+- **`gpio::read` returns a wrong level for GPIO 37.** The pad itself drives correctly — raw register reads show the output enabled and the level low — but the kernel's reader reports it stuck. Any diagnostic built on that reader for that pin will be wrong.
+- **BLE advertises but is inactive in the default build** (`ble status` reports `inactive`), which is the same on the board this port came from.
+- **The preview image is the bit-bang driver.** `kernel/src/drivers/co5300.rs`, the SPI version, is present and does not work; `kernel/src/drivers/co5300_bb.rs` is the one that draws.
+
+### Untested here
+
+The host test suite is green and the kernel builds clean, but several subsystems verified on the previous board have not been re-verified on this one: coredumps, `passwd` and the PBKDF2 path, `chroot`, `flock`, OTA slot switching, the Reticulum allow list, interactive `rnsh` sessions on a pseudoterminal, and job control over a pty. They build and are not knowingly broken; they are simply unproven on this glass and this chip.
 
 ## 3. Architecture by Subsystem
 
@@ -119,7 +130,7 @@ Module tree declared in `kernel/src/main.rs`: `arch`, `coredump`, `drivers`, `fs
 
 Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
 
-1. **HAL Init**: `esp_hal::init` at max clock frequency (`CpuClock::max()`) and 8 MB Octal PSRAM initialization.
+1. **HAL Init**: `esp_hal::init` at max clock frequency (`CpuClock::max()`) with `quad-psram` selected, which is the mode this board's PSRAM is wired for; the octal feature does not find the part here.
 2. **PSRAM Carve-up**: 2 MB reserved at the PSRAM base for the userland executable slot pool (`psram_exec::set_data_base`). Remaining ~6 MB added to kernel heap (`mm::heap::add_psram`).
 3. **PSRAM-Exec Verification**: Instruction mapping (`map_instruction`) and `selftest()` execution, copying a `movi a2, 42 / ret` template into a slot, syncing caches, and asserting return value 42.
 4. **Core Driver Init**: Power management (`power`), UART (`uart`), interrupts (`arch::xtensa::interrupts::init`).
@@ -128,7 +139,7 @@ Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
    - Mount root `/` from NOR flash (`EspFs::mount()`). Falls back to `ramfs` if EspFs is unformatted or corrupt.
    - Mount `/tmp` (ramfs, `0o1777`), `/run` (ramfs), `/proc` (procfs), `/sys` (sysfs), `/mnt` (ramfs), and `/mnt/lfs` (`LittleFs` on NOR flash).
 6. **PID 0 File Descriptor Table**: Seed `/dev/console` for standard streams (fd 0, 1, 2).
-7. **Userland Deployment**: `install_userland()` inspects all 210 compacted embedded binaries, deploys or updates `/bin/*` on EspFs, and creates canonical `/bin` symlinks (`[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`).
+7. **Userland Deployment**: `install_userland()` inspects all 220 compacted embedded binaries, deploys or updates `/bin/*` on EspFs, and creates canonical `/bin` symlinks (`[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`).
 8. **System Files & CoreDump Setup**: `coredump::init()` scans `0x00FF_0000` for persisted `ECDP` fault records, and `init_etc_files()` seeds `/etc/rc`, canonical LFS 13.1 configuration files (`/etc/nsswitch.conf`, `/etc/locale.conf`, `/etc/inputrc`, `/etc/services.conf`, `/etc/adjtime`, `/etc/timezone`, `/etc/protocols`, `/etc/services`, `/etc/tmpfiles.d/tmp.conf`), declarative `.service` units under `/etc/services.d/`, and FHS symlinks (`/var/run -> /run`, `/var/lock -> /run/lock`, `/etc/mtab -> /proc/self/mounts`). If `/etc/passwd` exists, the kernel logs a warning noting custom SSH credentials are active.
 9. **I2C and SPI Init**: Initialize `I2C0` and `SPI2`.
 10. **Scheduler & Supervisor Bring-up**: Task creation:
@@ -146,7 +157,7 @@ Memory layout defined in `kernel/src/prelude.rs` (`layout`).
 
 - **Kernel Heap** (`kernel/src/mm/heap.rs`): Uses `esp_alloc::HEAP` combining 128 KB internal SRAM and ~7 MB external PSRAM. Heap stats are exposed via `/bin/free` and `/proc/meminfo`.
 - **PSRAM Executable Slot Pool** (`kernel/src/mm/psram_exec.rs`): Reserved 1 MB region split into:
-  - 1 MB text region (mapped on the instruction bus at `0x42800000`).
+  - 1 MB text region (mapped on the instruction bus at `0x43800000`; `0x42800000` collides with the data cache's own PSRAM entries).
   - 1 MB data region, directly above the text half in physical PSRAM.
   - Assigned as 32 independent slots of 32 KB each (32 KB ITEXT + 32 KB UDATA per slot). Managed via lock-free atomic bitmasks (`AtomicU32`).
   - Code is written through data alias and executed through instruction bus alias, maintaining cache coherence via `Cache_WriteBack_All` and `Cache_Invalidate_ICache_All`.
@@ -305,9 +316,9 @@ Data-carrying drivers follow a unified architecture pattern: `open("/dev/<node>"
 | `adc0` | SAR ADC1 (GPIO 1..10) | `ADC_IOC_READ` (0x4101), `ADC_IOC_GET_MV` (0x4102), `ADC_IOC_SAMPLE_AVG` (0x4103). Emits channel voltages and gauges on read. | Hardware-Verified |
 | `fb0` | Monochrome Framebuffer (128x64) | `FBIO_GET_VSCREENINFO` (0x4600), `FBIO_CLEAR` (0x4601), `FBIO_FILL` (0x4602), `FBIO_INVERT` (0x4603). Direct byte read/write (1024 B). | Hardware-Verified |
 | `ptmx` / `pts` | Pseudoterminal pairs (4 slots) | `TC_RAW` (0x7001), `TC_WINSIZE` (0x7002), `TC_SETWINSIZE` (0x7003), `TC_ISATTY` (0x7004), `TC_PTSNAME` (0x7005), `TC_SETPGRP` (0x7006), `TC_GETPGRP` (0x7007). Each open of `/dev/ptmx` mints a pair; `/dev/pts/N` resolves by name. | Hardware-Verified |
-| `lcd0` | ST7789 172x320 (SPI3) | Panel control and text rendering; backs `seat0`. | Hardware-Verified |
+| `lcd0` | CO5300 AMOLED 410x502 (four-lane QSPI) | Panel bring-up; the drawable window is 320x400 at origin 45,45. | Bring-up only |
 | `sd0` | SD slot (1-bit SPI) | Block read/write; FAT32 volume mounted at `/mnt/sd`. | Hardware-Verified |
-| `rgb0` | WS2812B on GPIO 38 (RMT) | Single-pixel colour frames. | Hardware-Verified |
+| `rgb0` | WS2812B on GPIO 38 (RMT) | Single-pixel colour frames. **Not initialised on this board** — GPIO 38 is the panel's first QSPI data lane here. | Not applicable |
 | `btn0` | BOOT button on GPIO 0 | Press/hold reporting. | Hardware-Verified |
 | `random` / `urandom` | Hardware TRNG | Read streams cryptographically secure entropy from on-chip TRNG. | Hardware-Verified |
 
@@ -391,7 +402,7 @@ The kernel implements terminals in the Unix sense rather than as pipes with a UI
 
 **Job control.** `tcsetpgrp` names a process group as the terminal's owner, and the discipline delivers interrupt characters to that group and to nothing else. A `Stopped` process state exists that cannot be reaped, so `wait` can *report* a suspension without consuming it, using the POSIX encoding `signal << 8 | 0x7f`; `wifstopped` and `wstopsig` decode it. `SIGCONT` is acted on by the sender rather than the receiver, because a suspended process is never scheduled and so can never reach the code that drains its pending signals. `^C`, `^\`, `^Z`, `SIGCONT` and `SIGWINCH` all work on the panel, over SSH and over Reticulum.
 
-**Panel console (`seat0`).** The 172x320 ST7789 is `seat0` by definition — the machine's own display and keyboard — so the serial console and SSH cannot be. The panel task drains the session's output ring into a 30-row text grid backed by a 64-row scroll ring, draws a parallel colour plane so a green prompt and default-coloured input can share a row, and decodes UTF-8 and ANSI CSI sequences: SGR colour, `ESC[K`, and cursor left, right and up. A logical line is not a row, so a wrapped input line tracks its span and a redraw asks for `ESC[nA` to return to the first row it occupied. The BLE HID keyboard is the seat's keyboard; decoded keystrokes, including the arrow keys as ANSI sequences, are pushed into the session's input queue as whole sequences so a consumer cannot take the `ESC` without the bytes behind it.
+**Panel console (`seat0`).** *(Designed on the previous board; this port has no driver for the CO5300 glass yet, so `seat0` does not reach the watch face — see the known limits in section 2.)* There, the 172x320 ST7789 was `seat0` by definition — the machine's own display and keyboard — so the serial console and SSH cannot be. The panel task drains the session's output ring into a 30-row text grid backed by a 64-row scroll ring, draws a parallel colour plane so a green prompt and default-coloured input can share a row, and decodes UTF-8 and ANSI CSI sequences: SGR colour, `ESC[K`, and cursor left, right and up. A logical line is not a row, so a wrapped input line tracks its span and a redraw asks for `ESC[nA` to return to the first row it occupied. The BLE HID keyboard is the seat's keyboard; decoded keystrokes, including the arrow keys as ANSI sequences, are pushed into the session's input queue as whole sequences so a consumer cannot take the `ESC` without the bytes behind it.
 
 **Verified behaviour.** A program under a pty receives lines the kernel edited and never sees a backspace, which a pipe cannot do; `isatty` is true on both ends of a pair and false for `/dev/null`; a background job started from an interactive session can be interrupted with `^C` and resumed with `SIGCONT`; and an interactive `rnsh` session carries all of it over Reticulum.
 
@@ -433,17 +444,33 @@ Edit `WIFI_SSID` and `WIFI_PASSWORD` in `kernel/src/wifi_credentials.rs`. Saved 
 
 ### 4.3 Build and Flash
 
-To build the kernel and flash the board:
+Build first. The `esp` toolchain's own `rust-src` is pruned and cannot build this crate, so the build needs the full one via `RUSTC`, and the xtensa linker must be on `PATH`:
 
 ```bash
+export PATH="$HOME/.rustup/toolchains/esp/bin:$HOME/.cargo/bin:$PATH"
+export PATH="$HOME/.rustup/toolchains/esp/xtensa-esp-elf/*/xtensa-esp-elf/bin:$PATH"
+export RUSTC="$HOME/esp-rust/esp-os/bin/rustc"
 cargo build --release
-cargo run --release
-
-# Or explicitly target a specific serial port (e.g. COM4 on Windows):
-espflash flash --port COM4 target/xtensa-esp32s3-none-elf/release/kernel
 ```
 
-`kernel/build.rs` automatically compiles all 210 userland binaries, extracts relocation fixup tables, compacts non-loadable ELF metadata (`compact_elf`), and embeds them into the kernel image.
+`kernel/build.rs` compiles all 220 userland binaries, extracts relocation fixup tables, compacts non-loadable ELF metadata (`compact_elf`), and embeds them into the kernel image. It shells out to `cargo` for each binary, which is why the `esp` toolchain's cargo must come first on `PATH` — the rustup shim resolves instead and the nested build fails with a missing `rust-src` manifest that reads as a dependency problem.
+
+Then save an image and write it. The board's console is USB Serial/JTAG and esptool reaches it directly:
+
+```bash
+espflash save-image --chip esp32s3 --flash-size 16mb -T partitions.csv \
+    target/xtensa-esp32s3-none-elf/release/kernel /tmp/eswatch.bin
+
+# App only: leaves the bootloader and the partition table alone.
+esptool --chip esp32s3 --port /dev/ttyACM1 --baud 460800 \
+    write-flash 0x20000 /tmp/eswatch.bin
+```
+
+Three things about this that cost time if unknown:
+
+- **The artifact to compare against a flash read-back is the saved image, not the cargo binary.** The cargo output carries debuginfo and is far larger; comparing it to what was written always mismatches.
+- **`--after no_reset` leaves the chip in its ROM bootloader**, so the console emits nothing and the board looks dead until a hard reset. Use `--after hard_reset`, or reset afterwards.
+- **The app slot is written, never the bootloader**, unless a full image is being restored deliberately. See section 1 for why restoring one from another project can leave the board silent.
 
 ### 4.4 Feature Gates & Build Configurations
 
@@ -477,7 +504,7 @@ cargo run --release --features "smp pms"
 
 ```text
 [kernel] PSRAM added to heap: 7340032 bytes @ 0x3c1f0000 (1MB reserved for Userland @ 0x3c0f0000)
-[psram-exec] reserved PSRAM mapped to the instruction bus @ 0x42800000 (16 pages)
+[psram-exec] reserved PSRAM mapped to the instruction bus @ 0x43800000 (32 pages)
 [psram-exec] OK: code EXECUTED from PSRAM returned 42 (expected 42)
 
 ========================================
@@ -486,7 +513,7 @@ cargo run --release --features "smp pms"
 ========================================
 [kernel] flash: 16 MB usable
 [kernel] / mounted on flash (espfs)
-[kernel] userland: 210 binaries installed/updated in EspFs
+[kernel] userland: 220 binaries installed/updated in EspFs
 [net] connecting to SSID '...'
 [net] associated with AP; negotiating DHCP...
 [net] IP = 192.168.2.146
@@ -500,7 +527,7 @@ esp32s3:~$
 
 ## 5. Complete Command Reference
 
-The system includes **210 userland binaries** in `/bin` (plus 6 canonical symlinks: `[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`) alongside shell built-in commands.
+The system includes **220 userland binaries** in `/bin` (plus 6 canonical symlinks: `[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`) alongside shell built-in commands.
 
 ### Userland Binaries (`/bin/*`)
 
@@ -722,7 +749,7 @@ The system includes **210 userland binaries** in `/bin` (plus 6 canonical symlin
 ### System Prompts
 - Serial Console (`/bin/sh`): `esp32s3:~$` — `hostname:cwd$`, with `~` standing for `/`.
 - SSH Session (`/bin/sh` over SSH): `root@esp32s3:~$` — `user@hostname:cwd$` once an account has authenticated.
-- Panel (`seat0`, `/bin/sh`): the same prompt as the serial console, on the LCD with the BLE keyboard.
+- Panel (`seat0`, `/bin/sh`): the same prompt as the serial console on the LCD — **not yet reachable on this board**, which has no CO5300 console driver.
 - Reticulum (`rnsh`, interactive): the same prompt over the link, on an attached pseudoterminal.
 - The prompt is green and the typed text is not: `\x1b[32m` opens it and `\x1b[0m` closes it, which is nine bytes and zero screen cells.
 
@@ -773,7 +800,7 @@ EspressoOS/
 │   └── config.toml          # Xtensa target config and espflash runner setup
 ├── bootloader/              # Second-stage bootloader skeleton (future phase)
 ├── kernel/                  # EspressoOS Kernel crate
-│   ├── build.rs             # Build script: compiles & compacts 210 userland ELFs + ESPF fixup tables
+│   ├── build.rs             # Build script: compiles & compacts 220 userland ELFs + ESPF fixup tables
 │   ├── src/
 │   │   ├── arch/xtensa/     # Context switch, ISR vectors, and SYSTIMER driver
 │   │   ├── drivers/         # Drivers: gpio, uart, i2c, spi, crypto, flash, power, ble, wifi, ssh
@@ -792,7 +819,7 @@ EspressoOS/
 │   └── Cargo.toml
 ├── tools/                   # Partition generation tools and test scripts (261 host unit tests)
 ├── userland/                # no_std userland workspace (executes from PSRAM)
-│   ├── apps/src/bin/        # Source code for 210 userland binaries (/bin/*)
+│   ├── apps/src/bin/        # Source code for 220 userland binaries (/bin/*)
 │   ├── libc/                # Userland base library: _start, syscall wrappers, allocator
 │   └── Cargo.toml
 ├── Cargo.lock               # Cargo workspace lockfile
@@ -811,29 +838,46 @@ EspressoOS/
 Flash layout defined in `kernel/src/prelude.rs` and `partitions.csv`:
 
 ```text
-0x00000000 - 0x00007FFF : Second-stage Bootloader (32 KB)
-0x00008000 - 0x00008FFF : Partition Table (4 KB)
-0x00009000 - 0x0000EFFF : NVS Storage (24 KB - Wi-Fi creds @ 0x9000, SSH Host Key @ 0xA000)
-0x0000F000 - 0x00010FFF : OTA Control Data otadata (8 KB)
-0x00011000 - 0x0001FFFF : LittleFs Auxiliary NOR Storage /mnt/lfs (60 KB, ELFS + CRC32)
-0x00020000 - 0x0041FFFF : Factory Partition / Slot A (Primary kernel, 4 MB)
-0x00420000 - 0x0081FFFF : OTA_0 Partition / Slot B (Secondary kernel, 4 MB)
-0x00820000 - 0x00FEFFFF : EspFs Filesystem (7.8 MB)
-0x00FF0000 - 0x00FFFFFF : CoreDump Partition (64 KB, ECDP + CRC32 userland fault records)
+0x00000000 - 0x00007FFF : Bootloader (32 KB, NOT written by this tree's build)
+0x00008000 - 0x00008FFF : Partition table (4 KB, this project's partitions.bin)
+0x00009000 - 0x0000EFFF : nvs          (24 KB)  EWC1, ESHK, ERNS, ERAL, ERPK, one per sector
+0x0000F000 - 0x00010FFF : otadata      ( 8 KB)
+0x00011000 - 0x0001FFFF : littlefs     (60 KB)  mounted at /mnt/lfs — an unallocated gap,
+                                                 NOT a row in partitions.csv
+0x00020000 - 0x0041FFFF : factory      (4 MB)   the kernel image
+0x00420000 - 0x0081FFFF : ota_0        (4 MB)   second slot
+0x00820000 - 0x00FEFFFF : fs           (~7.8 MB) espfs, mounted at /
+0x00FF0000 - 0x00FFFFFF : coredump     (64 KB)
 ```
+
+`partitions.csv` declares six partitions. The littlefs region at `0x11000` is the gap between `otadata` and `factory` and is claimed by the kernel's own layout constants rather than by the table, which works because nothing else claims it — but it is not visible to the tooling that writes the table.
 
 ### SRAM and PSRAM Memory Layout
 - **Internal SRAM (512 KB)**: 128 KB allocated to internal kernel heap; remainder used for system stack and vendor Wi-Fi/Bluetooth buffers.
-- **External Octal PSRAM (8 MB)**:
-  - ~7 MB dedicated to dynamic kernel heap.
+- **External QUAD PSRAM (8 MB)**:
+  - ~6 MB dedicated to dynamic kernel heap.
   - 2 MB reserved for userland execution pool (`psram_exec`):
-    - Executable text mapping on instruction bus: `0x42800000` (1 MB).
+    - Executable text mapping on instruction bus: `0x43800000` (1 MB).
     - Data mapping directly above the text half (1 MB).
     - 32 slots of 32 KB.
 
 ---
 
 ## 9. Known Issues & Technical Debt
+
+### Open on this board
+
+These are current, not historical, and each was found by running the board.
+
+1. **The scheduler does not preempt.** The systimer tick is serviced once and stops, so nothing is dispatched on a timer. A task that yields or blocks is fine; one that spins without a syscall wedges the board. The likely candidates are interrupts staying masked after the tick handler, or the periodic alarm not being re-armed, and the discriminating test is to re-arm the alarm from software and see whether a second tick arrives.
+2. **The display has no framebuffer interface.** The working path paints whole rows of one colour through `co5300_bb.rs`; there is no rectangle blit, no text, and nothing a userland program can draw into. It is also seconds per frame, which suits a static image and nothing else. The follow-on is to rebuild `co5300.rs` on the SPI peripheral against the now-known-good wire shape and move frames by DMA.
+3. **`gpio::read` returns a wrong level for GPIO 37.** The pad drives correctly — raw register reads show the output enable set and the level low — but the kernel's reader reports it stuck high. A self-test built on that reader produced a wrong conclusion about the panel's reset line, so any diagnostic for that pin must read the register directly until this is fixed.
+4. **The GNSS receiver and the real-time clock are undriven.** The receiver is on UART1 at 43/44 and the node's GPS driver speaks I2C, so its clock is unavailable and the heartbeat's clock offer is disabled. The PCF85063A at `0x51` answers but nothing reads it. Together these mean wall time depends on the network.
+5. **The littlefs region is not in the partition table.** It lives in the gap between `otadata` and `factory` and is claimed only by the kernel's layout constants, so partition tooling does not know it exists.
+
+### Fixed on the previous board
+
+The items below were resolved on the Waveshare ESP32-S3-LCD-1.47B. They remain accurate descriptions of the code, and the code was carried across, but most have not been re-verified on the watch — see section 2.
 
 1. **Light Sleep & Low-Power CPU WFI Idle — IMPLEMENTED**: While platform-level RTC light sleep (`rtc.sleep_light()`) remains restricted due to octal PSRAM clock domain suspension risks on this HAL generation, safe low-power CPU sleep is now fully implemented via hardware Wait-For-Interrupt (`waiti 0`). The scheduler's idle task puts the Xtensa LX7 CPU into clock-gated low-power mode while awaiting timer ticks or hardware interrupts instead of executing a hot spin loop. Additionally, `/dev/power` exposes `POWER_SLEEP` and `POWER_IDLE` ioctls, and the userland utility `/bin/power sleep [SECONDS]` cleanly sleeps the CPU for the requested duration without resetting the board or hanging the bus.
 2. **EspFs Compaction Sparse Hole Preservation — FIXED**: Log-structured filesystem compaction previously materialized sparse holes as explicit zero-filled flash records and assigned distinct extent headers for every chunk, risking size expansion on heavily fragmented or sparse files. Compaction now actively inspects extent data buffers: all-zero chunk extents are omitted from flash writes, preserving sparse holes. If the file contains trailing zero regions or is completely sparse, a lightweight 8-byte `Truncate` log record is appended to preserve the logical file size upon reboot/replay without consuming data payload flash sectors.
@@ -1067,7 +1111,7 @@ Flash layout defined in `kernel/src/prelude.rs` and `partitions.csv`:
   - Implemented standard POSIX file permissions mode utility (`chmod`) parsing octal mode masks and updating file access bits.
   - Implemented host domain name resolution utility (`host`) performing static lookup from system host tables with fallback to recursive domain name resolution.
 - **Phase 22: Dual-Zone Memory Introspection, Path Portability, Sizing & Table Columnation (P1/P2/P3)**:
-  - Implemented dual-zone memory architecture reporting (`/proc/zoneinfo`) in the virtual process filesystem distinguishing fast internal SRAM from external Octal PSRAM heaps and slot pools.
+  - Implemented dual-zone memory architecture reporting (`/proc/zoneinfo`) in the virtual process filesystem distinguishing fast internal SRAM from external QUAD PSRAM heaps and slot pools.
   - Implemented standard POSIX single-file removal utility (`unlink`) invoking the file unlinking kernel syscall directly with path verification.
   - Implemented file sizing and truncation utility (`truncate`) adjusting file sizes, padding with sparse zeros or truncating content with suffix support.
   - Implemented sub-millisecond microsecond delay utility (`usleep`) facilitating fine-grained timing intervals for scripts and diagnostic tools.

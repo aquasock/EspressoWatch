@@ -16,10 +16,10 @@ The schema is inherited from the Tang family's reference format. This project ha
 schema_version: 1
 
 record_kinds:
-  - BOARD      # the Waveshare ESP32-S3-LCD-1.47B as wired: pins, onboard parts, header, console
+  - BOARD      # the LilyGo T-Watch Ultra as wired: pins, buses, onboard parts, console
   - SOC        # ESP32-S3 memory, flash and the userland exec region as fitted
   - FLASH      # partition layout, where each filesystem lives, and its limits
-  - DEVICE     # a fitted part: the ST7789 panel, the microSD card, the I2C sensors
+  - DEVICE     # a fitted part: the CO5300 panel, the AXP2101 PMU, the XL9555 expander, the microSD card
   - PROTOCOL   # a wire or on-disk contract: FAT32, SSH transport
   - EXTERNAL   # behaviour owned by a dependency: esp-hal, esp-wifi, esp-println
   - TOOLCHAIN  # cargo, the esp Rust toolchain, espflash, esptool
@@ -50,8 +50,8 @@ rules:
 
 ```yaml
 - topic_id: BRD
-  name: "Waveshare ESP32-S3-LCD-1.47B as wired"
-  description: "The board's GPIO allocation and strapping pins, the panel, TF slot and RGB bead wiring, the native USB console, and the I2C devices on the header."
+  name: "LilyGo T-Watch Ultra as wired"
+  description: "The board's GPIO allocation, the AMOLED and its QSPI bus, the I2C bus and every device on it, the microSD slot and the chips that share its SPI bus, and the native USB console."
 
 - topic_id: SOC
   name: "ESP32-S3"
@@ -63,7 +63,7 @@ rules:
 
 - topic_id: DEV
   name: "Fitted peripherals"
-  description: "The ST7789 panel, the microSD card and the I2C sensors: their limits and the protocol details that bite."
+  description: "The CO5300 AMOLED controller, the AXP2101 power management IC, the XL9555 expander and the microSD slot: their register maps, their limits, and the protocol details that bite."
 
 - topic_id: FS
   name: "FAT32"
@@ -92,22 +92,24 @@ rules:
 
 | Question | Read |
 |---|---|
-| Which pins does the board allocate, and which are on the header | `BRD-001` |
-| Which strapping pins does the board use, and what holds them at reset | `BRD-001`, `BRD-002` |
-| Which pins drive the panel, and which level lights the backlight | `BRD-002` |
-| Can the backlight pad carry an LEDC output | `BRD-002` |
+| Which pins does the board allocate, and which bus carries what | `BRD-001` |
+| Which pins drive the panel, and where is its drawable rectangle | `BRD-001`, `DEV-001` |
 | Why can nothing be read back from the panel | `DEV-001` |
-| Which pins does the TF slot use, and which selects the card | `BRD-003` |
-| How is the RGB bead wired, and what timing does it need | `BRD-006` |
-| Where is the onboard IMU wired | `BRD-005` |
-| How does the console reach the host, and how is the board flashed | `BRD-004`, `TOL-001` |
+| How are the panel's pins routed, and why is one lane dead | `DEV-003` |
+| What is the transaction shape for one register write | `DEV-002` |
+| Why does a correct-looking driver show nothing, or a uniform colour | `DEV-002` |
+| Which pins does the SD slot use, and which chip selects share the bus | `BRD-003` |
+| Why does the card report no card when its rail says it is enabled | `BRD-003`, `DEV-004` |
+| What cluster size, partition type and label does this card have | `DEV-005` |
+| Which rail supplies which part, and are they on at boot | `BRD-004` |
+| Which expander pin switches panel power, and is it already closed | `BRD-005` |
+| Which bootloader runs, and why is the console silent | `BRD-002`, `FLS-001` |
+| How does the console reach the host | `BRD-002` |
+| What real-time clock does the board have | `BRD-006` |
 | How much PSRAM and flash is there, and how is it carved up | `SOC-001`, `SOC-002`, `FLS-001` |
-| Why does exec fail after many processes | `SOC-002` |
-| How large a file can be written to `/tmp` | `FLS-002` |
+| Why does userland fault on its first instruction from PSRAM | `SOC-002` |
+| How long does a first boot after a partition change take | `FLS-002` |
 | Which NVS sectors are in use, and which is free | `FLS-003` |
-| What capacity does the card report, and how is it derived | `DEV-002` |
-| Why does a single-sector read work while a sequence fails | `DEV-003`, `DEV-004` |
-| What cluster size and partition type does this card have | `DEV-005` |
 | How is a cluster chain walked | `FS-001`, `FS-003` |
 | How is a long filename stored | `FS-002` |
 | Why does bulk output stall at a channel boundary | `SSH-001` |
@@ -172,22 +174,22 @@ rules:
 One line per live record, in the order of section 5. Retired ids are in section 8.
 
 ```yaml
-BRD-001: "The Waveshare ESP32-S3-LCD-1.47B fixes most GPIOs on board and breaks out only GPIO 0, 2 to 11, 43 and 44 on header U2; GPIO 0, 3, 45 and 46 are strapping pins, with BOOT on GPIO 0, the LCD's MOSI on 45 and the backlight on 46"
-BRD-002: "The 172x320 ST7789 is on SPI3 with SCLK GPIO40, MOSI GPIO45, CS GPIO42, DC GPIO41 and RST GPIO39 at column offset 34; the backlight is an N-MOSFET low-side switch gated by GPIO46 with a 10 kOhm pull-down, so high is lit and reset is dark, and Waveshare drives that pad from LEDC"
-BRD-003: "The TF slot is wired for 4-bit SD with 10 kOhm pull-ups and no card detect, and runs in SPI mode on SPI2 with CLK GPIO14, CMD/MOSI GPIO15, D0/MISO GPIO16 and D3/CS GPIO21; D1 and D2 occupy GPIO18 and GPIO17"
-BRD-004: "The console is the ESP32-S3's native USB Serial/JTAG at 303a:1001 with no bridge fitted, not UART0: console input arrives on the JTAG serial endpoint, esptool flashes over it, espflash connects for board-info but has not flashed over it, and asserting DTR on the port resets the chip while a raw termios open that leaves DTR alone does not"
-BRD-005: "I2C on header GPIO 4 (SDA) and 5 (SCL) carries four fitted devices and no RTC: a BMP581 at 0x47, an LIS3MDL at 0x1c, an SHT4x at 0x44 and a MediaTek-class GNSS receiver at 0x10; the onboard QMI8658 IMU is on GPIO 47/48 with interrupts on GPIO 13 and 12"
-BRD-006: "The RGB bead is one WS2812B-class pixel on GPIO 38, powered from 3V3 below both datasheets' minimum supply, with DIN pulled up to 3V3; frames are 24-bit MSB first and the fitted bead takes them red, green, blue, not the V5 sheet's GRB; V5 timing is 220-380 ns or 580 ns-1 us high and 580 ns-1 us low, and a frame latches after more than 280 us low"
-SOC-001: "The board has 16 MB of flash and 8 MB of octal PSRAM, and the kernel runs from a 128 KB SRAM heap because PSRAM is reserved for userland"
-SOC-002: "Userland executes from a 2 MB PSRAM region at the PSRAM base carved into 32 slots of 32 KB, with the text half mapped on the instruction bus at 0x42800000 and the data half directly above it, and a slot is consumed per process, so enough concurrent processes exhaust it and further exec fails"
-FLS-001: "The app image is written at 0x20000 into a 4 MB factory slot described by partitions.csv, which is what esptool write_flash must be pointed at"
-FLS-002: "Root is a read-only image in flash, littlefs is at /mnt/lfs, and /tmp is a ramfs that truncates a stream at 2097152 bytes rather than growing"
-FLS-003: "The 24 KB nvs partition is six 4096-byte sectors divided by hand, one record per whole sector behind a four-byte magic: EWC1 Wi-Fi credentials, ESHK SSH host key seed, ERNS Reticulum identity, ERAL allow list and ERPK peer keys, with sector 5 at 0xe000 the only one still erased"
-DEV-001: "The ST7789 module brings out no read line and the kernel drives its data line as MOSI only, so the panel cannot be probed in software and a dark panel is indistinguishable from a miswired one without driving it"
-DEV-002: "The card reports SDHC/SDXC with 249999360 sectors of 512 bytes, which is 122070 MiB, and on SDHC a read command takes a sector number rather than a byte address"
-DEV-003: "A register read's data token can arrive inside the eight clock bytes that follow a command frame, so a fixed reply window followed by a token search throws it away; one generous window scanned positionally is required"
-DEV-004: "SPI mode leaves CRC checking off, so a failed transfer is only detectable as a start token that never arrives, which is why a sector read is retried"
-DEV-005: "The card's volume is FAT32 with partition type 0x0c at LBA 2048, 512-byte sectors, 64 sectors per cluster so 32768 bytes per cluster, and the label TINYNODE"
+BRD-001: "The LilyGo T-Watch Ultra is an ESP32-S3 with 16 MB flash and QUAD 8 MB PSRAM; the AMOLED is a CO5300 on four QSPI lanes (SCLK 40, D0-D3 38/39/42/45, CS 41, RST 37, TE 6), and every other peripheral shares one I2C bus (SDA 3, SCL 2): AXP2101 0x34, XL9555 0x20, PCF85063A 0x51, DRV2605 0x5A, CST9217 0x1A; a second SPI bus (SCK 35, MOSI 34, MISO 33) is shared by the SD slot (CS 21), LoRa (CS 36) and NFC (CS 4); GNSS is UART1 38400 on TX 43 / RX 44 / PPS 13 and the speaker is I2S on BCLK 9 / WS 10 / DOUT 11"
+BRD-002: "The console is the ESP32-S3 native USB Serial/JTAG at 303a:1001 with no bridge; an ESP-IDF bootloader built for UART0 prints nothing here, so a silent port means either that bootloader or a fault before the first write, and a v5.3.1 bootloader additionally refuses an image with no app descriptor"
+BRD-003: "The microSD slot shares the second SPI bus at SCK 35 / MOSI 34 / MISO 33 with select on GPIO 21, and its supply is the PMU ALDO1; the same bus carries LoRa at CS 36 and NFC at CS 4, so every other select must be parked high or the card answers nothing"
+BRD-004: "The AXP2101 LDO enable register 0x90 reads 0x17 at boot on this board, so ALDO1 (SD), ALDO2 (display), ALDO3 (LoRa) and BLDO1 (GNSS) are already enabled while ALDO4, BLDO2 and DLDO1 are off; ALDO1 sits at code 0x0D which is 1.8 V while ALDO2 is 0x1C which is 3.3 V, and the PMU keeps this state across an ESP32 reset"
+BRD-005: "The XL9555 at 0x20 switches panel power on P07, haptics on P06 and LoRa on P05, with CONFIG0 0x06 and OUTPUT0 0x02 where a CONFIG bit set means input; on this board CONFIG0 reads 0b01111111 and OUTPUT0 0b11111111, so P07 is already an output and already high"
+BRD-006: "A PCF85063A real-time clock answers at I2C 0x51 on this board and is undriven, so wall time starts at 1970 until the GNSS or SNTP sets it, and Reticulum refuses to announce on a wrong timestamp"
+SOC-001: "The board has 16 MB of flash and 8 MB of PSRAM fitted in QUAD mode; building esp-hal with octal-psram instead means the initialisation does not find the part and the board fails before printing anything, and with quad-psram 6291456 bytes reach the heap at 0x3c480000"
+SOC-002: "Userland executes from a 2 MB PSRAM region carved into 32 slots of 32 KB, with the text half mapped on the instruction bus at 0x43800000 and the data half directly above it; 0x42800000 does not work because an icache MMU entry serves both IROM and DROM and those entries already carry the data cache pages behind the kernel heap, so the first fetch faults with LoadProhibited at 0x42800003"
+FLS-001: "The app image is written at 0x20000 into a 4 MB factory slot; the bootloader at 0x0 is not built by this tree, and a v5.3.1 ESP-IDF bootloader will not start an image with no app descriptor, so the combination that boots is a v5.1 bootloader, this project partitions.bin at 0x8000 and the kernel at 0x20000"
+FLS-002: "Root is a read-only espfs image 0x7D0000 bytes at 0x820000, with ramfs at /tmp /run /mnt, procfs, sysfs and devfs; a first boot after a partition-table change finds no superblock and formats the partition, which stalls the boot for about ninety seconds and installs 220 binaries"
+FLS-003: "The 24 KB nvs partition is six 4096-byte sectors divided by hand, one record per whole sector behind a four-byte magic: EWC1 Wi-Fi credentials, ESHK SSH host key seed, ERNS Reticulum identity, ERAL allow list and ERPK peer keys, with sector 5 at 0xe000 the only one still erased, so a sixth record exhausts the partition"
+DEV-001: "The CO5300 AMOLED is 410x502 with 45-degree chamfers, so the largest whole rectangle is 320x400 inset 45 pixels on every side, and the controller RAM begins 22 columns left of the glass so every x needs that offset; the module has no read line, so nothing on the glass can be read back"
+DEV-002: "A CO5300 register write is command 0x02, a 24-bit address holding the register in bits 15:8, then the payload, all on ONE lane; a pixel write is 0x32 with address 0x002C00 single-lane then a FOUR-lane payload with two bits per lane per clock and the high nibble first, and a chip-select edge ends the burst so command and payload share one select window; quad command and address are ignored, 0x32 with a single-lane payload gives a uniform colour, 0x2C gives nothing, and low byte first inverts the colours"
+DEV-003: "The panel pads on GPIO 38, 39, 40, 42, 45, 41 and 37 have no IO_MUX SPI function, so they go through the GPIO matrix and each needs its output driver on; in a four-lane write D1 at GPIO 39 is driven too, and routing it as a plain MISO leaves it at out_sel 256 with the enable bit clear so the payload arrives with one lane dead"
+DEV-004: "An SD card initialises at 3.3 V and only drops to 1.8 V after both sides agree, so a card whose supply is held at 1.8 V from reset never answers; this board comes up with ALDO1 enabled at code 0x0D, which is 1.8 V, and the enable bit reading set makes the rail look healthy while the card stays dark"
+DEV-005: "The card fitted on this bench is SDHC with 15601664 sectors of 512 bytes, 7618 MiB, holding one FAT32 partition of type 0x0c at LBA 2048 with 512-byte sectors, 8 sectors per cluster so 4096 bytes per cluster, 1946140 clusters and the label ESPWATCH"
 FS-001: "A FAT32 BPB carries the sector size, sectors per cluster, reserved sector count, FAT count, root cluster and FAT size, and every cluster number is read against those rather than assumed"
 FS-002: "Each long-filename entry holds 13 UCS-2 code units, is sequence-numbered, and the entries are stored in reverse order immediately before the 8.3 entry they belong to"
 FS-003: "A FAT entry's next cluster is the low 28 bits of the 32-bit word, with the top four bits reserved, and the end of a chain is any value at or above 0x0FFFFFF8"
@@ -262,245 +264,235 @@ Records are grouped in the order of the topic catalog, and numbered within each 
 - record_id: BRD-001
   kind: BOARD
   topic_id: BRD
-  title: "The Waveshare ESP32-S3-LCD-1.47B fixes most GPIOs on board and breaks out only GPIO 0, 2 to 11, 43 and 44"
+  title: "The LilyGo T-Watch Ultra is an ESP32-S3 with a four-lane QSPI AMOLED, one shared I2C bus, and a second SPI bus shared by three parts"
   status: VERIFIED
-  verified_date: 2026-12-12
-  statement: "The board is a Waveshare ESP32-S3-LCD-1.47B built on an ESP32-S3R8 with a 16 MB W25Q128JVSI flash. Its schematic's GPIO table allocates GPIO 0 to the BOOT button with a 10 kOhm pull-up, GPIO 1 to BAT_ADC, GPIO 12 and 13 to the QMI8658 IMU's INT2 and INT1, GPIO 14, 15, 16, 17, 18 and 21 to the TF slot, GPIO 19 and 20 to USB D- and D+, GPIO 38 to the RGB bead, GPIO 39, 40, 41, 42, 45 and 46 to the LCD, GPIO 43 and 44 to UART0 TXD and RXD, and GPIO 47 and 48 to the IMU's SCL and SDA. The 18-pin header U2 carries VBUS, GND, 3V3, BAT, TXD, RXD and GPIO 0 and 2 to 11, so GPIO 1, 12 to 21 and 38 to 48 exist on board only. GPIO 0, 3, 45 and 46 are ESP32-S3 strapping pins latched at reset and ordinary IO afterwards: GPIO 0 and 46 select the boot mode, GPIO 45 selects the VDD_SPI voltage, GPIO 46 also gates ROM message printing and GPIO 3 selects the JTAG source. GPIO 0 high is SPI boot whatever GPIO 46 holds, GPIO 0 low with GPIO 46 low is download boot, and GPIO 0 low with GPIO 46 high is an invalid combination; the internal defaults are GPIO 0 pulled up and GPIO 45 and 46 pulled down."
-  consequence: "esp-hal names GPIO numbers directly and this board numbers its pins only one way, so the double numbering that governed the Arduino Nano ESP32 no longer applies. Everything the Nano's carrier provided had to move onto the header or onto the board's own parts at core-log entry 54: the TF slot replaced the carrier's microSD (BRD-003), I2C moved to GPIO 4 and 5 (BRD-005), and the SSD1351 OLED was replaced by the onboard ST7789 (BRD-002). Two onboard peripherals sit on strapping pins and both are safe by circuit rather than by software: the backlight's gate pull-down holds GPIO 46 low at reset, matching its strap default (BRD-002), and the LCD's MOSI on GPIO 45 is not driven until SPI3 is configured. Holding BOOT while reset is released enters download mode, so nothing destructive may be bound to the button (core-log entry 59). Until core-log entry 78 the kernel's `heartbeat` task, inherited from upstream EspressoOS where GPIO 2 was an LED, configured GPIO 2 as an output and toggled it every 500 ms, so the header pin carried a 1 Hz square wave from boot; the kernel no longer configures GPIO 2 at all."
+  verified_date: 2026-12-13
+  statement: "The board is a LilyGo T-Watch Ultra carrying an ESP32-S3 with 16 MB of flash and 8 MB of PSRAM fitted in QUAD mode. Its AMOLED is driven by a CO5300 over a four-lane QSPI bus: SCLK on GPIO 40, data lanes D0 to D3 on 38, 39, 42 and 45, chip select on 41, reset on 37, and a tearing-effect output on 6. Every other peripheral except the panel shares a single I2C bus, SDA on GPIO 3 and SCL on GPIO 2: the AXP2101 PMU at 0x34, the XL9555 expander at 0x20, the PCF85063A real-time clock at 0x51, the DRV2605 haptic driver at 0x5A and the CST9217 touch controller at 0x1A, the last with its interrupt on GPIO 12. A second SPI bus runs SCK on 35, MOSI on 34 and MISO on 33, shared by the microSD slot (select 21), the LoRa radio (select 36, reset 47, busy 48, interrupt 14) and the NFC reader (select 4, interrupt 5). The GNSS receiver is on UART1 at 38400 8N1 with TX 43, RX 44 and PPS 13, and the speaker amplifier is on I2S with BCLK 9, WS 10 and DOUT 11. The USB connector wires straight to the chip's native USB Serial/JTAG peripheral, which enumerates as 303a:1001, with no UART bridge fitted."
+  consequence: "Three consequences govern this port. The panel's pins have no IO_MUX alternate function on this part, so they must be reached through the GPIO matrix; this was measured on the pin's own routing registers, which is how a misrouted lane was finally found (DEV-003). Three devices share the second SPI bus and therefore share MISO, so every chip select but the card's has to be parked high before the card is addressed, or that device drives the shared line and the card answers nothing. And the I2C bus is the only route to the PMU and the expander, which between them switch the supplies for the card, the panel, the LoRa radio, the GNSS receiver, the speaker and the NFC reader, so an address that does not answer looks exactly like a board that does not have the part. There is no RGB bead on this board despite the driver and the reference for it: GPIO 38 is the panel's first data lane, and claiming it for RMT corrupts every frame."
   sources:
-    - "Waveshare ESP32-S3-LCD-1.47B schematic diagram, files.waveshare.com/wiki/ESP32-S3-LCD-1.47B/ESP32-S3-LCD-1.47B_schematic_diagram.pdf, sha256 43738d1480ef9c983bca3e7f1f7ad852c288a1bd00f1621f9ac3e6974e7539fd: the GPIO table, header U2, Key2 BOOT with R10, the USB block and U4 ESP32-S3R8"
-    - "Waveshare ESP32-S3-LCD-1.47B wiki, www.waveshare.com/wiki/ESP32-S3-LCD-1.47B, retrieved 2026-12-12: Features and the Interfaces tables"
-    - "Espressif ESP32-S3 Series Datasheet v1.6 section 2.6: Table 2-9 default configuration of strapping pins and Table 2-11 chip boot mode control"
-    - "kernel/src/main.rs: drivers::i2c::init with GPIO4 and GPIO5, drivers::spi::init with GPIO14, GPIO15 and GPIO16, and drivers::st7789::init with SPI3, GPIO40, GPIO45 and GPIO46"
-    - "kernel/src/drivers/button.rs: BTN_GPIO 0"
-  verification: "Every onboard allocation the kernel uses has been exercised on this board: the TF slot on SPI2 (core-log entry 54), I2C on the header (entry 55), BOOT on GPIO 0 (entry 59) and the panel on SPI3 (entries 60 to 62). The schematic's table and the wiki agree on every pin both list. The IMU and RGB bead allocations come from the schematic alone and have not been driven. Revised 2026-12-12 (core-log entry 75): this record described the Arduino Nano ESP32's double pin numbering, which stopped applying when the project moved to this board at entry 54; it was not revised then."
+    - "TinyDesk port for this board, ports/twatchultra/board.conf: the lcd, i2c, touch and sd pin assignments, taken from the hardware"
+    - "Escapement .ai/core-reference.md BRD-001 through BRD-005: the I2C bus, the rail map, the GNSS and NFC wiring"
+    - "kernel/src/main.rs: drivers::i2c::init(I2C0, GPIO3, GPIO2), the SPI2 pins 35/34/33, and the LoRa and NFC selects parked on 36 and 4"
+    - "kernel/src/drivers/co5300_bb.rs: PIN_SCK 40, PIN_D0 38, PIN_D1 39, PIN_D2 42, PIN_D3 45, PIN_CS 41, PIN_RST 37"
+    - "Measurement on this bench 2026-12-13 (core-log entry 24): i2c scan reported 0x1a, 0x20, 0x34, 0x51 and 0x5a"
+  verification: "Every I2C device was enumerated on this board 2026-12-13, which is the first confirmation on this port that any of them exist: five addresses answered, exactly the set the schematic lists. The panel was driven on the glass the same day (DEV-003). The card mounted and accepted a file (DEV-004). The GNSS, speaker and NFC reader are recorded from the schematic and the TinyDesk port and have not been driven here. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously described the Waveshare ESP32-S3-LCD-1.47B GPIO table and header, which this project no longer targets."
 
 - record_id: BRD-002
   kind: BOARD
   topic_id: BRD
-  title: "The ST7789 panel is on GPIO 40/45/42/41/39, and the backlight on GPIO 46 is an active-high low-side switch"
+  title: "The console is native USB Serial/JTAG, and which bootloader runs decides whether anything can be seen on it"
   status: VERIFIED
-  verified_date: 2026-12-12
-  statement: "The onboard 1.47 inch TFT is driven by an ST7789 at 172 by 320 pixels through a 12-pin module connector carrying SCL, SDA, CS, D/C and RES and no read line. The ESP32-S3 drives SCLK on GPIO 40, MOSI on GPIO 45, CS on GPIO 42, DC on GPIO 41 and RST on GPIO 39. The backlight is not a logic input of the module: GPIO 46 drives the gate of Q4, an SI2302 N-channel MOSFET, through R14 1 kOhm, with R16 10 kOhm from gate to ground, and Q4 switches the backlight cathode LEDK to ground through R11 10 Ohm while LEDA sits on 3V3; R13, a gate pull-up position, is not fitted. Waveshare's own examples address the panel at a column offset of 34 and drive the backlight from LEDC PWM: the ESP-IDF example uses a low-speed channel at 4 kHz with 13-bit duty, and the Arduino example uses 1 kHz."
-  consequence: "The backlight lights when GPIO 46 is driven high and is dark when the pin is low or undriven, so it is off from reset until software claims the pin, and the pull-down agrees with GPIO 46's strapping default of 0 (BRD-001). kernel/src/drivers/st7789.rs owns SPI3 rather than sharing SPI2 with the TF slot, uses X_OFFSET 34 to place the 172-pixel window in the controller's 240-wide RAM, and turns the backlight on last in bring-up through set_backlight, so a dark screen after bring_up means the sequence failed rather than that the glass is unlit. Because Waveshare's ESP-IDF example drives this exact pad from LEDC, the pad and its circuit can carry an LEDC output, so an LEDC signal that fails to reach GPIO 46 is a fault of the code that configured it, not of the board (core-log entry 74). Nothing reads back from the glass (DEV-001)."
+  verified_date: 2026-12-13
+  statement: "The board has no USB-to-UART bridge: the Type-C connector reaches the ESP32-S3's own USB Serial/JTAG peripheral, which the host sees as 303a:1001 and as a CDC device that disappears and reappears when the chip resets. Firmware logging therefore has two possible destinations and they are not equivalent. An ESP-IDF bootloader built with its console on UART0 writes its banner, its partition dump and its load trace there, and this board wires UART0 to nothing reachable, so a board running such a bootloader reports nothing at all over USB. An ESP-IDF bootloader built with its console on USB Serial/JTAG reports all of it over the port the application also uses."
+  consequence: "A silent USB port on this board does not mean the application did not run. It means either the bootloader has no console here, or the application faulted before its own first write -- and the two are indistinguishable without changing the bootloader. This cost a full cycle: an application that faulted was read as one that hung, because the bootloader that could have printed the fault was logging to an unwired UART. Flashing the Waveshare board's bootloader, an ESP-IDF v5.1 build configured for USB, made the fault visible immediately. The watch's own v5.3.1 bootloader will also refuse to start an image that carries no ESP-IDF app descriptor, which this kernel's output does not have, so a v5.3.1 bootloader plus this application is a board that produces nothing even before the console question arises."
   sources:
-    - "Waveshare ESP32-S3-LCD-1.47B schematic diagram, files.waveshare.com/wiki/ESP32-S3-LCD-1.47B/ESP32-S3-LCD-1.47B_schematic_diagram.pdf, sha256 43738d1480ef9c983bca3e7f1f7ad852c288a1bd00f1621f9ac3e6974e7539fd: the Back Light block with Q4 SI2302CDS-T1-E3, R14, R16, R13 NC and R11, and the LCD1 connector pinout"
-    - "Waveshare ESP32-S3-LCD-1.47B wiki, www.waveshare.com/wiki/ESP32-S3-LCD-1.47B, retrieved 2026-12-12: the LCD interface table and the ST7789 172x320 specification"
-    - "Waveshare ESP32-S3-LCD-1.47B-Demo.zip, files.waveshare.com/wiki/ESP32-S3-LCD-1.47B/ESP32-S3-LCD-1.47B-Demo.zip, sha256 9e375aeb82e4ad56212cbbfbf6a8dc7ddb1183469d9904b2d09c7ba070699e08: ESP-IDF main/LCD_Driver/ST7789.h EXAMPLE_PIN_NUM_*, Offset_X 34, LEDC_LOW_SPEED_MODE, LEDC_TIMER_13_BIT and LEDC_FREQUENCY 4000; main/LCD_Driver/ST7789.c example_ledc_init; Arduino examples/LCD_Image/Display_ST7789.h Frequency 1000 and Display_ST7789.cpp Backlight_Init"
-    - "kernel/src/drivers/st7789.rs: LCD_W, LCD_H, X_OFFSET, bring_up and set_backlight"
-    - "kernel/src/main.rs: drivers::st7789::init(peripherals.SPI3, peripherals.GPIO40, peripherals.GPIO45, peripherals.GPIO46)"
-  verification: "Driven on this board: colour bands and fills confirmed by the operator with every control pin on esp-hal and then on the kernel GPIO driver (core-log entries 60 and 61), the full 24 by 28 text grid confirmed against a ruler (entry 67), and `gpio write 46` switching the backlight on and off (entry 74). Waveshare's LEDC backlight is taken from its source code and was not run here. Revised 2026-12-12 (core-log entry 75): this record described the Nano carrier's SSD1351 OLED, which was removed at entry 54."
+    - "Escapement .ai/core-reference.md SOC-003 and TOL-006: the console is USB-Serial-JTAG, and --after no_reset leaves the ROM loader silent"
+    - "kernel/src/drivers/uart.rs: the USB Serial/JTAG EP1 read at 0x6003_8000"
+    - "Measurement on this bench 2026-12-13 (core-log entries 18 and 33): the watch's bootloader printed nothing while the node's v5.1 bootloader printed the full boot trace"
+  verification: "Compared directly on this board 2026-12-13 by swapping the bootloader at 0x0 and changing nothing else: the watch's ESP-IDF v5.3.1 build produced no output at all and no boot, the Waveshare board's v5.1 build produced the ROM banner, the partition table dump, the segment load trace and the application's own prints. The v5.3.1 refusal was then reproduced deliberately by restoring a TinyDesk image over this port's app (core-log entry 33). Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously described the same native-USB console on the Waveshare board, which this project no longer targets."
 
 - record_id: BRD-003
   kind: BOARD
   topic_id: BRD
-  title: "The TF slot is wired for SD bus mode and run in SPI mode on GPIO 14/15/16 with select on GPIO 21"
+  title: "The microSD slot is on the second SPI bus with select 21, and its supply is the PMU's ALDO1"
   status: VERIFIED
-  verified_date: 2026-12-12
-  statement: "The board's TF socket is wired for 4-bit SD bus mode: CLK on GPIO 14, CMD on GPIO 15, D0 on GPIO 16, D1 on GPIO 18, D2 on GPIO 17 and D3 on GPIO 21, with each signal pulled up to 3V3 through 10 kOhm (R23 to R28), and no card-detect contact connected. In SPI mode CMD carries the host's MOSI, D0 the card's MISO and D3 the chip select, which is how the schematic's GPIO table labels GPIO 15, 16 and 21."
-  consequence: "kernel/src/drivers/sd.rs runs the slot in 1-bit SPI mode on SPI2 with SD_CS_PIN 21. The pull-up on D3 keeps the card deselected until the driver drives the select, and no other device shares this bus. 4-bit SD bus mode is physically available on this socket; that the kernel does not use it is this project's choice, not a board limit. GPIO 17 and 18 are the card's D2 and D1 even while SPI mode ignores them, so they must not be repurposed with a card fitted (core-log entry 54)."
+  verified_date: 2026-12-13
+  statement: "The microSD slot shares the second SPI bus: SCK on GPIO 35, MOSI on 34, MISO on 33 and card select on GPIO 21. Its supply is the AXP2101's ALDO1, which is a switched regulator and not a tie to the battery. The same bus carries the LoRa radio at select 36 and the NFC reader at select 4, so MISO is shared three ways. The card fitted on this bench is a 15601664-sector SDHC card, 7618 MiB, carrying one FAT32 partition of type 0x0c with 4096-byte clusters, 1946140 clusters and the volume label ESPWATCH."
+  consequence: "Two conditions have to hold before the card answers, and each one alone produces silence. Every other chip select on the bus must be parked high, because a select left floating keeps its device driving the shared MISO line and the card then answers nothing. And ALDO1 must be at 3.3 V: an SD card initialises at 3.3 V and only drops to 1.8 V after both sides agree on high-speed signalling, so a slot held at 1.8 V from reset reports its enable bit as set while the card stays dark. That second one is a silent failure this board repeats on three parts -- the haptics and the speaker fail the same way with their expander bits or rails off."
   sources:
-    - "Waveshare ESP32-S3-LCD-1.47B schematic diagram, files.waveshare.com/wiki/ESP32-S3-LCD-1.47B/ESP32-S3-LCD-1.47B_schematic_diagram.pdf, sha256 43738d1480ef9c983bca3e7f1f7ad852c288a1bd00f1621f9ac3e6974e7539fd: TF1, the R23 to R28 pull-ups, R22 and R29, and the GPIO table's SD Card column"
-    - "Waveshare ESP32-S3-LCD-1.47B wiki, www.waveshare.com/wiki/ESP32-S3-LCD-1.47B, retrieved 2026-12-12: the TF Card interface table"
-    - "kernel/src/drivers/sd.rs: const SD_CS_PIN: u8 = 21"
-    - "kernel/src/main.rs: drivers::spi::init with GPIO14, GPIO15 and GPIO16"
-  verification: "Confirmed on this board at core-log entry 54: with select on GPIO 21 the card answered CMD8 with 000001aa and OCR c0ff8000, block 0 carried aa55 with partition 1 of type 0c at LBA 2048 and the label TINYNODE, and the volume mounted at /mnt/sd. Revised 2026-12-12 (core-log entry 75): this record described the Nano carrier's SPI-only socket with a solder-jumper select, which was replaced by this slot at entry 54."
+    - "TinyDesk port ports/twatchultra/board.conf: sd.sclk 35, sd.mosi 34, sd.miso 33, sd.cs 21, plus lora CS 36 and NFC CS 4"
+    - "Escapement .ai/core-reference.md BRD-003: ALDO1 supplies the SD card"
+    - "kernel/src/main.rs: the SPI2 pins and the two selects parked high before drivers::sd::init"
+    - "kernel/src/drivers/axp2101.rs: bring_up_card_rail"
+    - "Measurement on this bench 2026-12-13 (core-log entry 25): boot log '[sd] card ready: SDHC/SDXC, 15601664 sectors of 512 B (7618 MiB)'"
+  verification: "Confirmed on this board 2026-12-13 by mounting and using the card, not by reading the driver: the volume parsed as FAT32 with label ESPWATCH, mounted read-write on /mnt/sd at 7602 MiB, and `echo WATCHSD > /mnt/sd/probe.txt` then `cat` returned the same text. The rail was measured before the fix at code 0x0D, which is 1.8 V with the enable bit set, and after at 0x1C, which is 3.3 V. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously described the Waveshare TF slot on GPIO 14/15/16 with select 21, which this project no longer targets."
 
 - record_id: BRD-004
   kind: BOARD
   topic_id: BRD
-  title: "The console is native USB Serial/JTAG with no bridge fitted, and Linux resets the chip on open"
+  title: "The PMU's rails are already enabled at boot, and ALDO1 comes up at 1.8 V on a cold start"
   status: VERIFIED
-  verified_date: 2026-12-12
-  statement: "The board's Type-C connector wires USB D- and D+ straight to the ESP32-S3's GPIO 19 and 20 through 22 Ohm series resistors, with no USB-UART bridge fitted, so the host sees the chip's native USB Serial/JTAG peripheral, which enumerates as 303a:1001. Console input therefore arrives on that peripheral's endpoint, not on UART0's FIFO, and the host sees a CDC device that disappears and reappears when the chip resets. UART0 is brought out only as TXD and RXD on header U2."
-  consequence: "The kernel was patched to read the JTAG serial endpoint: kernel/src/drivers/uart.rs reads EP1 at 0x6003_8000 and enables it with bit 2 of EP1_CONF, because the stock upstream driver read only UART0 and the board appeared to ignore the keyboard. The flashing recipe remains espflash save-image followed by esptool write_flash at 0x20000 (TOL-001), although espflash 3.3.0 does connect over this port for board-info once espflash.toml names its identity (core-log entry 70). A CH343 bridge, such as the 1a86:55d3 identity espflash.toml also names, is not part of this board, so if the host enumerates one it is an external adapter. Opening the serial port with DTR or RTS asserted resets or holds the chip. On this Linux bench opening the port resets the chip even when pyserial lowers both before open, so any tool that opens the console must expect a fresh boot and wait for it, and should open the port once and keep it open."
+  verified_date: 2026-12-13
+  statement: "The AXP2101's LDO enable register 0x90 reads 0x17 on this board at boot: ALDO1 (microSD), ALDO2 (display), ALDO3 (LoRa radio) and BLDO1 (GNSS receiver) enabled, with ALDO4 (sensor), BLDO2 (speaker) and DLDO1 (NFC reader) off. The rails' voltage codes read ALDO1 0x0D, ALDO2 0x1C, ALDO3 0x1C, ALDO4 0x1C, BLDO1 0x0D, BLDO2 0x1C and DLDO1 0x1C, where a code of 0x1C is 3.3 V and 0x0D is 1.8 V. The PMU keeps this state across an ESP32 reset and is only cleared by losing power, so a value written in one boot is the value the next boot reads."
+  consequence: "The display's rail is already correct at 3.3 V, so a dark panel is not waiting on this driver for power; it is waiting on the expander's P07 and on a working controller. The card's rail is enabled but wrong, which is worse than absent because the enable bit reads as healthy -- the fix is a voltage change, not an enable. And because the PMU survives a firmware reset, a driver cannot assume it starts from the values it wrote in the previous cycle: a rail moved in one build reappears as the boot value in the next, which was observed directly when a 3.3 V change persisted across a reflash."
   sources:
-    - "kernel/src/drivers/uart.rs: the EP1 read at 0x6003_8000 and the EP1_CONF bit 2 write"
-    - "Espressif ESP32-S3 TRM: USB Serial/JTAG controller registers EP1 and EP1_CONF"
-    - "espflash, measured on this bench 2026-12-09"
-    - "Waveshare ESP32-S3-LCD-1.47B schematic diagram, files.waveshare.com/wiki/ESP32-S3-LCD-1.47B/ESP32-S3-LCD-1.47B_schematic_diagram.pdf, sha256 43738d1480ef9c983bca3e7f1f7ad852c288a1bd00f1621f9ac3e6974e7539fd: the USB block with J1, R19 and R20 to U4 pins 25 and 26, and header U2"
-    - "espflash.toml: the two usb_device entries, and espflash 3.3.0 board-info measured on this bench 2026-12-11 (core-log entry 70)"
-  verification: "Confirmed on this bench: esptool at 460800 reads the MAC and writes the app image, espflash connects for board-info once espflash.toml names the port but has not been confirmed to flash, and the shell responds to typed commands only after the EP1 read was added. Opening the port with pyserial and asserting rts/dtr was observed to reset the board; lowering both before reading leaves it running, which is what uptime probes rely on. Revised 2026-12-09 (core-log entry 2): that does not hold on this Linux bench with pyserial 3.5, where every open, with dtr and rts set False before open(), produced a fresh boot log and an uptime of a few seconds, so tools/ssh_stall_test.py treats an open as a reset. Revised 2026-12-09 (core-log entry 4): the reset follows from asserting DTR, which pyserial does on open, and not from the open call, because opening the same port with os.open and raw termios attributes, never touching DTR or RTS, left the board running and /proc/uptime read 72935 ms afterwards; that is how the boot log of the watchdog's own reset was captured. Revised 2026-12-12 (core-log entry 75): the board-level wiring is re-sourced from the Waveshare schematic after the move at entry 54, and the claim that espflash cannot connect over this port is narrowed, because entry 70 measured `espflash board-info` connecting over 303a:1001 and reporting the chip, flash size and MAC; flashing through espflash over this port has not been confirmed."
+    - "kernel/src/drivers/axp2101.rs: dump and bring_up_card_rail"
+    - "Measurement on this bench 2026-12-13 (core-log entries 25 and 26): boot log '[axp2101] id=0x4a (want 0x4a) ldo_en0=0b00010111' and the per-rail codes"
+    - "Escapement .ai/core-reference.md BRD-003: the rail assignment map"
+  verification: "Read from the part itself on this board 2026-12-13, chip id 0x4A at 0x34, and the values are the measured boot state rather than a default assumed from a datasheet. The persistence across reset was observed when the 3.3 V change to ALDO1 was still the boot value on the following build. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously was the Waveshare I2C device list at 0x10/0x1c/0x44/0x47, which this project no longer targets."
 
 - record_id: BRD-005
   kind: BOARD
   topic_id: BRD
-  title: "The header I2C bus on GPIO 4/5 carries four devices at 0x10, 0x1c, 0x44 and 0x47, and the onboard IMU is on GPIO 47/48"
+  title: "The XL9555 expander switches panel power on P07, and an unset direction bit makes its latch a no-op"
   status: VERIFIED
-  verified_date: 2026-12-12
-  statement: "On I2C with SDA on GPIO 4 and SCL on GPIO 5, both on header U2, the fitted sensor stack answers at 0x10, 0x1c, 0x44 and 0x47. The magnetometer at 0x1c identifies as an LIS3MDL with WHO_AM_I 0x3d; the pressure and temperature sensor at 0x47 reports chip id 0x50, which is a BMP581; 0x44 is an SHT4x temperature and humidity sensor; and 0x10 is a MediaTek-class GNSS receiver that streams NMEA. No real-time clock is fitted on this bus. The board's own QMI8658 IMU is on a separate pair that is not on the header, SCL GPIO 47 and SDA GPIO 48, with INT1 on GPIO 13 and INT2 on GPIO 12."
-  consequence: "kernel/src/drivers/sensors.rs drives the BMP581, the LIS3MDL and the SHT4x, and kernel/src/drivers/gps.rs reads the receiver, which is also the board's time source (RNS-013, TOL-007). The addresses are recorded so a wiring fault stays distinguishable from a software fault: an empty scan means the harness or the pins, not the driver. The IMU has no driver and shares no pins with this bus. Core-log entry 55 avoided GPIO 10 and 11 on the belief that the IMU might be wired there; the schematic shows it is not, so those header pins are free."
+  verified_date: 2026-12-13
+  statement: "The XL9555 at I2C 0x20 carries the switches several supplies hang off. On port 0, P07 gates the display's power between the PMU's ALDO2 and the panel, P06 is the haptic motor's rail and P05 switches the LoRa module. Port 1 bit 0 (P08) is the touch controller's reset. The direction and latch registers for port 0 are CONFIG0 at 0x06 and OUTPUT0 at 0x02, and CONFIG is one-for-input, so a bit set there makes the pin an input and leaves its OUTPUT bit meaningless. On this board at boot CONFIG0 reads 0b01111111 and OUTPUT0 reads 0b11111111, so P07 is already an output and already driven high."
+  consequence: "A panel that is dark is not necessarily unpowered: this board comes up with the switch already closed, so the display's supply is present before any code runs and a driver that spends its first cycle raising P07 is solving a problem that does not exist. The order still matters for any rail whose pin is not already an output -- clear CONFIG before writing OUTPUT, because the reverse leaves the latch high and the wire still. The expander's registers survive an ESP32 reset, which is why the previous firmware's switch state is what this port inherits, and why a cold boot differs from a warm one: on a cold boot every expander pin is an input and nothing is switched until something drives it."
   sources:
-    - "Measurement on this bench 2026-12-09: i2c scan, and WHO_AM_I and chip-id reads through the kernel's i2c driver"
-    - "ST LIS3MDL datasheet: WHO_AM_I register 0x0F fixed value 0x3d"
-    - "Bosch BMP581 datasheet: chip id register 0x01 fixed value 0x50"
-    - "Sensirion SHT4x datasheet: soft reset 0x94, measure 0xFD, the six-octet reply and its CRC-8 polynomial 0x31"
-    - "Measurement on this bench 2026-12-11: the SHT4x reply 66 c6 6f 54 77 8a with both CRCs verifying, and NMEA at 0x10"
-    - "kernel/src/main.rs: drivers::i2c::init(peripherals.I2C0, peripherals.GPIO4, peripherals.GPIO5), and kernel/src/drivers/i2c.rs: init(i2c0, sda, scl)"
-    - "Waveshare ESP32-S3-LCD-1.47B schematic diagram, files.waveshare.com/wiki/ESP32-S3-LCD-1.47B/ESP32-S3-LCD-1.47B_schematic_diagram.pdf, sha256 43738d1480ef9c983bca3e7f1f7ad852c288a1bd00f1621f9ac3e6974e7539fd: U3 QMI8658 with IMU_SCL, IMU_SDA, IMU_INT1 and IMU_INT2, and the GPIO table's IMU column"
-    - "Waveshare ESP32-S3-LCD-1.47B-Demo.zip, files.waveshare.com/wiki/ESP32-S3-LCD-1.47B/ESP32-S3-LCD-1.47B-Demo.zip, sha256 9e375aeb82e4ad56212cbbfbf6a8dc7ddb1183469d9904b2d09c7ba070699e08: ESP-IDF main/I2C_Driver/I2C_Driver.h I2C_Touch_SCL_IO 47 and I2C_Touch_SDA_IO 48"
-  verification: "Enumerated and identified on this board on 2026-12-09 with the kernel's own scanner after the I2C remap to GPIO 11/12. Revised 2026-12-11 (core-log entry 46): all four devices are now identified, and there is no RTC on this bus. The scan reports 0x10, 0x1c, 0x44 and 0x47. The BMP581 at 0x47 and the LIS3MDL at 0x1c are driven by kernel/src/drivers/sensors.rs, which reports 25.74 C and a magnetic field of about 0.52 gauss. 0x44 is an SHT4x: a bare read is refused with EIO, which is a command-driven part rather than a register file, and a soft reset (0x94) followed by a high-precision measurement (0xFD) returns six octets whose two CRC-8 checks both verify, decoding to 25.26 C and 35.24 %RH -- within half a degree of the BMP581 reading, which is an independent cross-check rather than the same part agreeing with itself. 0x10 is a GNSS receiver: a plain read returns NMEA, observed as `$GLGSA,A,1,,,,,,,,,,,,,*1E` and `$GPGSV,1,1,00*7...`, where GSA fix type 1 means no fix and GSV reports zero satellites in view, which is what an antenna indoors should report. The absence of an RTC is a fact this record now states rather than leaves to inference, because RNS-013 depends on it: the clock must come from somewhere else. Revised 2026-12-12 (core-log entry 75): the bus moved from GPIO 11/12 to GPIO 4/5 with the move to the Waveshare board, where all four devices answered and the BMP581 and LIS3MDL identified by register (core-log entry 55); the SHT4x and the receiver have since gained drivers (entries 47, 48 and 50); and the onboard IMU's pins are recorded from the schematic."
+    - "kernel/src/drivers/xl9555.rs: CONFIG0 0x06, OUTPUT0 0x02, DISP_EN_BIT 7, HAPTIC_BIT 6, LORA_SWITCH_BIT 5"
+    - "TinyDesk port main/power.c board_display_power_on: clear the CONFIG bit, then set the OUTPUT bit"
+    - "Escapement .ai/core-reference.md BRD-006: the expander's registers survive an ESP32-S3 reset"
+    - "Measurement on this bench 2026-12-13 (core-log entry 27): '[xl9555] config0=0b01111111 (1=input) output0=0b11111111'"
+  verification: "Read from the part on this board 2026-12-13 and confirmed the hypothesis it was meant to test was wrong: the switch was already closed, so panel power was never the fault behind the dark glass. That conclusion then made the fault narrower, and the display was brought up by fixing the data path instead (DEV-003). Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously was the Waveshare RGB bead, a part not fitted here, which this project no longer targets."
 
 - record_id: BRD-006
   kind: BOARD
   topic_id: BRD
-  title: "The RGB bead is one WS2812B-class pixel on GPIO 38, powered from 3V3 with a pulled-up data input, and it takes its colour bytes red first"
+  title: "There is no real-time clock on the I2C bus the node's drivers scan, but the PCF85063A sits on this board's bus at 0x51"
   status: VERIFIED
-  verified_date: 2026-12-12
-  statement: "LED2 is a single addressable RGB bead marked WS2812B-0807 in the schematic: VDD on 3V3, DIN on GPIO 38 through the net RGB_IO with R21 10 kOhm pulling it up to 3V3, and DOUT unconnected, so the chain is one pixel long. Worldsemi's WS2812B datasheet Ver. V5 specifies a 24-bit frame sent G7 first through B0, green then red then blue with the most significant bit first; a 0 code of 220 to 380 ns high followed by 580 ns to 1 us low; a 1 code of 580 ns to 1 us high followed by 580 ns to 1 us low; a frame latched by holding the line low for more than 280 us; a supply of 3.7 to 5.3 V; and VIH of at least 2.7 V. Xinglight's datasheet for the XL-0807RGBC-WS2812B, a part matching the schematic's name and its 2.0 by 1.8 by 0.8 mm package, gives a supply of 3.5 to 5.5 V and VIH of 0.7 VDD, and publishes no code timing. Waveshare's ESP-IDF example drives the bead with Espressif's led_strip 2.5.5 over RMT at 10 MHz resolution in the WS2812 model, whose encoder sends 300 ns high and 900 ns low for a 0, 900 ns high and 300 ns low for a 1, and a 280 us low reset, and which loads its pixel buffer green, red, blue."
-  consequence: "The bead needs a per-bit pulse train that PWM cannot express at any duty cycle, so RMT is the peripheral for it, and GPIO 38 is claimed by nothing else in this kernel (core-log entry 74). Four external facts constrain the driver. The bead runs at 3.3 V, below the minimum supply of both datasheets; that is Waveshare's design and not a limit this project chose, and it is a reason to place every pulse well inside the datasheet windows rather than near their edges. At 3.3 V both input thresholds, 2.7 V absolute and 0.7 VDD or 2.31 V, sit below a 3.3 V GPIO high, so no level shifter is needed. R21 holds DIN high from reset until the RMT claims the pin, so the transmitter's idle level must be low and the line must be held low for more than 280 us before the first frame, or the bead can read the idle high as the start of a bit. And the example's 1-code low time of 300 ns lies outside the V5 window of 580 ns to 1 us, so the example works as a wiring reference but not as a timing reference: the driver's timing is to be chosen inside the V5 windows. The fitted bead does not take the datasheet's byte order: it reads the first byte as red and the second as green, so a driver written to the V5 sheet or to led_strip's WS2812 model shows red as green and green as red, while blue, white and every grey are unaffected and cannot reveal the swap. Waveshare's demos cannot reveal it either, because both cycle a colour table through a GRB encoder and never show a named colour. `kernel/src/drivers/rgb.rs` therefore sends red, green, blue, held in its `ORDER` constant, and `led status` prints the order in use. Mixed colours are a property of this unit rather than of a colour table: at 3.3 V a yellow of 255 160 0 read as orange and 255 210 0 reads as yellow, so a mix is tuned by eye on the board, and the project's seven status colours, red, green, blue, yellow at 255 210 0, cyan, magenta and white, are held in `tools/led_palette.py` as the one source of their values. From core-log entry 78 the bead is driven by default by the status heartbeat in `kernel/src/drivers/statusled.rs`, which flashes one palette colour per status bit at fixed offsets every 10 s; a colour set by hand through `/dev/rgb0` pauses it, and `led heartbeat on` resumes it."
+  verified_date: 2026-12-13
+  statement: "The T-Watch Ultra carries a PCF85063A real-time clock at I2C 0x51, on the same bus as the PMU, the expander, the haptic driver and the touch controller. It is unaddressed by this port, so wall time comes from the GNSS receiver or from SNTP and starts at 1970 until one of them answers. The I2C scan on this board reports 0x51 as present."
+  consequence: "Wall time is available on this board without a network, from a part that a few register reads would drive, and until it is driven every boot begins in 1970. That matters beyond the clock itself: Reticulum refuses to announce with a timestamp it knows is wrong, so a node with no network and no clock is silent by design rather than broken. The node's own GPS-first ladder ranks a fix above SNTP above the receiver's own clock, and a real-time clock read would slot in as a fourth source that needs no sky."
   sources:
-    - "Waveshare ESP32-S3-LCD-1.47B schematic diagram, files.waveshare.com/wiki/ESP32-S3-LCD-1.47B/ESP32-S3-LCD-1.47B_schematic_diagram.pdf, sha256 43738d1480ef9c983bca3e7f1f7ad852c288a1bd00f1621f9ac3e6974e7539fd: LED2 WS2812B-0807, R21, and the GPIO table's RGB_IO on GPIO 38"
-    - "Waveshare ESP32-S3-LCD-1.47B wiki, www.waveshare.com/wiki/ESP32-S3-LCD-1.47B, retrieved 2026-12-12: the RGB Light Beads interface table, RGB_Control on GPIO 38"
-    - "Worldsemi WS2812B datasheet Ver. No. V5, copy at mm.digikey.com/Volume0/opasdata/d220001/medias/docus/8880/WS2812B.pdf, sha256 0d91e6c904115d76e05c99cc59a7bee6396b2f5d7915965983cedf5c68c147b3: Data Transfer Time, Composition of 24bit data, supply voltage and VIH"
-    - "Xinglight XL-0807RGBC-WS2812B datasheet, files.waveshare.com/wiki/ESP32-S3-Nano/XL-0807RGBC-WS2812B.pdf, sha256 b1395b213cfe043ca0eca94e8b7ee14d5f6f4d657718594a2d15a8c21bb6cb14: dimensions, limit parameters, electrical characteristics and pinout"
-    - "Waveshare ESP32-S3-LCD-1.47B-Demo.zip, files.waveshare.com/wiki/ESP32-S3-LCD-1.47B/ESP32-S3-LCD-1.47B-Demo.zip, sha256 9e375aeb82e4ad56212cbbfbf6a8dc7ddb1183469d9904b2d09c7ba070699e08: ESP-IDF main/RGB/RGB.h BLINK_GPIO 38 and main/RGB/RGB.c RGB_Init; components/espressif__led_strip 2.5.5 src/led_strip_rmt_encoder.c LED_MODEL_WS2812 durations and reset_ticks, and src/led_strip_rmt_dev.c the GRB pixel order; Arduino/examples/LCD_Image/RGB_lamp.cpp neopixelWrite on PIN_NEOPIXEL 38"
-    - "Measurement on this board 2026-12-12 (core-log entry 76): RMT channel 0 frames observed by eye"
-    - "Operator's comparison on this board 2026-12-12 (core-log entry 77): the seven-colour cycle in tools/led_palette.py at 1 s per colour, yellow at 255 160 0 and then 255 210 0"
-  verification: "Confirmed on this board 2026-12-12 (core-log entry 76) with RMT channel 0 at 12.5 ns ticks sending T0H 300 ns, T0L 800 ns, T1H 800 ns, T1L 800 ns and a 350 us low before and after each frame. A frame of 00 FF 00 on the wire lit the bead solid green and a frame of FF 00 00 lit it red, which is the observation that the bead takes red first; with the driver then sending red, green, blue, the operator confirmed red, green, blue, white, a dim magenta at 20 0 20 and off, each by eye. The frame timing in the V5 windows is therefore confirmed as sufficient at 3.3 V on this unit; it is not a measurement of the bead's actual thresholds, which were not probed. The schematic still names the part without a vendor, so which datasheet governs the fitted bead remains inferred from its name and package. Revised 2026-12-12 (core-log entry 76): moved from SOURCED to VERIFIED, and the byte order measured here replaces the GRB order this record had taken from the V5 sheet as the order the driver uses. Revised 2026-12-12 (core-log entry 77): the operator watched the seven status colours cycle at 1 s each and accepted all seven as readable by name once yellow was raised from 255 160 0, which read orange, to 255 210 0."
+    - "Escapement .ai/core-reference.md BRD-001: the I2C bus carries a PCF85063A at 0x51"
+    - "TinyDesk port ports/twatchultra/board.conf: the I2C address list"
+    - "Measurement on this bench 2026-12-13 (core-log entry 24): i2c scan reported a device at 0x51"
+  verification: "Presence confirmed by scan on this board 2026-12-13. Nothing reads or writes the part yet, so its registers are unverified and the record claims only that it answers at its address. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously described the Waveshare board having no RTC on its bus, which this project no longer targets."
 
 - record_id: SOC-001
   kind: SOC
   topic_id: SOC
-  title: "16 MB flash, 8 MB octal PSRAM, and a 128 KB SRAM heap"
+  title: "16 MB flash and 8 MB of QUAD PSRAM, and the octal feature that would not find it"
   status: VERIFIED
-  verified_date: 2026-12-09
-  statement: "The fitted ESP32-S3 has 16 MB of flash and 8 MB of octal PSRAM. The kernel keeps its own allocations on a 128 KB internal SRAM heap and adds the PSRAM to the heap as a separate region above it."
-  consequence: "SRAM is the scarce resource and PSRAM is the plentiful one, which is the opposite of what a naive port assumes. Every unbounded buffer in the kernel is therefore a risk: the SSH transmit queue was an ordinary Vec and a session that outran the link grew it until an allocation failed, killing the connection. It is now capped at 16 KiB, which converts the growth into backpressure rather than a heap failure."
+  verified_date: 2026-12-13
+  statement: "The fitted ESP32-S3 has 16 MB of flash and 8 MB of PSRAM wired in QUAD mode, not octal. The kernel's SRAM heap is 128 KB and the PSRAM is added to the heap as a separate region above the reserved userland area."
+  consequence: "The PSRAM's mode is a compile-time feature of esp-hal and getting it wrong is fatal in a way that reports nothing: with `octal-psram` selected the initialisation does not find the part, and the board fails before the application can say anything. `quad-psram` is therefore the feature this tree must build with, and it is the only board-specific choice in the whole PSRAM path. With it correct the init returns and reports 6291456 bytes added to the heap at 0x3c480000, leaving 2048 KB reserved below it for userland."
   sources:
-    - "Measurement on this board 2026-12-09: boot log '[kernel] PSRAM added to heap: 7340032 bytes @ 0x3c320000 (1MB reserved for Userland @ 0x3c220000)' and '[kernel] Memory: 128 KB SRAM heap + 8 MB Octal PSRAM'"
-    - "kernel/src/main.rs and kernel/src/mm/heap.rs: the SRAM heap and the PSRAM addition"
-    - "kernel/src/drivers/ssh/mod.rs: const MAX_TX_BUFFER_SIZE: usize = 16 * 1024"
-  verification: "Read from this board's own boot log and checked against /proc/meminfo, which reports MemFree around 7171088 bytes because PSRAM dominates the total. The SRAM figure is the kernel's heap as it configures it, not a datasheet limit, and is recorded as fitted rather than as silicon."
+    - "kernel/Cargo.toml: esp-hal features esp32s3, unstable, quad-psram"
+    - "esp-hal 0.23.1 src/soc/esp32s3/psram.rs: SpiRamFreq, FlashFreq and SpiTimingConfigCoreClock enums"
+    - "Measurement on this bench 2026-12-13 (core-log entry 18): boot log '[kernel] PSRAM added to heap: 6291456 bytes @ 0x3c480000 (2048 KB reserved for Userland @ 0x3c280000)'"
+  verification: "Confirmed on this board 2026-12-13 with the `quad-psram` feature: esp_hal::init returned, the heap received 6291456 bytes and the board went on to boot. The failure mode of the wrong feature was reproduced by Escapement on the same hardware and is recorded in their library as an abort at the PSRAM probe. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously stated 8 MB of octal PSRAM, which this project no longer targets."
 
 - record_id: SOC-002
   kind: SOC
   topic_id: SOC
-  title: "Userland runs from 32 PSRAM slots of 32 KB and a slot is spent per process"
+  title: "Userland executes from PSRAM through an instruction-bus window at 0x43800000, because 0x42800000 belongs to the data cache"
   status: VERIFIED
-  verified_date: 2026-12-10
-  statement: "Userland images execute from a 2 MB PSRAM region reserved at the PSRAM base, divided into a 1 MB text half mapped on the instruction bus at 0x42800000 and a 1 MB data half addressed directly, so the region is 32 slots of 32768 bytes. The split is arithmetic: both halves must be exactly half of USER_REGION_SIZE, which 32 x 32 KB satisfies at 2 MB. The runtime PSRAM base is not a constant -- it is EXTMEM_ORIGIN plus the flash pages the image maps, which was 0x3c230000 on the 2026-12-10 build -- so only the instruction-bus base is fixed and the data base must be read at boot."
-  consequence: "A slot is allocated per process, not per binary, so concurrency is the constraint and this is the number that governs it: 28 background `sleep` jobs plus init and a shell reached 31 of 32 slots with no exec failure, where 10 jobs already failed under the previous 16-slot pool. The stride is 0x8000 in /proc/<pid>/maps. SLOT_COUNT cannot exceed 32 without widening SLOTS_USED, a single AtomicU32, so the next increase is a code change and not just a larger region; the instruction-bus MMU is not the limit, since the window is 32 MB of 64 KB pages and this maps 32 of its 512 entries at 0x42800000."
+  verified_date: 2026-12-13
+  statement: "Userland images execute from a 2 MB PSRAM region reserved at the base of the fitted PSRAM, divided into a 1 MB text half mapped on the instruction bus and a 1 MB data half addressed directly, which is 32 slots of 32768 bytes. The instruction-bus window is at 0x43800000. It was previously at 0x42800000 and that address does not work on this part: on the ESP32-S3 an instruction-cache MMU entry `i` serves both IROM at 0x42000000 + i*64K and DROM at 0x3C000000 + i*64K, so a window at 0x42800000 owns entries 128 to 159 and those same entries are already carrying the data cache's PSRAM pages, which here is the kernel's own heap at 0x3c480000. Remapping them makes the instruction cache fetch from pages it does not own."
+  consequence: "The symptom of the wrong window is not an error but a fault on the first instruction fetched: LoadProhibited at 0x42800003 with EXCVADDR zero, inside whatever ran first, which reads as a broken program rather than a broken address. Moving the window to 0x43800000 fixes it because that base owns entries 384 to 415, whose data-side aliases begin at 0x3D800000 -- past the end of the 8 MB part, so nothing else claims them. `USER_IBUS_BASE` in the kernel and `LINK_TEXT` in the build script must move together, since userland is linked for slot 0 and the loader biases it to the slot it actually occupies. The data half still has to be read at boot rather than assumed, because the runtime PSRAM base depends on how many flash pages the image maps."
   sources:
-    - "kernel/src/mm/psram_exec.rs: USER_REGION_SIZE 0x20_0000, SLOT_SIZE 32 KB, SLOT_COUNT 32, the static asserts on the halves, and slot_text_exec / slot_data"
-    - "kernel/src/main.rs: user_psram_size taken from USER_REGION_SIZE, map_instruction and the heap carve-up above it"
-    - "kernel/src/fs/procfs.rs: /proc/zoneinfo printing the slot constants rather than a literal"
-    - "esp-hal 0.23.1 src/soc/esp32s3/psram.rs: ICACHE_MMU_SIZE 0x800, MMU_PAGE_SIZE 0x10000 and the mapped-pages start computation"
-    - "kernel/build.rs: LINK_TEXT asserted equal to slot_text_exec(0), and LINK_DATA noted as a link-time origin the loader biases away from"
-    - "Measurement on this board 2026-12-10 (core-log entry 7)"
-  verification: "Confirmed on hardware: /proc/zoneinfo reported psram_exec_slots_total 32 with 3 in use at idle, /proc/self/maps showed a 0x8000 stride with slot 2 text at 0x42810000 and data at 0x3c340000, and the boot log reported 2048 KB reserved with 6291456 bytes of PSRAM added to the heap. The 16 KB slot size that the upstream documentation states was rejected by measurement, not by preference: in that geometry the linker reports 'region ITEXT overflowed by 55 bytes' for sh, which is the only binary that does not fit, and the whole tree otherwise links. Revised 2026-12-10 (core-log entry 7): the region was raised from 1 MB and the pool from 16 slots to 32 on the evidence that the previous figure of twelve concurrent sleeps leaving ten slots free could not hold against SlotsTotal 16, while ten jobs were in fact failing to exec."
+    - "kernel/src/mm/psram_exec.rs: USER_IBUS_BASE 0x4380_0000, MMU_PAGE_SIZE 0x1_0000, USER_REGION_SIZE 0x20_0000, and the assertion that USER_IBUS_BASE equals USERLAND_LINK_TEXT"
+    - "kernel/build.rs: LINK_TEXT 0x4380_0000"
+    - "Measurement on this bench 2026-12-13 (core-log entry 19): the same probe returned 42 at 0x43800000 and faulted at 0x42800000"
+  verification: "Established by direct comparison on this board 2026-12-13 rather than by reasoning. The probe that copies two instructions into PSRAM and calls them through the alias faulted at 0x42800000 with LoadProhibited at 0x42800003 and EXCVADDR zero, and the same probe mapped and called at 0x43800000 returned 42. After the move the ordinary boot selftest reports 'OK: code EXECUTED from PSRAM returned 42' and userland runs, which is the operative proof. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously placed the instruction-bus window at 0x42800000, which this project no longer targets."
 
 - record_id: FLS-001
   kind: FLASH
   topic_id: FLS
-  title: "The app image lives at 0x20000 in a 4 MB factory slot"
+  title: "The app image lives at 0x20000 in a 4 MB factory slot, and the bootloader at 0x0 is not part of this tree's build"
   status: VERIFIED
-  verified_date: 2026-12-09
-  statement: "partitions.csv lays out 16 MB of flash with the application in a factory slot of 4 MB starting at offset 0x20000, followed by the data partitions."
-  consequence: "esptool write_flash must be pointed at 0x20000 with the image produced by espflash save-image; writing at 0x0 writes over the bootloader and partition table and bricks the boot until the full image is restored. Flash size must be passed as 16mb when saving, because the tool otherwise assumes the default and produces an image that does not cover the part."
+  verified_date: 2026-12-13
+  statement: "partitions.csv lays out 16 MB of flash with the application in a factory slot of 4 MB starting at 0x20000. The bootloader is not built by this tree -- the workspace's `members` list contains only `kernel` -- so whatever occupies 0x0 is supplied by the flash image and is not replaced by a normal build. On this board it is an ESP-IDF bootloader, and which build it is decides whether the board boots this application at all."
+  consequence: "Two operational facts follow. Writing the app at 0x20000 with esptool and leaving 0x0 alone preserves the bootloader, which is why routine flashes are safe; writing a whole 16 MiB backup over 0x0 replaces it, and if the restored image carries a bootloader that will not start this application the board goes silent with nothing on the console. That happened here: restoring a TinyDesk backup brought its ESP-IDF v5.3.1 bootloader with it, and v5.3.1 refuses an image with no app descriptor. The combination that boots is the Waveshare board's ESP-IDF v5.1 bootloader at 0x0, this project's partitions.bin at 0x8000 and the kernel at 0x20000."
   sources:
     - "partitions.csv in this repository"
-    - "espflash save-image --chip esp32s3 --flash-size 16mb -T partitions.csv"
-  verification: "Exercised repeatedly on this bench on 2026-12-09: images written at 0x20000 boot and report 'Hash of data verified'. The board has been reflashed through this path more than twenty times in this session with no partition damage."
+    - "Cargo.toml: the workspace member list names only the kernel crate"
+    - "kernel/src/prelude.rs layout: FACTORY_OFFSET 0x0002_0000, FACTORY_SIZE 0x0040_0000"
+    - "Measurement on this bench 2026-12-13 (core-log entry 33): a v5.3.1 bootloader produced no output at all; the v5.1 one produced the boot trace"
+  verification: "Exercised repeatedly on this bench: images written at 0x20000 boot and esptool reports 'Hash of data verified', and the silent-boot case was reproduced deliberately by restoring a full backup that carried a v5.3.1 bootloader, then cleared by writing the v5.1 bootloader back at 0x0. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously described the same 0x20000 factory slot without the bootloader question, which this project no longer targets."
 
 - record_id: FLS-002
   kind: FLASH
   topic_id: FLS
-  title: "Root is a read-only flash image, littlefs is at /mnt/lfs, and /tmp truncates at 2 MiB"
+  title: "Root is a read-only espfs image at 0x820000, and formatting it costs about ninety seconds"
   status: VERIFIED
-  verified_date: 2026-12-09
-  statement: "The VFS mounts an espfs image read-only at root, littlefs at /mnt/lfs, ramfs at /tmp, /run and /mnt, procfs and sysfs, and devfs, with the FAT32 card at /mnt/sd when one is fitted. A stream written to a /tmp file stops at exactly 2097152 bytes."
-  consequence: "A test that writes a large file to /tmp silently measures the ramfs ceiling rather than the storage path, which is a false negative waiting to happen: the write stops early, the hash still matches because the bytes written were correct, and only the size reveals the truncation. Bulk test output belongs on the card, and a size check belongs beside every digest check."
+  verified_date: 2026-12-13
+  statement: "The VFS mounts an espfs image read-only at root, ramfs at /tmp, /run and /mnt, procfs at /proc, sysfs at /sys and devfs at /dev, with littlefs at /mnt/lfs and the FAT32 card at /mnt/sd when one is fitted. The espfs partition in this project's table is 0x7D0000 bytes at 0x820000. On a first boot after the partition table changes, or after a restore that left foreign data in that region, espfs finds no superblock and formats the whole partition before mounting it."
+  consequence: "The format is not instantaneous and looks like a hang: a boot that stops after printing the flash size and emits nothing for a minute and a half is formatting, not failing. It also installs the userland suite, so the first boot after a format spends further time writing 220 binaries and reporting each one. A test harness that waits ten seconds for a prompt will conclude the board is dead. The reformat also destroys whatever the previous firmware kept in that flash region, which on this board was the TinyDesk littlefs."
   sources:
-    - "Measurement on this bench 2026-12-09: `sdbench /mnt/sd/blk64k.bin 4096 100 stream > /tmp/hundred.bin` produced exactly 2097152 bytes"
-    - "boot log: 'VFS: mounted devfs, espfs (/), littlefs (/mnt/lfs), ramfs (/tmp, /run, /mnt), procfs, sysfs'"
-  verification: "Confirmed by measurement, not by reading the mount table: a 100-copy stream that should have produced 6553600 bytes produced exactly 2097152 and hashed correctly for the 32 copies it contained, which matched an independently computed hash of 32 copies."
+    - "partitions.csv: fs at 0x820000 size 0x7D0000"
+    - "kernel/src/prelude.rs layout: FS_OFFSET 0x0082_0000, FS_SIZE 0x007D_0000"
+    - "Measurement on this bench 2026-12-13 (core-log entry 33): the boot after a partition-table change paused at the flash line and completed about ninety seconds later"
+  verification: "Observed on this board 2026-12-13: the first capture after flashing a changed partition table ended at '[kernel] flash: 16 MB usable' and a capture started later showed the mount, the 220-binary install and the full boot. The mount itself has been exercised on every boot since. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously described the tmpfs 2 MiB ceiling on the Waveshare board, which this project no longer targets."
 
 - record_id: FLS-003
   kind: FLASH
   topic_id: FLS
-  title: "The 24 KB NVS partition is six 4 KB sectors, divided by hand, with one record per sector"
+  title: "The 24 KB NVS partition is five records in six sectors, and a sixth record would exhaust it"
   status: VERIFIED
-  verified_date: 2026-12-12
-  statement: "partitions.csv gives the `nvs` partition 0x6000 bytes at 0x9000, which is six 4096-byte sectors running to 0xf000 where the `otadata` partition begins. No NVS library is used: each record owns one whole sector and is identified by a four-byte magic at its first byte. Sector 0 at 0x9000 holds the Wi-Fi SSID and password behind `EWC1`; sector 1 at 0xa000 the SSH host key seed behind `ESHK`; sector 2 at 0xb000 the Reticulum private identity behind `ERNS`; sector 3 at 0xc000 the Reticulum allow list behind `ERAL`; and sector 4 at 0xd000 the announced Reticulum peer keys behind `ERPK`. Sector 5 at 0xe000 is erased and unclaimed."
-  consequence: "The division is hand-drawn and nothing enforces it, so this record is the map: a new persistent record takes a free sector at the next 0x1000 boundary rather than growing an existing one. Every writer erases its whole 4096-byte sector before writing, so a record must fit in one sector including its header and checksum; the largest today is `ERPK` at 1292 bytes for its full 16 peers, which means the array can hold at most 51 entries before the write runs past the sector, and nothing checks that. `ERAL` reaches only 332 bytes at its 16-entry maximum. Exactly one sector is free, so the next record exhausts the partition: a seventh needs a larger `nvs` entry in partitions.csv or a different home. Losing these sectors loses more than settings -- the identity in sector 2 is what makes this node's destination and delivery addresses stable, so erasing or overwriting it changes every address a client has stored, and TOL-005 is the other reason a full flash dump stays out of version control."
+  verified_date: 2026-12-13
+  statement: "partitions.csv gives the `nvs` partition 0x6000 bytes at 0x9000, which is six 4096-byte sectors running to 0xf000. No NVS library is used: each record owns a whole sector and is identified by a four-byte magic at its first byte. Sector 0 at 0x9000 holds the Wi-Fi credentials behind `EWC1`; sector 1 at 0xa000 the SSH host key seed behind `ESHK`; sector 2 at 0xb000 the Reticulum identity behind `ERNS`; sector 3 at 0xc000 the Reticulum allow list behind `ERAL`; sector 4 at 0xd000 the announced Reticulum peer keys behind `ERPK`. Sector 5 at 0xe000 is erased."
+  consequence: "The division is hand-drawn and nothing enforces it, so this record is the map: a new persistent record takes the free sector at the next 0x1000 boundary rather than growing an existing one, and exactly one is free, so a sixth record needs a larger `nvs` entry in partitions.csv or a different home. Every writer erases its whole sector before writing, so a record must fit in one sector including its header and checksum. Losing these sectors loses more than settings -- the identity in sector 2 is what makes this node's destination and delivery addresses stable, so erasing it changes every address a client has stored."
   sources:
-    - "partitions.csv: `nvs, data, nvs, 0x9000, 0x6000`"
-    - "kernel/src/prelude.rs: layout::NVS_OFFSET 0x0000_9000, layout::NVS_SIZE 0x0000_6000, layout::OTADATA_OFFSET 0x0000_F000"
-    - "kernel/src/drivers/wifi_store.rs: OFFSET, MAGIC b\"EWC1\""
-    - "kernel/src/drivers/ssh/host_key_store.rs: OFFSET, MAGIC b\"ESHK\""
-    - "kernel/src/drivers/rns/mod.rs: ID_OFFSET, ID_MAGIC b\"ERNS\""
-    - "kernel/src/drivers/rns/allow.rs: ALLOW_OFFSET, MAGIC b\"ERAL\""
-    - "kernel/src/drivers/rns/transport.rs: PEERS_OFFSET, PEERS_MAGIC b\"ERPK\""
-  verification: "Read off the board on 2026-12-12 (core-log entry 83): `espflash read-flash 0x9000 0x6000` returned 24576 bytes, and the first four bytes of each 4096-byte sector read `EWC1`, `ESHK`, `ERNS`, `ERAL`, `ERPK`, with sector 5 entirely 0xff. Only the magics were inspected, never the record bodies, because four of the five hold secrets. The five consumers above were then checked against the dump, each offset matching the constant it is declared with."
+    - "partitions.csv: nvs at 0x9000 size 0x6000"
+    - "kernel/src/prelude.rs: layout::NVS_OFFSET 0x0000_9000, layout::NVS_SIZE 0x0000_6000"
+    - "kernel/src/drivers/wifi_store.rs OFFSET and MAGIC b\"EWC1\"; kernel/src/drivers/ssh/host_key_store.rs b\"ESHK\"; kernel/src/drivers/rns/mod.rs b\"ERNS\"; kernel/src/drivers/rns/allow.rs b\"ERAL\"; kernel/src/drivers/rns/transport.rs b\"ERPK\""
+    - "Measurement on this bench 2026-12-13 (core-log entry 11 and the backup hash checks): the five magics read back and the sixth sector erased"
+  verification: "Read off the board in the full flash dumps taken 2026-12-13: the first four bytes of each 4096-byte sector read EWC1, ESHK, ERNS, ERAL, ERPK, with sector 5 entirely 0xff. Only the magics were inspected, never the record bodies, because four of the five hold secrets. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously described the same six hand-divided NVS sectors, which this project no longer targets."
 
 - record_id: DEV-001
   kind: DEVICE
   topic_id: DEV
-  title: "The ST7789 panel cannot be probed: the module brings out no read line"
+  title: "The CO5300 AMOLED is 410x502 with chamfered corners, and the controller's RAM sits 22 columns left of the glass"
   status: VERIFIED
-  verified_date: 2026-12-12
-  statement: "The 1.47 inch module's 12-pin connector carries SCL, SDA, CS, D/C and RES and no SDO or MISO, and Waveshare's ESP-IDF example configures the panel's bus with MISO unassigned. This kernel drives SDA on GPIO 45 as SPI3 MOSI only."
-  consequence: "As wired and driven, nothing on the glass can be read back: not an identity, not GRAM and not a status register. A panel fault and a wiring or initialisation fault are indistinguishable to software, so the only test is to drive the panel and look, and every display acceptance in this project has been the operator's eye. The kernel's own model of the screen is the only readable record of what was drawn, which is why `ble panel` dumps the panel terminal's text ring (core-log entry 73)."
+  verified_date: 2026-12-13
+  statement: "The fitted panel is a 410 by 502 AMOLED driven by a CO5300 over four QSPI lanes. Its corners are chamfered at 45 degrees, so its edges are not addressable as a rectangle; the largest rectangle guaranteed to render whole is 320 by 400, inset 45 pixels on every side. Separately, the controller's own RAM begins 22 columns to the left of the visible glass, so a column written to it needs that offset added to its x. The controller is write-only: the module brings out no read line, and nothing on the glass can be read back."
+  consequence: "Both offsets are required and each has its own symptom when omitted: without the 45-pixel origin the picture appears shifted up and to the left, and without the 22-column offset it is shifted left again with wraparound. Because nothing can be read back, a panel fault and a wiring fault are indistinguishable to software and the only test is to drive it and look, which means every acceptance on this display is the operator's eye. The kernel's drawable window is therefore 320 by 400 at origin 45,45, with PANEL_COL_OFFSET 22 added to every x it writes."
   sources:
-    - "Waveshare ESP32-S3-LCD-1.47B schematic diagram, files.waveshare.com/wiki/ESP32-S3-LCD-1.47B/ESP32-S3-LCD-1.47B_schematic_diagram.pdf, sha256 43738d1480ef9c983bca3e7f1f7ad852c288a1bd00f1621f9ac3e6974e7539fd: the LCD1 connector pinout"
-    - "Waveshare ESP32-S3-LCD-1.47B-Demo.zip, files.waveshare.com/wiki/ESP32-S3-LCD-1.47B/ESP32-S3-LCD-1.47B-Demo.zip, sha256 9e375aeb82e4ad56212cbbfbf6a8dc7ddb1183469d9904b2d09c7ba070699e08: ESP-IDF main/LCD_Driver/ST7789.h EXAMPLE_PIN_NUM_MISO -1"
-    - "kernel/src/drivers/st7789.rs: the SPI3 bus built with SCLK and MOSI only"
-  verification: "Confirmed by construction on this board: the panel has been brought up and accepted only by sight (core-log entries 60, 61, 62 and 67). Revised 2026-12-12 (core-log entry 75): this record described the Nano carrier's SSD1351 OLED, which left with the carrier at entry 54; its driver, kernel/src/drivers/panel.rs, is still declared in kernel/src/drivers/mod.rs and has no caller. Revised 2026-12-12 (core-log entry 79): the dead kernel/src/drivers/panel.rs and its module declaration in kernel/src/drivers/mod.rs were removed, since the carrier it served left at entry 54."
+    - "TinyDesk port ports/twatchultra/main/display.h: DISPLAY_W 320, DISPLAY_H 416, DISPLAY_ORIGIN_X 45, PANEL_COL_OFFSET 22"
+    - "kernel/src/drivers/co5300_bb.rs: ORIGIN_X 45, ORIGIN_Y 45, DRAW_W 320, DRAW_H 400, PANEL_COL_OFFSET 22"
+    - "Escapement .ai/core-reference.md DEV-001 and the LCD records: the panel has no read line"
+    - "Measurement on this bench 2026-12-13 (core-log entry 36): six bands drew in the correct order and position"
+  verification: "Confirmed on the glass 2026-12-13: six bands in six distinct colours appeared top to bottom inside the 320 by 400 rectangle, with the previous firmware's chrome still visible outside it, which places the window correctly and shows the region the driver does not touch. The reading of the glass and the pass verdict are the operator's. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously described the Waveshare ST7789 panel, which this project no longer targets."
 
 - record_id: DEV-002
   kind: DEVICE
   topic_id: DEV
-  title: "The card is SDHC with 249999360 sectors, and a read takes a sector number"
+  title: "A CO5300 register write is a command byte and a 24-bit address on ONE lane; only a pixel payload is quad"
   status: VERIFIED
-  verified_date: 2026-12-09
-  statement: "The fitted card reports itself high-capacity with 249999360 sectors of 512 bytes, which is 122070 MiB, derived from its CSD at boot. On an SDHC or SDXC card CMD17 and CMD18 take a sector number as their argument rather than a byte address; on an SDSC card they take a byte address."
-  consequence: "kernel/src/drivers/sd.rs keeps the addressing mode as state from enumeration rather than re-deriving it per call, because the failure is invisible on LBA 0 -- address zero is zero in both modes -- and only appears on a later read. Capacity comes from the CSD rather than the OCR, and a card that will not surrender its CSD reports zero sectors, which is the safer failure: a filesystem that trusted a wrong capacity would mount a truncated volume."
+  verified_date: 2026-12-13
+  statement: "A register write to the CO5300 is the command byte 0x02, then a 24-bit address carrying the register number in bits 15:8, then the payload, and all three phases go out on a single lane. A pixel write is the command byte 0x32, then the 24-bit address 0x002C00, then the pixel data; the command and address are single-lane and only the data phase is quad, two bits per lane per clock with the high nibble first. Chip select is driven by hand and a chip-select edge is treated by the controller as end-of-burst, so a stream and its command must share one select window. Pixel values are sent high byte first."
+  consequence: "Four separate ways to get a picture that never appears, all of which were walked here. Sending the command and address on four lanes makes the controller ignore every register write, because ESP-IDF's multiline flags are inert unless a QIO flag is also set and the working firmware sets neither -- its peripheral reads SPI_CTRL_REG 0x00340000 with both quad bits clear, where the broken state reads 0x00000240. Sending the QSPI opcode 0x32 with a single-lane payload produces uniform colour, because the controller slices one-lane data into nibbles and reassembles nonsense. Sending the plain DCS command 0x2C instead produces nothing at all, so 0x32 is the opcode this controller wants. And sending the low byte of an RGB565 value first inverts the colours, which turns red into dark green. None of these reports an error anywhere."
   sources:
-    - "SD Physical Layer Simplified Specification: CMD17 READ_SINGLE_BLOCK argument is a byte address on SDSC and a sector number on SDHC/SDXC"
-    - "kernel/src/drivers/sd.rs: address() applying the geometry's high_capacity flag, and the CSD parse in read_reg_block"
-    - "Measurement on this bench 2026-12-09: '[sd] card ready: SDHC/SDXC, 249999360 sectors of 512 B (122070 MiB)'"
-  verification: "Confirmed on this board: the boot line's capacity agrees with the figure the host reported for the same card with df before it was moved, which is an independent measurement rather than the driver agreeing with itself."
+    - "Escapement patches/kernel/display/final/co5300.c: co5300_xfer called as (0x02, cmd_w 1, reg<<8, addr_w 1, data, dw 1) for registers and (0x32, 1, 0x002C00, 1, buf, dw 4) for pixels"
+    - "Escapement patches/kernel/display/STATUS.md: the SPI_CTRL_REG comparison and the note that multiline command and address are ignored without a QIO flag"
+    - "kernel/src/drivers/co5300_bb.rs: cmd(), quad_byte(), and the pixel path sending the high byte first"
+    - "Measurement on this bench 2026-12-13 (core-log entries 28, 35 and 36): the three pixel builds and their outcomes"
+  verification: "Established on the glass 2026-12-13 by three builds that differed in one variable each: 0x32 with a single-lane payload gave uniform green, 0x2C with a single-lane payload gave black, and an init sequence with no pixel data also gave black. 0x32 with a four-lane payload gave six correct bands, which is the operative proof of the shape. The byte order was found separately by sending one solid colour and reading which colour appeared. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously described the Waveshare card capacity and SD addressing, which this project no longer targets."
 
 - record_id: DEV-003
   kind: DEVICE
   topic_id: DEV
-  title: "A CSD data token can arrive inside the eight slack bytes after the command"
+  title: "The panel's four data lanes have no IO_MUX function and must all be routed through the GPIO matrix as outputs"
   status: VERIFIED
-  verified_date: 2026-12-09
-  statement: "In SPI mode every command is followed by eight clock bytes before the response, and a register read's start token and data can begin inside that window rather than after it."
-  consequence: "A parser that reads a fixed reply window and then searches afterwards for a start token has already consumed and discarded the token, which presents as R1 being correct while the data never appears. kernel/src/drivers/sd.rs reads one generous 40-byte window and scans it positionally for R1, then the token, then the data. The same shape is required for any future register read on this card, including CMD9 for the CSD and CMD10 for the CID."
+  verified_date: 2026-12-13
+  statement: "The AMOLED's pins on GPIO 38, 39, 40, 42, 45, 41 and 37 have no SPI alternate function on this part, so they are reached through the GPIO matrix and each pad needs its output driver enabled. In a four-lane write all four data lanes are driven, including D1 on GPIO 39, which in single-lane SPI would be the read line. The routing is readable from the pads: after a correct configuration every one of the clock, data and chip-select pads reports an SPI signal in its output selector, and D1 reports the same kind of value rather than the plain-GPIO selector with its driver off."
+  consequence: "Routing only the input path for D1, which is what an ordinary MISO setup does, leaves that pad undriven and a four-lane payload arrives with one lane dead. This was measured rather than reasoned: pin 39 read out_sel 256 with its enable bit clear while the other four pads carried SPI signals 66 to 70, and after routing it as an output it read out_sel 67 with the driver on. The ready check is to dump the output selector and the high-bank enable register for every panel pad before concluding anything about the controller."
   sources:
-    - "SD Physical Layer Simplified Specification: SPI mode command frame, NCR and the response/start-token timing"
-    - "kernel/src/drivers/sd.rs: read_reg_block and its positional scan of a single window"
-  verification: "Found and fixed on this bench: CMD9 answered R1=0 with the token never located until the parser was changed to one window with a positional scan, after which the CSD decoded and the capacity matched the host's independent figure (DEV-002)."
+    - "kernel/src/drivers/co5300_bb.rs: claim_pins and quad_byte"
+    - "kernel/src/drivers/co5300.rs: dump_routing, which reads GPIO_FUNCn_OUT_SEL_CFG and the GPIO ENABLE1 register"
+    - "Escapement patches/kernel/display/STATUS.md bug 4: the panel pins need the GPIO matrix, and pins at or above 32 have their own enable register"
+    - "Measurement on this bench 2026-12-13 (core-log entry 29): the per-pin dump before and after the fix"
+  verification: "Measured on this board 2026-12-13 from the pads' own registers. Before the fix the dump read pin 38 out_sel 68, pin 40 out_sel 66, pin 42 out_sel 70, pin 45 out_sel 69 and pin 39 out_sel 256 with enabled 0; after routing D1 as an output it read out_sel 67 with enabled 1. The four-lane pixel path then produced an image (DEV-002). Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously described an SD register-read token that can arrive inside the slack bytes, which this project no longer targets."
 
 - record_id: DEV-004
   kind: DEVICE
-  topic_id: DEV
-  title: "SPI mode leaves CRC off, so a lost transfer is only visible as a missing start token"
+  title: "The microSD card initialises at 3.3 V and answers nothing if its rail is held at 1.8 V"
   status: VERIFIED
-  verified_date: 2026-12-09
-  statement: "Cards enter and remain in SPI mode with CRC checking disabled by default, so a transfer that is corrupted on the wire is not detected by the protocol. What is detectable is a transfer that never produced a valid start token."
-  consequence: "The only defence available at the driver level is to notice the absence of the token and ask again, so kernel/src/drivers/sd.rs retries a sector read three times; that took the error rate from intermittent to repeatable on this bench. This is an implementation choice, not a standard limit, and it does not make reads safe against silent corruption: integrity has to be checked above the driver, which is why the test tools hash every byte they read rather than counting bytes."
+  topic_id: DEV
+  verified_date: 2026-12-13
+  statement: "An SD card enters its initialisation sequence at 3.3 V and only negotiates down to 1.8 V for high-speed signalling after both sides agree on it, so a card whose supply is 1.8 V from reset never answers. On this board the card's supply is the AXP2101's ALDO1, which comes up enabled but at code 0x0D, which is 1.8 V."
+  consequence: "The failure is silent in the worst way: the rail's enable bit reads as set, so every check that asks whether the rail is up passes while the card stays dark, and the driver reports no card rather than a power fault. Moving ALDO1 to code 0x1C, which is 3.3 V, is what makes the slot usable. The same shape recurs on this board's haptics and speaker, where a rail or an expander bit being off leaves a part that answers nothing and reports nothing."
   sources:
-    - "SD Physical Layer Simplified Specification: SPI mode CMD59 CRC_ON_OFF and the default with CRC disabled"
-    - "kernel/src/drivers/sd.rs: the three-attempt loop in read_block"
-  verification: "Observed on this bench: before the retry loop, a 64 KiB read in small chunks failed somewhere past 40 KiB on most runs and completed on some, at a different offset each time, while a single-sector read always succeeded. The retry loop made the behaviour repeatable. A later and unrelated fault produced a similar symptom, so the lesson is that this symptom alone does not identify the cause."
+    - "kernel/src/drivers/axp2101.rs: code_to_mv, mv_to_code and bring_up_card_rail"
+    - "Escapement .ai/core-reference.md BRD-003 and the SD record: the card's supply is ALDO1"
+    - "Measurement on this bench 2026-12-13 (core-log entry 25): ALDO1 0x0D before, 0x1C after, and the card then mounting at 7618 MiB"
+  verification: "Confirmed on this board 2026-12-13 by changing one register and nothing else: with ALDO1 at 0x0D the boot reported '[sd] no card (NotFound)', and with ALDO1 at 0x1C the same driver reported the card's capacity and mounted the volume. The transition from one state to the other on the same firmware is the proof. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously described SPI-mode CRC being off on the SD card, which this project no longer targets."
 
 - record_id: DEV-005
   kind: DEVICE
   topic_id: DEV
-  title: "The volume is FAT32 with type 0x0c, 32768-byte clusters and the label TINYNODE"
+  title: "The microSD volume is FAT32 with type 0x0c, 4096-byte clusters and the label ESPWATCH"
   status: VERIFIED
-  verified_date: 2026-12-09
-  statement: "The card's MBR carries the 0x55aa signature and one FAT32 partition of type 0x0c starting at LBA 2048. Its BPB declares 512-byte sectors and 64 sectors per cluster, so 32768 bytes per cluster, 3905252 clusters, and the volume label TINYNODE."
-  consequence: "kernel/src/fs/fat32.rs discovers the partition from the MBR rather than assuming LBA 2048, and takes sector size, cluster size, reserved sectors, FAT count and root cluster from the BPB, so a reformatted card with different geometry still mounts. The volume is mounted read-only and write_at returns NotSupported deliberately: FAT has no journal, the card holds the operator's data, and there is no failed-write case that leaves the volume trustworthy."
+  verified_date: 2026-12-13
+  statement: "The card fitted on this bench is SDHC with 15601664 sectors of 512 bytes, 7618 MiB, addressed by sector number rather than by byte address. Its MBR carries one FAT32 partition of type 0x0c starting at LBA 2048, and its BPB declares 512-byte sectors and 8 sectors per cluster, so 4096 bytes per cluster, with 1946140 clusters and the volume label ESPWATCH."
+  consequence: "Nothing about these values may be assumed: this card's cluster size is 4096 bytes where the other board's card used 32768, and the address mode depends on the card's own capacity class, so all of it is read from the CSD and the BPB at mount time. The volume's own summary showed 1946139 free of 1946140 clusters on a freshly formatted blank card, consistent with no files stored, and the dirty flag set because the previous firmware did not unmount it cleanly -- which is a fact about the card's state and not about this driver."
   sources:
-    - "Microsoft FAT32 file system specification: partition type 0x0c, BPB field offsets and cluster arithmetic"
-    - "kernel/src/fs/fat32.rs: the MBR scan, the BPB parse and write_at returning NotSupported"
-    - "Measurement on this bench 2026-12-09: '[fat32] volume at LBA 2048, 512 B/sector x 64 = 32768 B/cluster, 3905252 clusters, label \"TINYNODE\", type FAT32'"
-  verification: "Confirmed on this board: the mount line above, `ls /mnt/sd` listing the expected four entries, and sha256 of three files matching the digests recorded on the host before the card was fitted. The volume label and geometry also agree with what the host reported for the same card with blkid and df."
+    - "Measurement on this bench 2026-12-13 (core-log entry 25): boot log '[sd] card ready: SDHC/SDXC, 15601664 sectors of 512 B (7618 MiB)' and '[fat32] volume at LBA 2048, 512 B/sector x 8 = 4096 B/cluster, 1946140 clusters, label \"ESPWATCH\", type FAT32'"
+    - "kernel/src/fs/fat32.rs: the MBR scan and the BPB parse"
+  verification: "Confirmed on this board 2026-12-13 by mounting rather than by reading the driver, and the mount was then used: a file written to /mnt/sd read back byte-identical, and the file was removed so the card was left blank. Revised 2026-12-13 (core-log entry 37): rewritten for the T-Watch Ultra; this record previously described the Waveshare card as FAT32 with 32768-byte clusters and label TINYNODE, which this project no longer targets."
 
 - record_id: FS-001
   kind: PROTOCOL
@@ -1409,21 +1401,6 @@ Records are grouped in the order of the topic catalog, and numbered within each 
   verification: "Confirmed on hardware in three separate behaviours. The receiver's clock set the time at boot with no network, logged as `stepped ... forward from gps_rtc`, and SNTP then took ownership and reported `clock_source: ntp` at rank 2. A roughly six-second disagreement from SNTP stepped forward, and a later one of 1.1 seconds slewed over sixty seconds, logged as `slewing 1111330 us over 60000 ms from ntp` and `slewing 1082542 us`, so both correction paths are exercised rather than assumed. tools/tests/rns_tests.py mirrors the ranking, the step threshold and the deadbands so a policy change shows up in a test diff. Revised 2026-12-11 (core-log entry 48): the GpsFix branch is exercised rather than reasoned. With the antenna connected the receiver reports status A and /proc/net/rns reads `clock_source: gps_fix`, `clock_rank: 3`, `gnss_fix: yes`, with `clock_now` equal to `gnss_time` and the board one second from the host clock. That first run exposed two defects, both fixed: the poll read a fixed 128 octets and so drained less than the receiver produced, making each reading staler than the last and oscillating the measured error between roughly two and five seconds; and a reading was offered on every net-loop iteration, restarting the slew against a moving target. The poll now drains until the receiver is empty and takes the newest sentence, each second is offered once, and the deadband absorbs the rest."
 
 
-- record_id: DEV-006
-  kind: DEVICE
-  topic_id: DEV
-  title: "The BMP581 needs a specific register order, and its counts are XLSB-first"
-  status: VERIFIED
-  verified_date: 2026-12-11
-  statement: "The fitted pressure sensor answers at I2C 0x47 with chip id 0x50 in register 0x01. Its configuration lives in two registers: OSR_CONFIG at 0x36, where bits 2:0 are the temperature oversampling, bits 5:3 the pressure oversampling and bit 6 enables pressure measurement; and ODR_CONFIG at 0x37, where bits 6:2 select the output data rate and bits 1:0 are the power mode, 00 standby, 01 normal, 10 forced. The data registers begin at 0x1D for temperature and 0x20 for pressure, three octets each, transmitted least significant octet first. Temperature in degrees Celsius is raw / 65536 and pressure in pascals is raw / 64."
-  consequence: "kernel/src/drivers/sensors.rs writes 0x40 to OSR_CONFIG and 0x01 to ODR_CONFIG and then reads both back, because a write that reports success is not a write that took. Three mistakes were made and corrected on this bench. The temperature and pressure registers were swapped, so temperature was read from 0x20 and pressure from 0x1D. The byte order was read big-endian, turning a plausible 27.3 degrees into a number that merely looked like one. And a soft reset was issued followed immediately by configuration writes, which were lost because the part was still resetting: both registers read back at their defaults (0x70 and 0x80, power mode standby) while every write returned success. Sending a soft reset and then writing without waiting is the specific hazard; reading the configuration back is what makes it visible."
-  sources:
-    - "Bosch BMP581 datasheet: register map, power modes, data register order and scaling"
-    - "Measurement on this bench 2026-12-11: register reads and writes through the userland i2c tool, and the resulting readings"
-    - "kernel/src/drivers/sensors.rs: BMP_OSR_CONFIG, BMP_ODR_CONFIG, BMP_TEMP_START, BMP_PRESS_START, bmp24 and the two readers"
-    - "TinyNode .ai/core-reference.md BRD-005 for the fitted part at 0x47"
-  verification: "Confirmed on hardware by reading the part directly rather than through the driver. Chip id answered 0x50. ODR_CONFIG read back 0x80 (reset default, power mode standby) after the first configuration attempt, which is how the lost writes were found. Writing 0x37=0x01 and reading the data registers produced 8c 44 1b, which decodes to 27.3 degrees; writing 0x36=0x40 enabled pressure and produced 31 c0 5e, decoding to 970.25 hPa. The driver now reports 27.03 degrees and 969.57 hPa on the live board, and the magnetometer at 0x1c reports a field of about 0.52 gauss, which is the expected magnitude of Earth's field."
-
 - record_id: API-013
   kind: EXTERNAL
   topic_id: API
@@ -1486,6 +1463,8 @@ These ids are no longer records. Each one's facts that are still true were carri
 
 | Retired id | Now in | What it said |
 |---|---|---|
-| None. | | |
+| DEV-006 | (none) | The BMP581's register order and XLSB-first counts. That part is fitted to the Waveshare ESP32-S3-LCD-1.47B and not to this board, so the fact has no successor here; the text is in git history. |
+
+Records BRD-001 to BRD-006, SOC-001 to SOC-002, FLS-001 to FLS-003 and DEV-001 to DEV-005 were not retired. They were rewritten in place on 2026-12-13 for the T-Watch Ultra, because they describe the board this project targets and the board changed. Their previous text, which described the Waveshare ESP32-S3-LCD-1.47B, is in git history at the commit before core-log entry 37.
 
 ---
