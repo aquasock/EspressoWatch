@@ -871,3 +871,33 @@ The operator's report on the glass is the next step and it splits three ways. If
 - User Test: NOT RUN
 
 ---
+
+## 29 COMMIT Unreleased 2026-12-13T12:30:49-07:00
+
+#### Coming From:
+
+Unreleased 93f5979
+
+#### Purpose:
+
+Find why the panel scans but stays black, by numbering the pins and checking the tearing-effect proof itself rather than trusting it.
+
+#### Outcome:
+
+Two defects were found and fixed and the glass has not yet been looked at, so this entry records instruments and routing rather than a result. The first was found by dumping the SPI3 peripheral and every panel pin, which is the technique the source project used for the same class of fault: pins 38, 40, 42 and 45 each carried their SPI3 matrix signal (68, 66, 70 and 69), but **pin 39, which is the panel's D1, read `out_sel=256 enabled=0`** -- routed to the plain-GPIO selector with its driver off. That is the consequence of calling `with_miso`, which enables the pad's input path only, while a quad *write* drives all four data lanes. `with_sio1` does both directions and the bound on that parameter had to change from `PeripheralInput` to `PeripheralOutput` to allow it; after the change the pin reads `out_sel=67 enabled=1` and all five pins now carry SPI3 signals. The second was a test of this entry's own proof rather than a fix. Entry 28 concluded from the tearing-effect line that the panel had accepted the init table, but the source project records that a powered panel can light with no code raising its rail, so TE could in principle report power rather than a running controller. A `SEND_INIT` constant was added and set false, leaving reset and nothing else, and the probe then read **0 edges**, against 32 to 34 with the table sent. TE therefore does report a running controller, and entry 28's conclusion stands. A third change came out of the same reasoning: the previous cycle had sent the pixel payload on one lane as a diagnostic, and that was wrong on its own terms, because `0x32` is the QSPI write opcode and the controller does not accept a single-lane payload for it. The payload is quad again and D1 is now driven, which is the combination neither earlier attempt had -- single-lane payload with D1 enabled, or quad payload with D1 disabled. The card, the PMU, the expander, Wi-Fi and rnsh all remained healthy across these builds and the panel still counts TE edges, so nothing regressed. The image is 2572320 bytes with sha256 beginning `fb2ebc23`, written at `0x20000`. User Test is NOT RUN because the operator has not reported on this build, and this entry deliberately does not claim the display works. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: twenty-nine of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, one eligible path, and allowed Status values.
+
+#### Next Steps:
+
+The operator's report on the glass is the next step, and since this build is the first to have both a quad payload and a driven D1 it is the first that can work. If six bands appear, the display path is proven and the remaining work is speed and the rest of the panel API: the 64-byte FIFO tile loop costs a full frame per repaint, the reference firmware streams 16384-pixel chunks over DMA, and the measured figure there is about 101 ms for a 320x400 frame at 40 MHz. If it is still dark, the next instrument is the clock self-test the source project used, which answers whether the peripheral reaches the pad without any device responding: set FUN_IE on the clock pad so its input buffer sees its own output, run a transfer, and count transitions on that pin's own input register, where zero edges means the peripheral is not driving the pad at all. That test has not been run here because a blocking transfer leaves no window to sample in, and running it needs either a DMA transfer that can be sampled while in flight or a bit-banged transaction; a bit-bang is the fallback the source project itself fell back to for I2C on this board. One more difference from the reference is worth closing regardless of the outcome: the reference holds chip select low across a whole pixel stream and releases it once, where this driver pulses it per 32-pixel tile, and although the reference also pulses it around each register write, whether the controller tolerates a release inside a pixel stream is not established. Carried and unchanged: the systimer tick still reports 1 for the whole session so nothing preempts, `drivers::gps::submit_time` needs a UART-backed driver, the RTC at `0x51` is reachable and undriven, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's records rather than this board's.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

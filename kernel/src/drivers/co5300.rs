@@ -28,6 +28,7 @@
 //! because the controller treats a chip-select edge as end-of-burst and discards
 //! whatever follows it.
 
+use esp_println::println;
 use esp_hal::delay::Delay;
 use esp_hal::gpio::Output;
 use esp_hal::peripherals::SPI3;
@@ -94,7 +95,7 @@ where
     D0: esp_hal::peripheral::Peripheral + 'static,
     D0::P: esp_hal::gpio::interconnect::PeripheralOutput,
     D1: esp_hal::peripheral::Peripheral + 'static,
-    D1::P: esp_hal::gpio::interconnect::PeripheralInput,
+    D1::P: esp_hal::gpio::interconnect::PeripheralOutput,
     D2: esp_hal::peripheral::Peripheral + 'static,
     D2::P: esp_hal::gpio::interconnect::PeripheralOutput,
     D3: esp_hal::peripheral::Peripheral + 'static,
@@ -110,7 +111,14 @@ where
         // D0 is MOSI and D1 is MISO in SPI's naming; D2 and D3 are the two
         // extra lanes that make this quad rather than single.
         .with_mosi(d0)
-        .with_miso(d1)
+        // D1 needs BOTH directions: it is the read line in single-lane SPI, but
+        // in a quad *write* all four data lanes are driven. `with_miso` alone
+        // routes only the input, which leaves the pad's output selector at the
+        // plain-GPIO value and its driver off -- measured, before this call was
+        // added: pin 39 reported `out_sel=256 enabled=0` while 38, 40, 42 and 45
+        // all carried their SPI3 signals. A quad write with one lane undriven
+        // produces nothing at all, and the controller reports nothing either.
+        .with_sio1(d1)
         .with_sio2(d2)
         .with_sio3(d3);
 
@@ -182,9 +190,18 @@ fn pulse_reset(delay: &mut Delay) {
 }
 
 /// Brings the controller up and turns the display on.
+/// Whether to send the init table at all. False turns bring-up into "pulse reset
+/// and touch nothing", which is the control for the tearing-effect probe: if TE
+/// still pulses with no init sent, then TE reports power rather than a running
+/// controller and every conclusion drawn from it so far is void.
+const SEND_INIT: bool = true;
+
 pub fn bring_up() -> Result<(), esp_hal::spi::Error> {
     let mut delay = Delay::new();
     pulse_reset(&mut delay);
+    if !SEND_INIT {
+        return Ok(());
+    }
 
     // (register, payload, delay-after-ms). Sleep-out and display-on need time
     // before the next command is accepted.
@@ -225,39 +242,142 @@ fn set_window(x: u16, y: u16, w: u16, h: u16) -> Result<(), esp_hal::spi::Error>
     reg_write(0x2B, &[(y0 >> 8) as u8, y0 as u8, (y1 >> 8) as u8, y1 as u8])
 }
 
-/// Pushes a run of RGB565 pixels to the window just set.
+/// Puts the controller into memory-write mode.
 ///
-/// The controller takes the **low byte first**, the opposite of the usual
-/// big-endian RGB565 convention, and getting that wrong is a separate way to
-/// produce a driver that works and shows the wrong colours.
-fn push_pixels(pixels: &[u16]) -> Result<(), esp_hal::spi::Error> {
-    // Same rule as a register write: the command and the RAMWR address go out
-    // on one lane, and only the pixel data that follows is on four.
-    let cmd = Command::_8Bit(CMD_PIXELS, DataMode::Single);
+/// This is a `0x02` register write whose address is `0x002C00` and which carries
+/// **no payload**. It is easy to miss because the pixel transfer below carries
+/// the same address, but the reference firmware sends this first and the `0x32`
+/// transfer does not replace it: without it the controller is never in
+/// memory-write mode at all, every pixel transfer completes, and the glass stays
+/// dark. Omitting it is a recorded bug in the source driver.
+fn ramwr_enter() -> Result<(), esp_hal::spi::Error> {
+    let cmd = Command::_8Bit(CMD_WRITE, DataMode::Single);
     let addr = Address::_24Bit(ADDR_RAMWR, DataMode::Single);
-
-    let mut buf = [0u8; CHUNK_BYTES];
     let mut guard = BUS.lock();
     let bus = match guard.as_mut() {
         Some(b) => b,
         None => return Ok(()),
     };
     cs_low();
-    let mut i = 0usize;
-    while i < pixels.len() {
-        let n = core::cmp::min(CHUNK_BYTES / 2, pixels.len() - i);
-        for k in 0..n {
-            let p = pixels[i + k];
-            buf[k * 2] = (p & 0xFF) as u8;
-            buf[k * 2 + 1] = (p >> 8) as u8;
+    let r = bus.half_duplex_write(DataMode::Single, cmd, addr, 0, &[]);
+    cs_high();
+    r
+}
+
+/// Dumps the SPI3 peripheral and the panel pins' routing, because "every write
+/// succeeds and nothing appears" has two known causes on this board and both are
+/// visible in registers rather than inferable from a return code.
+///
+/// The first is that the peripheral's bus clock was never programmed. The second
+/// is that the pads are not routed or not enabled -- and pins at or above 32 have
+/// their own enable register, so writing `BIT(pin & 31)` to the low-bank
+/// `GPIO_ENABLE_W1TS` silently enables unrelated pads while these stay undriven.
+pub fn dump_routing() {
+    const SPI3_BASE: usize = 0x6002_5000;
+    const GPIO_BASE: usize = 0x6000_4000;
+    const OUT_SEL_BASE: usize = GPIO_BASE + 0x0554;
+    const IO_MUX_BASE: usize = 0x6000_9000 + 0x04;
+    const ENABLE1: usize = GPIO_BASE + 0x002C;
+
+    unsafe {
+        let cmd = core::ptr::read_volatile((SPI3_BASE + 0x00) as *const u32);
+        let ctrl = core::ptr::read_volatile((SPI3_BASE + 0x08) as *const u32);
+        let clk = core::ptr::read_volatile((SPI3_BASE + 0x0C) as *const u32);
+        let user = core::ptr::read_volatile((SPI3_BASE + 0x10) as *const u32);
+        let en1 = core::ptr::read_volatile(ENABLE1 as *const u32);
+        println!("[co5300] spi3 cmd={:#010x} ctrl={:#010x} clock={:#010x} user={:#010x}",
+                 cmd, ctrl, clk, user);
+        println!("[co5300] clock gate in SYSTEM_PERIP_CLK_EN0 bit16 = {}", {
+            let v = core::ptr::read_volatile(0x600C_0018 as *const u32);
+            (v >> 16) & 1
+        });
+        for &pin in &[38u8, 39, 40, 42, 45, 41, 37] {
+            let sel = core::ptr::read_volatile((OUT_SEL_BASE + (pin as usize) * 4) as *const u32);
+            let mux = core::ptr::read_volatile((IO_MUX_BASE + (pin as usize) * 4) as *const u32);
+            let enabled = if pin >= 32 {
+                (en1 >> (pin - 32)) & 1
+            } else {
+                0
+            };
+            println!(
+                "[co5300] pin {}: out_sel={} oen_sel={} enabled(bank1)={} mcu_sel={} fun_ie={}",
+                pin,
+                sel & 0x1FF,
+                (sel >> 9) & 0x7,
+                enabled,
+                (mux >> 12) & 0x7,
+                (mux >> 9) & 1
+            );
         }
-        if let Err(e) = bus.half_duplex_write(DataMode::Quad, cmd, addr, 0, &buf[..n * 2]) {
-            cs_high();
+    }
+}
+
+/// Width of one pixel tile, in pixels.
+///
+/// `half_duplex_write` refuses a buffer larger than the 64-byte FIFO, so a
+/// window cannot be streamed in one transaction the way the reference firmware
+/// does over DMA. A tile is therefore made exactly one FIFO wide -- 32 pixels at
+/// two bytes each -- and each tile is treated as a complete, self-contained
+/// window: set the window, enter memory-write mode, send the pixels, release
+/// chip select.
+///
+/// That shape matters more than it looks. The controller treats a chip-select
+/// edge as end-of-burst and discards the rest, and re-issuing RAMWR restarts the
+/// address counter at the window origin rather than resuming it -- which is why
+/// sending a whole row as many small chunks would either be discarded or
+/// overwrite the same few pixels. One window per transfer avoids both.
+const TILE_W: u16 = 32;
+const TILE_BYTES: usize = (TILE_W as usize) * 2;
+
+/// Paints one horizontal run as a series of single-row tiles.
+fn push_row(y: u16, colour: u16) -> Result<(), esp_hal::spi::Error> {
+    let mut buf = [0u8; TILE_BYTES];
+    // The controller takes the low byte of an RGB565 word first, and the
+    // peripheral shifts the high byte out first, so the low byte goes into the
+    // buffer at the lower index.
+    let lo = (colour & 0xFF) as u8;
+    let hi = (colour >> 8) as u8;
+    let mut k = 0;
+    while k < TILE_W as usize {
+        buf[k * 2] = lo;
+        buf[k * 2 + 1] = hi;
+        k += 1;
+    }
+
+    let mut x = 0u16;
+    while x < DRAW_W {
+        let w = core::cmp::min(TILE_W, DRAW_W - x);
+        set_window(ORIGIN_X + x, ORIGIN_Y + y, w, 1)?;
+        ramwr_enter()?;
+
+        let cmd = Command::_8Bit(CMD_PIXELS, DataMode::Single);
+        let addr = Address::_24Bit(ADDR_RAMWR, DataMode::Single);
+        let mut guard = BUS.lock();
+        let bus = match guard.as_mut() {
+            Some(b) => b,
+            None => return Ok(()),
+        };
+        cs_low();
+        // The payload on all four lanes, which is what `0x32` is: the QSPI
+        // write command. Sending it single-lane was tried as a diagnostic and
+        // is wrong -- `0x32` is the quad opcode and the controller does not
+        // accept a single-lane payload for it, which is why that test produced
+        // no pixels even though the command and address are correctly single.
+        let r = bus.half_duplex_write(
+            DataMode::Quad,
+            cmd,
+            addr,
+            0,
+            &buf[..(w as usize) * 2],
+        );
+        if let Err(e) = r {
             return Err(e);
         }
-        i += n;
+        // The lock is dropped at the end of each tile so a long paint cannot
+        // hold it across the whole frame.
+        drop(guard);
+        x += w;
     }
-    cs_high();
     Ok(())
 }
 
@@ -291,21 +411,16 @@ pub fn te_transitions() -> u32 {
 /// registers and the byte order at once, because each of those failing produces
 /// a visibly different wrong picture rather than no picture at all.
 pub fn colour_bars(colours: &[u16]) -> Result<(), esp_hal::spi::Error> {
+    dump_routing();
     if colours.is_empty() {
         return Ok(());
     }
-    set_window(ORIGIN_X, ORIGIN_Y, DRAW_W, DRAW_H)?;
-
     let bars = colours.len();
-    let mut row = [0u16; DRAW_W as usize];
     let mut y = 0u16;
     while y < DRAW_H {
         let idx = (y as usize * bars) / DRAW_H as usize;
         let c = colours[core::cmp::min(idx, bars - 1)];
-        for px in row.iter_mut() {
-            *px = c;
-        }
-        push_pixels(&row)?;
+        push_row(y, c)?;
         y += 1;
     }
     Ok(())
