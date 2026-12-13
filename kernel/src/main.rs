@@ -376,6 +376,23 @@ fn main() -> ! {
     // one SPI lane. The pins are the panel's own -- SCLK 40, D0..D3 38/39/42/45,
     // CS 41, RST 37 -- and the ST7789 driver that used to run here was driving
     // a controller this board does not have.
+    // The panel's power switch is on the expander, not on a SoC pin, and it has
+    // to be closed BEFORE the controller is spoken to: a CO5300 sent an init
+    // sequence while unpowered discards every command, with no error, and the
+    // driver then reports success against a dark screen. On a cold boot every
+    // expander pin is an input, so nothing is driving this switch until here.
+    if drivers::xl9555::present() {
+        drivers::xl9555::dump();
+        if !drivers::xl9555::display_power_on() {
+            println!("[lcd] panel power did not come on; the screen will stay dark");
+        }
+        // The touch controller's reset is one port over and is held high as an
+        // input at boot; released here so a later touch driver can talk to it.
+        let _ = drivers::xl9555::touch_reset_release();
+    } else {
+        println!("[xl9555] not present at {:#04x}", drivers::xl9555::ADDR);
+    }
+
     match drivers::co5300::init(
         peripherals.SPI3,
         peripherals.GPIO40,
@@ -392,14 +409,22 @@ fn main() -> ! {
                 // stuck bit shows as a visible seam rather than a missing bar.
                 const BARS: [u16; 6] = [0xF800, 0x07E0, 0x001F, 0xFFFF, 0x0000, 0x8410];
                 match drivers::co5300::colour_bars(&BARS) {
-                    Ok(()) => println!(
-                        "[lcd] CO5300 {}x{} up at origin {},{}, {} colour bars drawn",
-                        drivers::co5300::PANEL_W,
-                        drivers::co5300::PANEL_H,
-                        drivers::co5300::ORIGIN_X,
-                        drivers::co5300::ORIGIN_Y,
-                        BARS.len()
-                    ),
+                    Ok(()) => {
+                        println!(
+                            "[lcd] CO5300 {}x{} up at origin {},{}, {} colour bars drawn",
+                            drivers::co5300::PANEL_W,
+                            drivers::co5300::PANEL_H,
+                            drivers::co5300::ORIGIN_X,
+                            drivers::co5300::ORIGIN_Y,
+                            BARS.len()
+                        );
+                        // The panel never acknowledges; its TE line is the one
+                        // thing it reports. Pulses mean it is scanning.
+                        println!(
+                            "[lcd] TE edges in the sample window: {} (0 = panel not scanning)",
+                            drivers::co5300::te_transitions()
+                        );
+                    }
                     Err(e) => println!("[lcd] colour bars failed: {:?}", e),
                 }
             }

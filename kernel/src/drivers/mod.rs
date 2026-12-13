@@ -34,6 +34,7 @@ pub mod ssh;
 pub mod uart;
 pub mod watchdog;
 pub mod wifi;
+pub mod xl9555;
 pub mod wifi_queue;
 pub mod wifi_store;
 

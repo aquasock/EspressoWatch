@@ -808,3 +808,36 @@ The operator's eye is the next step and nothing else can substitute for it: if b
 - User Test: NOT RUN
 
 ---
+
+## 27 COMMIT Unreleased 2026-12-13T12:10:24-07:00
+
+#### Coming From:
+
+Unreleased 77e7008
+
+#### Purpose:
+
+Find why the colour bars of entry 26 never appeared, by adding the XL9555 expander driver that entry 26 named as the likely gate and by giving the write-only panel a way to report.
+
+#### Outcome:
+
+The screen is still dark and the cause is now located, though not fixed: the panel is not scanning at all. Two additions came out of the attempt. `kernel/src/drivers/xl9555.rs` drives the expander at `0x20`, where P07 is the switch between the PMU's display rail and the panel, and it follows the working firmware's order exactly -- clear the CONFIG bit before the OUTPUT bit means anything, because CONFIG is one-for-input and an unset direction leaves the latch high with the wire still not moving, and do it before the controller is initialised rather than after. The reading it produced refuted the hypothesis entry 26 was built on: the expander already had `config0=0b01111111` and `output0=0b11111111`, so P07 was already an output and already high, and the panel was therefore already powered. Entry 26 guessed the gate was closed; it was open, and this is the second cycle in a row where a plausible silent-failure explanation was refuted by measurement -- entry 25's "the rail is off" was refuted the same way. The second addition is a probe on the panel's tearing-effect line at GPIO 6, which is the only signal a write-only controller gives back. TE is armed by `(0x35, 0x00)` in the init sequence and pulses once per frame while the controller is scanning a running display, so it distinguishes "the panel is running and the pixels are wrong" from "the panel never started". Sampled over two million reads it reported **zero edges**, which means the controller is not scanning, which in turn means the init sequence never landed. That narrows the fault to the transfer itself rather than to power, reset timing, the window registers or the byte order, all of which are downstream of a command the panel apparently never received. The most likely remaining cause is that esp-hal's `half_duplex_write` does not reproduce the ESP-IDF transaction the working firmware uses: that firmware asserts the command and address phases on four lanes with a 24-bit address carrying the register in bits 15:8, holds chip select across the burst, and configures its SPI device with `spics_io_num = -1` so the peripheral never drives the select; the port here passes the same three data modes to esp-hal but drives GPIO 41 by hand, and whether esp-hal's driver leaves that pin alone during a transfer has not been verified. The TE probe is kept in the tree because it is the tool that made this conclusion possible and the next attempt will need it again. The card and the PMU are unaffected and both reported healthy on the same boot. The image is 2571184 bytes with sha256 beginning `71bc963d`, written at `0x20000`. User Test is FAIL — the operator reported the glass dark, which is the observation this cycle starts from, and it remains dark. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: twenty-seven of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, four eligible paths, and allowed Status values.
+
+#### Next Steps:
+
+The next cycle is the transfer shape, and the TE probe now makes it a closed loop: any change can be judged by whether the edge count moves off zero, without needing to see the glass. Three things are worth checking in order, cheapest first. Whether esp-hal's SPI claims and drives a chip-select of its own when none is configured, which would fight the hand-driven GPIO 41 and would explain a burst being cut short on every transaction. Whether the command and address phases are actually going out on four lanes, which can be read back from the SPI peripheral's own `cmd` and `user` registers the way `rgb.rs` dumps the RMT registers for the same reason -- the two earlier failures on this board were both about phase width, and a register dump distinguishes them from a working setup instead of guessing. And whether writing one short command and then reading the TE line shows an edge, which would prove the smallest possible transfer before any pixel work is attempted. A fallback that needs no esp-hal at all exists and should be kept in mind rather than reached for first: the transaction is short enough to bit-bang, which is how the other project's I2C ended up working on this board. Carried and unchanged: the systimer tick still reports 1 for the whole session so nothing preempts, `drivers::gps::submit_time` needs a UART-backed driver, the RTC at `0x51` is reachable and undriven, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's records rather than this board's.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/xl9555.rs
+- kernel/src/main.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

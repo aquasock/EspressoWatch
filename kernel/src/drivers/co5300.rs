@@ -242,6 +242,30 @@ fn push_pixels(pixels: &[u16]) -> Result<(), esp_hal::spi::Error> {
     Ok(())
 }
 
+/// Counts edges on the panel's tearing-effect line, which is the only signal a
+/// write-only panel gives back.
+///
+/// TE is armed by `(0x35, 0x00)` in the init sequence and pulses once per frame
+/// while the controller is scanning a running display. A flat line therefore
+/// means the panel is not running the sequence at all -- unpowered, held in
+/// reset, or never initialised -- while a pulsing line means the controller took
+/// the init and is drawing, and that a blank screen is a fault in the pixel path
+/// rather than in the panel.
+pub fn te_transitions() -> u32 {
+    use crate::drivers::gpio;
+    let _ = gpio::configure(6, gpio::PinMode::Input);
+    let mut last = gpio::read(6).unwrap_or(false);
+    let mut edges = 0u32;
+    for _ in 0..2_000_000u32 {
+        let now = gpio::read(6).unwrap_or(false);
+        if now != last {
+            edges += 1;
+            last = now;
+        }
+    }
+    edges
+}
+
 /// Paints solid horizontal bands into the drawable rectangle.
 ///
 /// The bring-up pattern: it proves the bus shape, the reset timing, the window
