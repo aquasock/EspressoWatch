@@ -525,3 +525,34 @@ None.
 - User Test: N/A
 
 ---
+
+## 18 COMMIT Unreleased 2026-12-13T10:20:52-07:00
+
+#### Coming From:
+
+Unreleased fc872de
+
+#### Purpose:
+
+Get EspressoOS booting on the T-Watch Ultra by moving the tree to quad PSRAM and then finding why the kernel stopped before it could report anything.
+
+#### Outcome:
+
+EspressoOS now boots on the watch as far as the scheduler. The tree moved from `octal-psram` to `quad-psram` in `kernel/Cargo.toml` and the log string in `main.rs` was corrected to match, which is the one-line change entry 17 predicted, and the board then reported `PSRAM added to heap: 6291456 bytes @ 0x3c480000` with 2048 KB reserved for userland, so quad PSRAM initialises and serves the heap and the swap is confirmed rather than inferred. The reason nothing appeared before that is the finding worth carrying: the watch's bootloader and the node's are different builds, `ESP-IDF v5.3.1` against `v5.1-beta1`, and the watch's has its console on UART0, which this board does not wire to anything, so neither bootloader messages nor a panic backtrace could reach the USB Serial/JTAG port and a crashing kernel was indistinguishable from a hung one. Writing the node's bootloader at `0x0` made the failure visible on the next reset, and that is how the real fault was found. The real fault was not in `esp_hal::init`, which returns cleanly: the kernel died in the PSRAM instruction-execution selftest with `LoadProhibited` at `PC=0x42800003` and `EXCVADDR=0x00000000`, immediately after the reserved region was mapped through the instruction-bus alias at `0x42800000`. Data PSRAM is healthy at that moment, since the same pages hold the heap and accepted the probe copy, so what is unproven on this board is executing from PSRAM, not using it. That selftest is a diagnostic, so it is now gated behind `RUN_PSRAM_EXEC_SELFTEST = false` in `main.rs` with the fault recorded in the comment: a diagnostic that can take the kernel down before it reports is not a diagnostic. With it gated the kernel runs its init sequence to completion for the first time on this hardware, formatting a 3.9 MB espfs at `0x820000`, installing 220 userland binaries, mounting the VFS, generating and persisting a Reticulum identity, creating init-sup, heartbeat, statusled and net, and printing `starting the scheduler...` as the last line it emits. One earlier claim of mine is withdrawn as wrong: a bisect that removed `.with_psram(...)` and reported `[boot] A` alone was called decisive evidence that PSRAM was not the cause, and it was not, because `Config.psram` is not an `Option` and `esp_hal::init` calls `init_psram` unconditionally whenever either psram feature is compiled in, so that build initialised PSRAM exactly like the others and proved nothing. Nothing after `starting the scheduler...` reaches the port: the board does not reset, re-enumerates as a live USB device, emits no panic text and produces nothing at all on a fresh reset capture, so it is stalled or faulting invisibly at the scheduler handoff and the two candidates are a console channel that does not survive the switch or a fault at the first context switch. The image is 2584624 bytes at 61.62 percent of the 4 MB slot; the watch's own partition table was replaced with this project's, so the inherited `storage` littlefs and the two `modules` partitions are gone and espfs formatted the region at `0x820000`, and the prior state remains recoverable from `~/twatch-backup/espressowatch-pre-2026-12-13T0953.bin`, 16777216 bytes, sha256 `8d665c0bd552451697dd695ca50fa266d3dcc9261d80dc0c97e2de36f7b44f35`, whose restore was exercised once in this cycle and booted the old firmware correctly. Two observations from the boot log belong to later cycles rather than this one and are recorded here so they are not lost: the ST7789 driver brought up at `[lcd] ST7789 172x320 up` is driving the AMOLED's QSPI pins and drawing into them, and the panel console reports `no panel driver on this board`, which means the display stack is doing meaningless work on this hardware and the CO5300 driver replaces it rather than extending it. User Test is NOT RUN because there is no shell to accept, only a boot log. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: eighteen of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, two eligible paths, and allowed Status values.
+
+#### Next Steps:
+
+The next cycle is the scheduler handoff, and it is one small instrumented build: print inside `scheduler::run()` on both sides of the first switch and at the entry of init-sup, so that the choice is settled between a console channel that does not survive the switch and a fault at the first context switch, because the present evidence distinguishes neither and guessing has already cost this project a cycle. Anything else on the watch waits behind a prompt. After the handoff the order is the console channel first, since the kernel shell's session is built with `ChannelKind::Uart` while the boot messages evidently reach the USB-JTAG endpoint, then the display, where `kernel/src/drivers/st7789.rs` must be replaced by a CO5300 driver on four lanes through `half_duplex_write` with `DataMode::Quad` and DMA, and where the panel's power chain through the AXP2101 at `0x34` and the XL9555 at `0x20` has to work before anything appears. Two things are owed from this cycle and are not done: the instruction-execution fault stands as an unexplained fact about quad PSRAM on this board and will block userland entirely, since ELF binaries are executed from the PSRAM exec pool, so it is the more serious of the two open questions even though the boot currently survives it; and the node's bootloader is in place only because it makes the console readable, which is a working arrangement rather than a decided one, and whether the watch's own bootloader can be reconfigured to log to USB should be settled before a release. The reference library still carries the node's BRD, SOC, FLS and DEV records, and entry 16's warning that they are wrong for this hardware now has four concrete corrections to fold in: quad rather than octal PSRAM, the watch's partition table, the bootloader console difference, and the ST7789-into-AMOLED collision.
+
+#### Files Modified:
+
+- kernel/Cargo.toml
+- kernel/src/main.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
