@@ -622,3 +622,35 @@ The next cycle is the tick, and it is now a narrow question with two named candi
 - User Test: NOT RUN
 
 ---
+
+## 21 COMMIT Unreleased 2026-12-13T10:50:48-07:00
+
+#### Coming From:
+
+Unreleased 8c6d837
+
+#### Purpose:
+
+Find what felled the heartbeat task after its first pass, because a task that stops looping explains the child never being dispatched, and doing so reached a working shell on the watch.
+
+#### Outcome:
+
+EspressoOS runs a userland shell on the T-Watch Ultra. Typed at the serial console after a hard reset, `uname -a` answers `EspressoOS esp32s3 0.2.0-dev #1 PREEMPT Xtensa-LX7-240MHz xtensa-esp32s3`, `echo WATCH-OK` answers `WATCH-OK`, and `ls /` lists the twelve root directories including `bin/`, `etc/`, `proc/`, `sys/` and `mnt/`, which means VFS, espfs, the ELF loader, the scheduler, the syscall ABI and Micro-Systemd all work on this hardware; the boot log shows `[init] Micro-Systemd supervisor up`, `/etc/rc` running, `[rc] System started!` and `systemd: boot-journal-online` before the shell banner. The blocker was not the tick and not the scheduler but one call inside the heartbeat, and the bisect was decisive: stripping the loop to nothing but prints and a spin made beats advance and the system reach a shell, and restoring the body with `drivers::gps::submit_time()` commented out left it working. That call reads the receiver over I2C at `0x10`, which is where the Waveshare board's receiver answers; the T-Watch Ultra puts its u-blox module on UART1 at 43/44 and its I2C bus on different pins, so the transaction addresses a bus with nothing on it and wedges the calling task. It is left commented with that reasoning in place rather than deleted, because restoring it needs a UART-backed GNSS driver first. One defect discovered here is NOT fixed and matters: the timer tick still reports 1 for the whole session, so the systimer fires once and never again, `TICKS` never advances, and nothing preempts. The system reaches a shell anyway because these tasks yield and block cooperatively, which means the `PREEMPT` that `uname` prints is not true of this board yet and a userland process that spins without a syscall will hang it. The two candidates remain interrupts masked and never restored, or the alarm serviced once and not re-armed, and the discriminator is unchanged: re-arm the alarm from software and see whether a second tick arrives. All the cycle's instrumentation was removed once it had done its job -- the prints in `spawn_child`, `wait_all`, `place()` and around the first context switch are gone, so the console is usable -- except `TICKS` and `ticks()` in `arch/xtensa/timer.rs`, which stay because they are the accessor the tick work will need. The image is 2561968 bytes with sha256 beginning `1ee14bd9`, written at `0x20000` with the node's bootloader at `0x0`, and one tooling trap was hit and confirmed again: flashing with `--after no_reset` leaves the chip in the ROM bootloader and the console silent, exactly as TOL-006 in the node's library describes, and a hard reset was required before the port answered. User Test is NOT RUN although the result is in hand, because the acceptance standard elsewhere in this project is the operator reading it rather than the agent. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: twenty-one of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, three eligible paths, and allowed Status values.
+
+#### Next Steps:
+
+The next cycle is the timer tick, and it is the only thing standing between this port and being genuinely usable: no preemption means a userland program that loops without a syscall never yields, and the shell itself is only safe because it blocks on input. The test is one build and needs no hardware beyond the board on the bench -- read the interrupt level and the systimer alarm target from a task on a second pass, then re-arm the alarm from software; a tick that appears when re-armed means the ISR is not re-arming it, and a tick that stays frozen means interrupts are off and the masking has to be found. Worth checking while there is that `PeriodicTimer::start` is given `Duration::from_ticks(1_000_000 / TICK_HZ)` on a 16 MHz systimer, which is 625 microseconds rather than the 10 milliseconds `TICK_HZ 100` implies, so the period is wrong by a factor of 16 even once the stall is fixed. After the tick, the display is the next substantial piece and it is untouched: `kernel/src/drivers/st7789.rs` must become a CO5300 driver on four lanes through `half_duplex_write` with `DataMode::Quad` and DMA, and the panel's power chain through the AXP2101 at `0x34` and the XL9555 at `0x20` has to work before anything shows, while the ST7789 driver currently in place brings up a controller that is not fitted and draws into nothing. Three carried items remain open: `drivers::gps::submit_time` needs a UART-backed driver before the heartbeat can offer the receiver's clock, which is the only route to wall time with no network on a board that has no RTC on the I2C bus the node's driver scans; the node's bootloader is in place as a working arrangement rather than a decision; and the reference library still carries the node's BRD, SOC, FLS and DEV records with five corrections owed.
+
+#### Files Modified:
+
+- kernel/src/fs/elf.rs
+- kernel/src/main.rs
+- kernel/src/shell/commands/mod.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

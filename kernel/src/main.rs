@@ -557,12 +557,6 @@ fn banner() {
 }
 
 fn init_supervisor_task(_arg: usize) {
-    // Port instrumentation: the first instruction any task reaches. Reaching this
-    // print means the first context switch worked and the hardware is running a
-    // kernel task on the T-Watch Ultra, which is the fact the scheduler handoff is
-    // being instrumented to establish.
-    println!("[sched] init-sup entered; first context switch succeeded");
-
     // Consola primaria de userland: corre /bin/init de forma permanente. Si init sale,
     // se reinicia automáticamente sin necesidad del shell del kernel.
     loop {
@@ -576,7 +570,6 @@ fn init_supervisor_task(_arg: usize) {
         scheduler::process::reap_orphans();
 
         let _ = shell::commands::run_program("init", &[]);
-        println!("[sched] run_program(\"init\") returned");
         scheduler::yield_now();
     }
 }
@@ -589,45 +582,22 @@ fn init_supervisor_task(_arg: usize) {
 /// entry 78, and the visible heartbeat is now the RGB bead's
 /// (drivers::statusled).
 fn heartbeat_task(_arg: usize) {
-    // Port diagnostic: proves the task loop runs and reports whether timer ticks
-    // are being serviced. Printed once so it cannot flood the console, and it is
-    // the counterpart to the print at the top of init_supervisor_task: if the
-    // heartbeat reaches here and the tick count is frozen, the timer is not
-    // firing, which is what would leave a task blocked in wait with no output.
-    let mut beat: u32 = 0;
     loop {
-        // Port diagnostic: report the tick count for the first few passes. Ticks
-        // advancing means the timer fires and preemption is possible; a count that
-        // never moves past one means the tick is serviced once and then stops,
-        // which would leave an unblocked child task never dispatched.
-        if beat < 5 {
-            println!(
-                "[sched] heartbeat beat {} timer ticks = {}",
-                beat,
-                arch::xtensa::timer::ticks()
-            );
-            beat += 1;
-        }
         drivers::watchdog::feed();
 
         // Deferred chain freeing also runs here, not only in the net task.
-        // The net task is where deletions come from, but it only exists once the
-        // radio is up, and a `rm` typed at the serial console with no WiFi must
-        // still release its clusters. This task always runs.
         crate::fs::fat32::service_pending_frees(20);
 
-        // GNSS time is offered here for the same reason, and this is the only
-        // place it works. The offer used to live in `transport::pump`, which the
-        // net task calls behind `if associated && have_ip`, and the net task does
-        // not even reach its main loop without a successful association: it spins
-        // waiting for one first. So on a board with no credentials the receiver's
-        // clock was never read and wall time sat at 1970, which defeats RNS-013 --
-        // time available at boot with no network. Offering it from the heartbeat
-        // costs a few I2C reads twice a second and happens whether or not the
-        // radio is up. The clock ladder ranks GpsFix above Ntp, so a later SNTP
-        // reply cannot displace a fix, and `submit_time` itself ignores a repeat
-        // of the same second, so this cannot fight the correction in progress.
-        crate::drivers::gps::submit_time();
+        // The GNSS clock offer is deliberately NOT called on this board yet.
+        // `drivers::gps::submit_time` reads the receiver over I2C at 0x10, which
+        // is where the Waveshare board's receiver answers; the T-Watch Ultra puts
+        // its u-blox module on UART1 at 43/44 and its I2C bus is on different
+        // pins entirely, so the transaction addresses a bus with nothing on it.
+        // That call is what wedged this task on the watch: with it present the
+        // heartbeat printed once and never looped again, and removing it was what
+        // let the system reach a shell. Restoring it needs a UART-backed GNSS
+        // driver first.
+        // crate::drivers::gps::submit_time();
 
         sleep_ms(HEARTBEAT_MS);
     }

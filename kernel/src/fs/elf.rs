@@ -253,11 +253,6 @@ fn place(
     // program launch.
     psram_exec::sync_caches();
 
-    crate::println!(
-        "[elf] placed slot={} text_exec={:#x} text_write={:#x} data_write={:#x} entry={:#x}",
-        slot.get(), text_exec, text_write, data_write, eh.e_entry.wrapping_add(text_bias)
-    );
-
     Ok(LoadedElf {
         entry: eh.e_entry.wrapping_add(text_bias),
         slot,

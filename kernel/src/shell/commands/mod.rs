@@ -241,7 +241,6 @@ fn spawn_child(
     }
 
     scheduler::unblock_task(tid);
-    crate::println!("[spawn] {} tid={} pid={} unblocked", name, tid, pid);
     Ok(pid)
 }
 
@@ -261,13 +260,11 @@ fn wait_all(pids: &[scheduler::process::Pid]) -> i32 {
     };
     let mut last_status = 0;
     for _ in 0..pids.len() {
-        crate::println!("[wait] entering wait syscall");
         let mut status: i32 = 0;
         let reaped = crate::syscall::invoke(
             crate::syscall::Syscall::Wait as usize,
             [&mut status as *mut i32 as usize, 0, 0, 0, 0, 0],
         );
-        crate::println!("[wait] reaped {}", reaped);
         if reaped < 0 {
             eprint_line(&format!("shell: wait failed ({})", reaped));
             break;
