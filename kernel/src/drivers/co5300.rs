@@ -65,6 +65,8 @@ const SPI_HZ: u32 = 40_000_000;
 const CMD_WRITE: u16 = 0x02;
 /// Quad command byte and marker address for a pixel stream.
 const CMD_PIXELS: u16 = 0x32;
+/// Standard MIPI DCS memory-write, the single-lane alternative to 0x32.
+const CMD_RAMWR: u16 = 0x2C;
 const ADDR_RAMWR: u32 = 0x002C_00;
 
 /// Pixels per blocking transaction. `half_duplex_write` refuses anything larger
@@ -251,15 +253,24 @@ fn set_window(x: u16, y: u16, w: u16, h: u16) -> Result<(), esp_hal::spi::Error>
 /// memory-write mode at all, every pixel transfer completes, and the glass stays
 /// dark. Omitting it is a recorded bug in the source driver.
 fn ramwr_enter() -> Result<(), esp_hal::spi::Error> {
-    let cmd = Command::_8Bit(CMD_WRITE, DataMode::Single);
-    let addr = Address::_24Bit(ADDR_RAMWR, DataMode::Single);
+    // 0x2C is the standard MIPI DCS MEMORY_WRITE command: a plain command byte
+    // with no address phase and no parameters, after which pixel data follows.
+    //
+    // The reference firmware instead opens the stream with 0x32 (the QSPI write
+    // opcode) and carries RAMWR in a 24-bit address. Both are legitimate on this
+    // controller, but 0x32 requires the four-lane framing to be exactly right,
+    // and here it has not produced pixels across several attempts. 0x2C is
+    // strictly simpler: one command byte, no address, then data. If the panel
+    // accepts it, every question about lane widths and address phases drops out
+    // of the pixel path at once.
+    let cmd = Command::_8Bit(CMD_RAMWR, DataMode::Single);
     let mut guard = BUS.lock();
     let bus = match guard.as_mut() {
         Some(b) => b,
         None => return Ok(()),
     };
     cs_low();
-    let r = bus.half_duplex_write(DataMode::Single, cmd, addr, 0, &[]);
+    let r = bus.half_duplex_write(DataMode::Single, cmd, Address::None, 0, &[]);
     cs_high();
     r
 }
@@ -329,25 +340,13 @@ pub fn dump_routing() {
 
 /// Paints one horizontal run of one colour.
 ///
-/// The shape here is the reference firmware's, and it differs from what this
-/// driver did before in a way that matters: the window is set **once** for the
-/// whole row, RAMWR is sent **once**, and then chip select is held low while the
-/// row is streamed in FIFO-sized pieces. Every piece after the first carries
-/// **no command and no address** -- `Command::None` and `Address::None` are the
-/// equivalent of ESP-IDF's `VARIABLE_CMD | VARIABLE_ADDR` continuation flags.
-///
-/// Re-sending `0x32` with the `0x002C00` address per piece, which is what this
-/// did before, re-enters memory-write mode each time and restarts the address
-/// counter at the window origin, so every piece overwrote the same pixels. That
-/// is a real difference and it is not visible from any return code.
+/// Window once, `0x2C` once, then the row streamed as data-only transfers with
+/// chip select held low. Nothing here is quad: a standard DCS memory write does
+/// not need four lanes, and using them has not worked.
 fn push_row(y: u16, colour: u16) -> Result<(), esp_hal::spi::Error> {
     const ROW_BYTES: usize = (DRAW_W as usize) * 2;
 
-    // One window for the whole row.
     set_window(ORIGIN_X, ORIGIN_Y + y, DRAW_W, 1)?;
-
-    // Enter memory-write mode once.
-    ramwr_enter()?;
 
     let lo = (colour & 0xFF) as u8;
     let hi = (colour >> 8) as u8;
@@ -358,29 +357,48 @@ fn push_row(y: u16, colour: u16) -> Result<(), esp_hal::spi::Error> {
         None => return Ok(()),
     };
 
+    // ONE chip-select window for the command and every byte of its payload.
+    //
+    // `0x2C` is not a mode-setting register write that a later transfer can
+    // pick up from -- it IS the memory-write instruction, and its pixel data has
+    // to follow inside the same burst. The controller treats a chip-select edge
+    // as end-of-burst and discards whatever comes after it, so releasing the
+    // select between the command and the data throws the whole row away. The
+    // earlier version did exactly that: `ramwr_enter()` bracketed the command in
+    // its own select pulse and then re-asserted for the payload.
     cs_low();
+
     let mut sent = 0usize;
-    let mut first = true;
     let mut buf = [0u8; CHUNK];
+    let mut first = true;
     while sent < ROW_BYTES {
         let n = core::cmp::min(CHUNK, ROW_BYTES - sent);
+        if first {
+            // Command and first payload bytes in one transfer.
+            let r = bus.half_duplex_write(
+                DataMode::Single,
+                Command::_8Bit(CMD_RAMWR, DataMode::Single),
+                Address::None,
+                0,
+                &[],
+            );
+            if let Err(e) = r {
+                cs_high();
+                return Err(e);
+            }
+            first = false;
+        }
         for k in 0..n / 2 {
             buf[k * 2] = lo;
             buf[k * 2 + 1] = hi;
         }
-        // The first piece opens the pixel stream with 0x32 and the RAMWR
-        // address; the rest continue it with no command and no address, which
-        // is what keeps the controller's address counter advancing.
-        let (cmd, addr) = if first {
-            (
-                Command::_8Bit(CMD_PIXELS, DataMode::Single),
-                Address::_24Bit(ADDR_RAMWR, DataMode::Single),
-            )
-        } else {
-            (Command::None, Address::None)
-        };
-        let r = bus.half_duplex_write(DataMode::Quad, cmd, addr, 0, &buf[..n]);
-        first = false;
+        let r = bus.half_duplex_write(
+            DataMode::Single,
+            Command::None,
+            Address::None,
+            0,
+            &buf[..n],
+        );
         if let Err(e) = r {
             cs_high();
             return Err(e);

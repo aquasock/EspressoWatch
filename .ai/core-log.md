@@ -931,3 +931,33 @@ Guessing has stopped paying and the next step should remove the uncertainty rath
 - User Test: FAIL
 
 ---
+
+## 31 COMMIT Unreleased 2026-12-13T12:55:03-07:00
+
+#### Coming From:
+
+Unreleased edd82f0
+
+#### Purpose:
+
+Move the pixel path off the QSPI opcode onto the standard MIPI DCS memory write, and hold chip select across a command and its payload instead of around them separately.
+
+#### Outcome:
+
+Two changes, one of them a real bug in the change made minutes before it. The operator reported that the glass has been dark since a reboot taken to fit the SD card, which was before any display driver existed in this port, so there is no baseline on which this panel has ever worked under EspressoWatch and nothing about the dark state can be attributed to the driver's correctness either way; that fact is now recorded because two entries had been reading the dark glass as evidence about the init path. The first change abandons `0x32` for the pixel path and uses `0x2C`, the standard MIPI DCS MEMORY_WRITE command, which takes a plain command byte, no address phase and single-lane data. `0x32` is the QSPI write opcode and requires four-lane framing to be exactly right, and across several attempts it has never produced pixels here; `0x2C` removes lane widths and the address phase from the pixel path entirely. The second change is a defect introduced by the first and caught before it was reported as working: `0x2C` is not a mode-setting register write that a later transfer can pick up from, it is the memory-write instruction itself and its data has to follow inside the same chip-select burst, so releasing the select between them discards the payload -- which the earlier version of this same edit did by bracketing the command in its own select pulse and then re-asserting for the data. The row is now written in one select window: command, then every data chunk, then release. The panel still reports 32 tearing-effect edges on this build, the same as before, and a transitional build using `0x2C` with the split select window reported 8, which is at least consistent with the select handling mattering. The glass has not been looked at yet, so no claim is made that pixels appear. The image is 2572064 bytes with sha256 beginning `891addac`, written at `0x20000`. User Test is NOT RUN because the operator has not reported on this build. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: thirty-one of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, one eligible path, and allowed Status values.
+
+#### Next Steps:
+
+The operator's look settles this build, and the split is clean: pixels mean the QSPI opcode was the problem and the driver should stay on `0x2C`, while a dark glass means the fault is upstream of the opcode and the next instrument is the one this log has twice deferred. That instrument is the clock self-test from the source project: set FUN_IE on the SCLK pad so its input buffer reads the level the peripheral drives, run a transfer, and count transitions on that pin, where zero edges proves the peripheral never reaches the pad. A blocking transfer cannot be sampled while it runs, so either a DMA transfer sampled in flight or a bit-banged transaction is required, and if the self-test also fails then bit-banging the entire bring-up on plain GPIOs is the right fallback rather than another register theory: it removes esp-hal, the GPIO matrix and the phase-width question at once, at a speed cost a static image can afford. One fact would narrow all of this and is worth asking for explicitly: whether the panel ever showed anything under any build of this port, since the operator's report suggests it has not. Carried and unchanged: the systimer tick still reports 1 for the whole session so nothing preempts, `drivers::gps::submit_time` needs a UART-backed driver, the RTC at `0x51` is reachable and undriven, the node's bootloader is a working arrangement rather than a decision, and the reference library still carries the node's records rather than this board's.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
