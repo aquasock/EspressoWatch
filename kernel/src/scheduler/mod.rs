@@ -401,11 +401,21 @@ pub fn run() -> ! {
     }
 
     if let Some((frame_ptr, is_user, sp)) = target {
+        // Port instrumentation: points on both sides of the first context switch.
+        // A print here proves the scheduler chose a task and is about to hand the
+        // CPU to it; the matching print at the top of init_sup tells us whether
+        // the switch itself worked. `println!` writes the USB Serial/JTAG endpoint
+        // directly and does not go through a session channel, so it works no matter
+        // which task is running -- which is what makes it usable to separate a
+        // faulting switch from a console that stops delivering.
+        crate::println!("[sched] switching to tid frame={:#x} user={} sp={:#x}", frame_ptr, is_user, sp);
         crate::mm::mpu::prepare_world_switch(is_user, sp);
         unsafe {
             context::resume_task(frame_ptr);
         }
     }
+
+    crate::println!("[sched] resume_task returned without a task; idling");
 
     loop {
         core::hint::spin_loop();

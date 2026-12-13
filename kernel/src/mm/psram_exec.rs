@@ -4,7 +4,21 @@ const MMU_ACCESS_SPIRAM: u32 = 1 << 15;
 
 pub const MMU_PAGE_SIZE: u32 = 0x1_0000;
 
-pub const USER_IBUS_BASE: u32 = 0x4280_0000;
+/// Where the reserved PSRAM region is mapped for execution.
+///
+/// Not 0x42800000, which is where this region used to live: on the ESP32-S3 an
+/// instruction-cache MMU entry `i` serves both IROM `0x42000000 + i*64K` and DROM
+/// `0x3C000000 + i*64K`, so a window at 0x42800000 occupies entries 128..159,
+/// which the data cache already uses for the PSRAM pages behind 0x3C800000 --
+/// inside this project's own heap. Remapping them to point at the exec region
+/// makes the instruction cache fetch from pages it does not own, and the
+/// resulting fault reads as a bare LoadProhibited inside whatever ran first.
+///
+/// 0x43800000 occupies entries 384..415, whose data-side aliases start at
+/// 0x3D800000, past the end of the 8 MiB part, so nothing else claims them.
+/// Measured on the T-Watch Ultra: the same probe that faults at 0x42800000
+/// returns 42 at 0x43800000, which is what establishes this as the cause.
+pub const USER_IBUS_BASE: u32 = 0x4380_0000;
 
 pub const USER_REGION_SIZE: u32 = 0x20_0000;
 
@@ -55,10 +69,21 @@ extern "C" {
 }
 
 pub fn map_instruction(phys_page0: u32, num_pages: u32) -> Result<(), i32> {
+    map_instruction_at(USER_IBUS_BASE, phys_page0, num_pages)
+}
+
+/// Maps `num_pages` of PSRAM at an arbitrary instruction-bus virtual address.
+///
+/// Split out for a diagnostic: the reserved region is normally mapped at
+/// `USER_IBUS_BASE` (0x42800000), which on the ESP32-S3 aliases MMU entries that
+/// the data window already uses for its own PSRAM pages. Mapping a second window
+/// at a virtual address whose entries are not otherwise in use is how that
+/// aliasing is tested without disturbing the live mapping.
+pub fn map_instruction_at(vaddr: u32, phys_page0: u32, num_pages: u32) -> Result<(), i32> {
     let r = unsafe {
         Cache_Ibus_MMU_Set(
             MMU_ACCESS_SPIRAM,
-            USER_IBUS_BASE,
+            vaddr,
             phys_page0 * MMU_PAGE_SIZE,
             64,
             num_pages,
@@ -238,6 +263,16 @@ extern "C" {
 }
 
 pub fn selftest(data_base: u32) -> u32 {
+    selftest_at(USER_IBUS_BASE, data_base)
+}
+
+/// Same probe, called through an arbitrary instruction-bus address.
+///
+/// Used to distinguish two faults that look identical from the outside: an
+/// instruction cache that cannot fetch PSRAM at all, and one that fetches the
+/// wrong PSRAM because the virtual window chosen aliases MMU entries another
+/// mapping already owns.
+pub fn selftest_at(vaddr: u32, data_base: u32) -> u32 {
     let src = __psram_probe_tpl as *const () as usize;
     let end = __psram_probe_end as *const () as usize;
     let len = end.saturating_sub(src).max(8);
@@ -253,7 +288,7 @@ pub fn selftest(data_base: u32) -> u32 {
             "mov {t}, a0",
             "callx0 {addr}",
             "mov a0, {t}",
-            addr = in(reg) USER_IBUS_BASE,
+            addr = in(reg) vaddr,
             t = out(reg) _,
             lateout("a2") ret,
         );

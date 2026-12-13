@@ -52,7 +52,8 @@ const NET_STACK_SIZE: usize = 24 * 1024;
 /// pages serve 6 MB of heap and accept a copy, but a call through the
 /// instruction-bus alias dies at `USER_IBUS_BASE + 3` with `LoadProhibited`.
 /// Turn it on to reproduce that fault as a crash, not to boot.
-const RUN_PSRAM_EXEC_SELFTEST: bool = false;
+const RUN_PSRAM_EXEC_SELFTEST: bool = true;
+const PSRAM_EXEC_ALT_WINDOW_TEST: bool = false;
 
 #[main]
 fn main() -> ! {
@@ -83,6 +84,25 @@ fn main() -> ! {
     );
 
     let user_pages = (user_psram_size / mm::psram_exec::MMU_PAGE_SIZE as usize) as u32;
+
+    // Diagnostic: does the fetch fault follow the virtual window or the PSRAM?
+    // The reserved region is mapped at 0x42800000, whose MMU entries are also
+    // aliased by the data window for PSRAM pages that the heap already owns. This
+    // maps one page at 0x43800000 instead -- same physical PSRAM, a virtual
+    // address whose data-side alias (0x3d800000) is past the end of the fitted
+    // PSRAM and therefore owned by nothing -- and calls the probe there. Returning
+    // 42 means the instruction cache fetches PSRAM correctly and the choice of
+    // window is the fault; a fault here means quad PSRAM cannot be executed from
+    // at all and the exec pool has to move.
+    if PSRAM_EXEC_ALT_WINDOW_TEST {
+        match mm::psram_exec::map_instruction_at(0x4380_0000, 0, 1) {
+            Ok(()) => {
+                let v = mm::psram_exec::selftest_at(0x4380_0000, psram_base as usize as u32);
+                println!("[psram-exec] alt window 0x43800000 returned {} (42 = fetch works)", v);
+            }
+            Err(code) => println!("[psram-exec] alt window map failed: {}", code),
+        }
+    }
     match mm::psram_exec::map_instruction(0, user_pages) {
         Ok(()) => {
             println!(
@@ -537,6 +557,12 @@ fn banner() {
 }
 
 fn init_supervisor_task(_arg: usize) {
+    // Port instrumentation: the first instruction any task reaches. Reaching this
+    // print means the first context switch worked and the hardware is running a
+    // kernel task on the T-Watch Ultra, which is the fact the scheduler handoff is
+    // being instrumented to establish.
+    println!("[sched] init-sup entered; first context switch succeeded");
+
     // Consola primaria de userland: corre /bin/init de forma permanente. Si init sale,
     // se reinicia automáticamente sin necesidad del shell del kernel.
     loop {
@@ -550,6 +576,7 @@ fn init_supervisor_task(_arg: usize) {
         scheduler::process::reap_orphans();
 
         let _ = shell::commands::run_program("init", &[]);
+        println!("[sched] run_program(\"init\") returned");
         scheduler::yield_now();
     }
 }

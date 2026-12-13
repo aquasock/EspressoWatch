@@ -556,3 +556,37 @@ The next cycle is the scheduler handoff, and it is one small instrumented build:
 - User Test: NOT RUN
 
 ---
+
+## 19 COMMIT Unreleased 2026-12-13T10:33:39-07:00
+
+#### Coming From:
+
+Unreleased fe5b97d
+
+#### Purpose:
+
+Instrument the scheduler handoff to separate a faulting context switch from a console that stops delivering, and in doing so isolate and fix the PSRAM instruction-execution fault recorded in entry 18.
+
+#### Outcome:
+
+The scheduler was never the problem and the PSRAM fault was, and the fix is a single virtual address. Instrumentation at three points settled it in one boot: a print before `context::resume_task` in `scheduler::run` reported `switching to tid frame=0x3c49208c user=false`, a print at the top of `init_supervisor_task` reported `init-sup entered; first context switch succeeded`, and a print inside `place()` in `fs/elf.rs` reported `slot=0 text_exec=0x42800000 text_write=0x3c280000 data_write=0x3c380000 entry=0x42800000`. So the first switch works, `/bin/init` loads correctly into slot 0 and is entered at its linked address, and what failed was executing a single instruction there. The cause was the choice of instruction-bus window rather than anything about the PSRAM itself. On the ESP32-S3 an instruction-cache MMU entry `i` serves both IROM `0x42000000 + i*64K` and DROM `0x3C000000 + i*64K`, and the reserved exec region's window at `0x42800000` therefore occupies entries 128 to 159, which the data cache was already using for the PSRAM pages behind `0x3C800000` -- inside this project's own heap, which is at `0x3c480000`. Remapping those entries to point at the exec region makes the instruction cache fetch from pages it does not own, and the failure surfaces as a bare `LoadProhibited` with `EXCVADDR=0` at `0x42800003`, which is what entry 18 recorded and could not explain. The proof is a comparison rather than an argument: `map_instruction_at` and `selftest_at` were split out of `map_instruction` and `selftest` so the same probe could be mapped and called at a second virtual base, and mapping one page at `0x43800000` -- entries 384 to 415, whose data-side aliases begin at `0x3D800000`, past the end of the 8 MiB part, so nothing else claims them -- returned 42 while `0x42800000` faulted. `USER_IBUS_BASE` in `mm/psram_exec.rs` and `LINK_TEXT` in `kernel/build.rs` were both moved to `0x43800000`, keeping the assertion that userland links where slot 0 is mapped, and the ordinary selftest at the real base now reports `OK: code EXECUTED from PSRAM returned 42`, so execution from PSRAM is confirmed on this board rather than merely unblocked. `RUN_PSRAM_EXEC_SELFTEST` is back to `true` because it now passes, and the alternative-window diagnostic is left in place behind `PSRAM_EXEC_ALT_WINDOW_TEST = false` as the tool that established the cause. What is not yet done is the last step of the same run: with the fix in, `/bin/init` is placed at `0x43800000` and entered, and there is no fault, no reset, no `Exception occurred`, and no further output either, so the process does not reach a prompt. The instrumented prints in `scheduler::run`, `init_supervisor_task` and `place()` are deliberately still in the tree because they are the instrumentation the next cycle needs and removing them would mean rebuilding them. The image is 2585360 bytes at 61.64 percent of the 4 MB slot and was written at `0x20000` with the node's bootloader still at `0x0`, which is what makes the console readable; the watch's own ESP-IDF v5.3.1 bootloader logs to UART0 and would show nothing. User Test is NOT RUN because there is still no shell to accept. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: nineteen of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, five eligible paths, and allowed Status values.
+
+#### Next Steps:
+
+The next cycle starts from a placed and entered `/bin/init` that then goes quiet, so the question is now narrower than entry 18's: whether the child task is never scheduled, whether it runs and blocks on its console channel, or whether it runs and its output goes somewhere unreachable. The cheapest discriminator is a print at the entry trampoline of a user task and a count of timer ticks, because a tick that never fires would explain everything at once -- `init-sup` would block in `try_exec` waiting for a child that is ready but never dispatched, with no fault and no output, which is exactly the observed shape. The kernel console session is built as `ChannelKind::Uart`, and `kernel/src/drivers/uart.rs` reaches the USB Serial/JTAG endpoint through EP1 while the boot messages plainly arrive there, so a channel that is not flushed after the scheduler starts is the second candidate and is testable by writing to the endpoint directly from a task. Beyond that the order is unchanged: the CO5300 display driver replacing `st7789.rs`, which currently brings up an ST7789 on the AMOLED's QSPI pins and draws into nothing while `panelterm` correctly reports no panel driver, and behind it the AXP2101 at `0x34` and XL9555 at `0x20` that gate panel power. Two carried items stay open: the node's bootloader is in place as a working arrangement rather than a decision, and whether the watch's own can be reconfigured to log to USB should be settled before a release; and the reference library still carries the node's BRD, SOC, FLS and DEV records, now with a fifth correction to fold in, that the instruction-bus exec window cannot live at `0x42800000` on a part whose data cache owns those MMU entries.
+
+#### Files Modified:
+
+- kernel/build.rs
+- kernel/src/fs/elf.rs
+- kernel/src/main.rs
+- kernel/src/mm/psram_exec.rs
+- kernel/src/scheduler/mod.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

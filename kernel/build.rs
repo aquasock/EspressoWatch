@@ -54,7 +54,7 @@ const APPS: &[&str] = &[
 // These three must agree with mm::psram_exec; they are emitted into userland_bin.rs
 // and asserted there, because a linker script that disagrees with the pool would
 // overflow into the neighbouring slot at run time and not at build time.
-const LINK_TEXT: u32 = 0x4280_0000; // == psram_exec::slot_text_exec(0)
+const LINK_TEXT: u32 = 0x4380_0000; // == psram_exec::slot_text_exec(0)
 // Link-time origin only. Unlike LINK_TEXT this is NOT psram_exec::slot_data(0): the
 // pool's data half starts at the runtime PSRAM base plus TEXT_REGION_SIZE, and that
 // base depends on how many flash pages the image maps. The loader biases data by
