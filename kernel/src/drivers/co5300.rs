@@ -69,11 +69,13 @@ const CMD_PIXELS: u16 = 0x32;
 const CMD_RAMWR: u16 = 0x2C;
 const ADDR_RAMWR: u32 = 0x002C_00;
 
-/// Pixels per blocking transaction. `half_duplex_write` refuses anything larger
-/// than the 64-byte FIFO, so a frame is pushed in these little pieces. Each piece
-/// re-issues the RAMWR marker and the controller simply continues writing at the
-/// window's current position, which is why a static image is finished correctly
-/// even though it goes out in many transactions.
+/// Bytes handed to the peripheral in one transfer.
+///
+/// This is the hardware FIFO width on the ESP32-S3; `half_duplex_write` returns
+/// `FifoSizeExeeded` above it. A frame is therefore 4,000 transfers of 64 bytes,
+/// which is why the whole stream is kept inside a single chip-select window: the
+/// controller continues writing at its current position while select stays low,
+/// and re-issuing the pixel opcode would restart it at the window origin.
 const CHUNK: usize = 64;
 
 static BUS: Mutex<Option<Spi<'static, Blocking>>> = Mutex::new(None);
@@ -323,33 +325,37 @@ pub fn dump_routing() {
     }
 }
 
-/// Width of one pixel tile, in pixels.
+/// Pushes a whole 320x400 RGB565 frame to the panel.
 ///
-/// `half_duplex_write` refuses a buffer larger than the 64-byte FIFO, so a
-/// window cannot be streamed in one transaction the way the reference firmware
-/// does over DMA. A tile is therefore made exactly one FIFO wide -- 32 pixels at
-/// two bytes each -- and each tile is treated as a complete, self-contained
-/// window: set the window, enter memory-write mode, send the pixels, release
-/// chip select.
+/// # The framing, and why it is this one
 ///
-/// That shape matters more than it looks. The controller treats a chip-select
-/// edge as end-of-burst and discards the rest, and re-issuing RAMWR restarts the
-/// address counter at the window origin rather than resuming it -- which is why
-/// sending a whole row as many small chunks would either be discarded or
-/// overwrite the same few pixels. One window per transfer avoids both.
-
-/// Paints one horizontal run of one colour.
+/// `co5300_bb` drives this panel and is the only implementation that has ever
+/// put a picture on this glass, so its wire shape is the definition of correct
+/// here and this follows it exactly:
 ///
-/// Window once, `0x2C` once, then the row streamed as data-only transfers with
-/// chip select held low. Nothing here is quad: a standard DCS memory write does
-/// not need four lanes, and using them has not worked.
-fn push_row(y: u16, colour: u16) -> Result<(), esp_hal::spi::Error> {
-    const ROW_BYTES: usize = (DRAW_W as usize) * 2;
+///   * the stream opens with opcode `0x32` on ONE lane, then the 24-bit address
+///     `0x002C00` on ONE lane, then no payload;
+///   * the pixel payload that follows is on FOUR lanes, two bits per lane per
+///     clock, high nibble first, and each pixel's HIGH byte goes before its low
+///     byte.
+///
+/// The two earlier failures are both recorded in the bit-bang driver and both
+/// are easy to make again. `0x2C` on its own produces nothing on this
+/// controller. And sending `0x32` with a single-lane payload makes the
+/// controller slice the byte stream into nibbles and reassemble nonsense, which
+/// shows as a uniform green whatever was sent -- including white and black.
+///
+/// The payload is given to the peripheral as plain RGB565 bytes and the
+/// peripheral splits each one into its two nibbles across the four lanes, which
+/// is the same transformation `quad_byte` does by hand.
+pub fn present(buf: &[u8]) -> Result<(), esp_hal::spi::Error> {
+    const WANT: usize = (DRAW_W as usize) * (DRAW_H as usize) * 2;
+    if buf.len() < WANT {
+        return Ok(());
+    }
 
-    set_window(ORIGIN_X, ORIGIN_Y + y, DRAW_W, 1)?;
-
-    let lo = (colour & 0xFF) as u8;
-    let hi = (colour >> 8) as u8;
+    // Window once for the whole drawable rectangle.
+    set_window(ORIGIN_X, ORIGIN_Y, DRAW_W, DRAW_H)?;
 
     let mut guard = BUS.lock();
     let bus = match guard.as_mut() {
@@ -357,47 +363,31 @@ fn push_row(y: u16, colour: u16) -> Result<(), esp_hal::spi::Error> {
         None => return Ok(()),
     };
 
-    // ONE chip-select window for the command and every byte of its payload.
-    //
-    // `0x2C` is not a mode-setting register write that a later transfer can
-    // pick up from -- it IS the memory-write instruction, and its pixel data has
-    // to follow inside the same burst. The controller treats a chip-select edge
-    // as end-of-burst and discards whatever comes after it, so releasing the
-    // select between the command and the data throws the whole row away. The
-    // earlier version did exactly that: `ramwr_enter()` bracketed the command in
-    // its own select pulse and then re-asserted for the payload.
+    // One chip-select window for the opcode and every byte of pixel data. A
+    // select edge is end-of-burst to this controller.
     cs_low();
 
+    let open = bus.half_duplex_write(
+        DataMode::Single,
+        Command::_8Bit(CMD_PIXELS, DataMode::Single),
+        Address::_24Bit(ADDR_RAMWR, DataMode::Single),
+        0,
+        &[],
+    );
+    if let Err(e) = open {
+        cs_high();
+        return Err(e);
+    }
+
     let mut sent = 0usize;
-    let mut buf = [0u8; CHUNK];
-    let mut first = true;
-    while sent < ROW_BYTES {
-        let n = core::cmp::min(CHUNK, ROW_BYTES - sent);
-        if first {
-            // Command and first payload bytes in one transfer.
-            let r = bus.half_duplex_write(
-                DataMode::Single,
-                Command::_8Bit(CMD_RAMWR, DataMode::Single),
-                Address::None,
-                0,
-                &[],
-            );
-            if let Err(e) = r {
-                cs_high();
-                return Err(e);
-            }
-            first = false;
-        }
-        for k in 0..n / 2 {
-            buf[k * 2] = lo;
-            buf[k * 2 + 1] = hi;
-        }
+    while sent < WANT {
+        let n = core::cmp::min(CHUNK, WANT - sent);
         let r = bus.half_duplex_write(
-            DataMode::Single,
+            DataMode::Quad,
             Command::None,
             Address::None,
             0,
-            &buf[..n],
+            &buf[sent..sent + n],
         );
         if let Err(e) = r {
             cs_high();
@@ -405,8 +395,23 @@ fn push_row(y: u16, colour: u16) -> Result<(), esp_hal::spi::Error> {
         }
         sent += n;
     }
+
     cs_high();
     Ok(())
+}
+
+/// Whether the bus was claimed, which is what `present` needs to do anything.
+pub fn is_ready() -> bool {
+    BUS.lock().is_some()
+}
+
+/// Sets panel brightness, 0 to 255.
+///
+/// Exposed rather than hardcoded because it is half the power story on an
+/// AMOLED: the CPU now genuinely sleeps when idle, and a panel left at full
+/// brightness spends more than the CPU does.
+pub fn set_brightness(level: u8) -> Result<(), esp_hal::spi::Error> {
+    reg_write(0x51, &[level])
 }
 
 /// Counts edges on the panel's tearing-effect line, which is the only signal a
@@ -431,25 +436,4 @@ pub fn te_transitions() -> u32 {
         }
     }
     edges
-}
-
-/// Paints solid horizontal bands into the drawable rectangle.
-///
-/// The bring-up pattern: it proves the bus shape, the reset timing, the window
-/// registers and the byte order at once, because each of those failing produces
-/// a visibly different wrong picture rather than no picture at all.
-pub fn colour_bars(colours: &[u16]) -> Result<(), esp_hal::spi::Error> {
-    dump_routing();
-    if colours.is_empty() {
-        return Ok(());
-    }
-    let bars = colours.len();
-    let mut y = 0u16;
-    while y < DRAW_H {
-        let idx = (y as usize * bars) / DRAW_H as usize;
-        let c = colours[core::cmp::min(idx, bars - 1)];
-        push_row(y, c)?;
-        y += 1;
-    }
-    Ok(())
 }

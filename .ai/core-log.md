@@ -1250,3 +1250,36 @@ The board now idles after everything it can currently do, so the remaining work 
 - User Test: NOT RUN
 
 ---
+
+## 41 COMMIT Unreleased 2026-12-13T16:42:53-07:00
+
+#### Coming From:
+
+Unreleased acc8eff
+
+#### Purpose:
+
+Give the display a framebuffer that programs can draw into, carried over SPI instead of bit-banging, so the screen stops being a boot-time curiosity.
+
+#### Outcome:
+
+The panel now runs off a 320x400 RGB565 framebuffer in PSRAM and a full frame takes 43 to 44 ms instead of seconds. The transport was rewritten against the wire shape the bit-bang driver had already established and recorded in DEV-002 rather than against a datasheet, which is the only reason it worked on the first build: opcode `0x32` and address `0x002C00` on one lane, then the pixel payload on four lanes with the high byte of each pixel first. The payload is handed to the peripheral as plain RGB565 bytes and the peripheral performs the same nibble split that `quad_byte` did by hand. The whole stream stays inside one chip-select window, because a select edge is end-of-burst to this controller and re-issuing the opcode would restart it at the window origin; that costs 4000 transfers of 64 bytes per frame, the ESP32-S3 FIFO width, and still measures 43 ms. `fb.rs` was replaced outright: it had been a 128x64 one-bit stub inherited from the Waveshare board, carrying sixteen times less data in a format this panel does not accept, and it is now the real surface at 250 KiB allocated from the heap so it lands in PSRAM rather than in the 512 KiB of internal DRAM. Presenting is on demand and never on a timer, which was a deliberate choice rather than a stage: a watch whose panel repaints sixty times a second spends more energy on the glass than on the CPU that this project just taught to sleep. Verified that the two do not conflict -- with the panel up and a frame already presented the board still sits at 96.5% of ticks on the idle task with `sched_repaired` at 0. The client path is proven rather than assumed. `fbtest` was rewritten from a 128x64 assumption into the first real client of the primitive: it queries the geometry instead of hardcoding it, draws 400 rows through `/dev/fb0` at byte offsets, and calls `FBIO_PRESENT`, reporting 400 rows drawn in 50 ms and presented in 44 ms. That program knows nothing about SPI, the CO5300 or window registers, which is the property that makes the framebuffer a primitive rather than a driver detail, and it is the shape a watch face and a later emulator will both take. The buffer's contents were checked by reading it back through the device at the centre of each band and finding f800, 07e0, 001f, ffff, 0000 and 8410 in order. Two things were added while in the file because they belong to the same surface: `FBIO_SET_BRIGHTNESS`, since chip command `0x51` had been hardcoded to `0xFF` at boot and brightness is the other half of the power story now that the CPU idles, and `FBIO_GET_DRAWINFO`, because the drawable rectangle and the panel's full extent are no longer the same number and a client should not have to know that. The bit-bang driver is left in place and reachable behind a single constant in the boot path, deliberately: a write-only panel cannot confirm its own correct operation, so if this build is dark on the glass the fault is known to be in the transfer and the path that is known to draw is one line away. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at forty-one of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values. `DEV-007` was added for the framebuffer and its index and routing entries, and the set still parses as YAML at 82 records with no duplicate ids.
+
+#### Next Steps:
+
+The screen now has one buffer and no drawing primitives above it, and the next client is what will show which of those to build first. For the console, `panelterm` already does everything except put pixels on the glass -- it keeps a scroll ring, decodes ANSI and drives a text grid -- but it draws through `st7789`, which is the other board's panel, so it needs redirecting onto `fb.rs` and a font blit to go with it. For a watch face, the useful draw surface is rectangles and text and nothing else, which is the same small set, so a 2D helper with fill-rect, blit and glyph draw serves both and should come before either. Double buffering stays deferred until something animates; the tear it would fix needs movement to be visible. Two things worth doing at the same time: the present path has no tearing control, and the TE line on GPIO 6 is armed by the init sequence and currently unused, so it is the cheap route to vsync later; and `FBIO_SET_BRIGHTNESS` exists but nothing reduces brightness on idle, which is now the largest remaining power draw on the board.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300.rs
+- kernel/src/drivers/fb.rs
+- kernel/src/main.rs
+- userland/apps/src/bin/fbtest.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

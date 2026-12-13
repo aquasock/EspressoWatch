@@ -143,6 +143,7 @@ rules:
 | Why does a closed socket panic the net task | `API-006` |
 | How do I read the real ARP and route tables | `API-007` |
 | Where must a socket wait for data | `API-008` |
+| How does a program draw on the display | `DEV-007` |
 | Is the systimer tick frozen, and why does the CPU never idle | `API-014` |
 | Why does a program that sleeps still burn CPU | `API-015` |
 | How does one task wait for another to finish | `API-016` |
@@ -194,6 +195,7 @@ DEV-002: "A CO5300 register write is command 0x02, a 24-bit address holding the 
 DEV-003: "The panel pads on GPIO 38, 39, 40, 42, 45, 41 and 37 have no IO_MUX SPI function, so they go through the GPIO matrix and each needs its output driver on; in a four-lane write D1 at GPIO 39 is driven too, and routing it as a plain MISO leaves it at out_sel 256 with the enable bit clear so the payload arrives with one lane dead"
 DEV-004: "An SD card initialises at 3.3 V and only drops to 1.8 V after both sides agree, so a card whose supply is held at 1.8 V from reset never answers; this board comes up with ALDO1 enabled at code 0x0D, which is 1.8 V, and the enable bit reading set makes the rail look healthy while the card stays dark"
 DEV-005: "The card fitted on this bench is SDHC with 15601664 sectors of 512 bytes, 7618 MiB, holding one FAT32 partition of type 0x0c at LBA 2048 with 512-byte sectors, 8 sectors per cluster so 4096 bytes per cluster, 1946140 clusters and the label ESPWATCH"
+DEV-007: "The display primitive is a 320x400 RGB565 framebuffer in PSRAM exposed as /dev/fb0: a client writes pixels at a byte offset and calls FBIO_PRESENT, which pushes the frame over SPI3 in 43 to 44 ms. One buffer, no shared mapping, and never refreshed on a timer, so an idle board stays idle with a frame already on the glass"
 FS-001: "A FAT32 BPB carries the sector size, sectors per cluster, reserved sector count, FAT count, root cluster and FAT size, and every cluster number is read against those rather than assumed"
 FS-002: "Each long-filename entry holds 13 UCS-2 code units, is sequence-numbered, and the entries are stored in reverse order immediately before the 8.3 entry they belong to"
 FS-003: "A FAT entry's next cluster is the low 28 bits of the 32-bit word, with the top four bits reserved, and the end of a chain is any value at or above 0x0FFFFFF8"
@@ -1490,6 +1492,22 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "kernel/src/scheduler/process.rs: the nested-trap note, which is the other known cause of a stale current"
     - "Measurement on this bench 2026-12-13 (core-log entry 40)"
   verification: "Established by bisection on the board rather than by reading. The entry-38 firmware ran the same sequence -- four commands, then `wifi scan` -- and left a clean task table every time, with /bin/sh correctly `blocked`. The entry-39 firmware, which added the request, wedged a `/bin/sh` and child pair on the same sequence with sched_repaired at 2. Reverting only the request, on an otherwise identical build including the scan event work, produced a clean table with sched_repaired 0 across repeated commands, two scans and a background job."
+
+- record_id: DEV-007
+  kind: DEVICE
+  topic_id: DEV
+  title: "The display primitive is a 320x400 RGB565 framebuffer in PSRAM, presented on demand"
+  status: VERIFIED
+  verified_date: 2026-12-13
+  statement: "kernel/src/drivers/fb.rs owns one 256000-byte RGB565 frame, allocated from the heap at boot so it lands in PSRAM rather than in the 512 KiB of internal DRAM, and exposes it as /dev/fb0 for byte-offset read and write. Two ioctls matter to a client: FBIO_GET_VSCREENINFO returns (width << 16) | height, and FBIO_PRESENT sends the frame to the panel through kernel/src/drivers/co5300.rs, which writes the whole 320x400 window and then streams the payload in 64-byte pieces inside one chip-select window, four lanes at a time, following the framing DEV-002 records. The panel is never refreshed on a timer."
+  consequence: "This is the layer every drawing client is meant to share. A console wants cells and a scroll region; a watch face and an emulator want pixels and no notion of a cell at all. Putting the framebuffer underneath both means neither has to know the panel's wire protocol, and the kernel's own boot pattern is just another client of the same surface. Presenting takes 43 to 44 ms for the full 250 KiB, about 23 frames per second, against seconds for the bit-banged bring-up that preceded it. Two constraints are deliberate rather than unfinished: there is one buffer, because double buffering costs another 250 KiB and nothing animates yet, and there is no shared mapping, so a client's write costs one copy. A full-frame write is 400 row writes of 640 bytes and measured 50 ms from userland, which is fine at these rates and is the number to revisit if it becomes the bottleneck."
+  sources:
+    - "kernel/src/drivers/fb.rs: the frame, the device, and the ioctl set"
+    - "kernel/src/drivers/co5300.rs: present, set_window and reg_write"
+    - "kernel/src/main.rs: the boot path that initialises SPI3, brings the panel up and presents the bands"
+    - "userland/apps/src/bin/fbtest.rs: a client that queries, draws 400 rows and presents"
+    - "Measurement on this bench 2026-12-13 (core-log entry 41)"
+  verification: "Measured on the watch. The boot log reports the frame presented from the framebuffer, 320x400 and 250 KiB, in 43 ms, and the same path driven from userland by fbtest reports 400 rows drawn in 50 ms and presented in 44 ms. The buffer's contents were checked by reading it back through /dev/fb0 at the centre of each of the six bands: f800, 07e0, 001f, ffff, 0000 and 8410, in that order, which is the intended red, green, blue, white, black and grey. Presenting is on demand, so idling is unaffected: with the panel up and a frame already on it the board still sits at 96.5% of ticks on the idle task with sched_repaired at 0."
 
 ```
 

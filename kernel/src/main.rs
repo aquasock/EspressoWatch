@@ -393,24 +393,70 @@ fn main() -> ! {
         println!("[xl9555] not present at {:#04x}", drivers::xl9555::ADDR);
     }
 
-    // The CO5300 is driven by bit-banging plain GPIOs here, not through the SPI
-    // peripheral.
+    // The CO5300 is driven through SPI3 here, from a framebuffer.
     //
-    // Eight builds through esp-hal left the glass dark, and every one of them
-    // depended on the peripheral emitting its command, address and data phases
-    // correctly -- a claim no return code can confirm on a write-only panel.
-    // Bit-banging removes that dependency: no peripheral, no GPIO-matrix
-    // routing, no DMA, no phase widths, just four pads driven in the order the
-    // protocol requires. If bars appear, the wire works and the SPI driver can
-    // be rebuilt against it knowing what correct looks like. If the glass stays
-    // dark with the pins toggled by hand, the panel is not receiving commands at
-    // all and the fault is upstream of any transfer code.
-    println!("[lcd] CO5300 bring-up by bit-bang on GPIO 40/38/41/37");
+    // Bit-banging drove this panel successfully and was the way to find out what
+    // "correct" looks like on the wire, but it takes seconds per frame and so
+    // cannot be anything but a static bring-up pattern. The SPI driver is built
+    // against the wire shape the bit-bang driver established and recorded --
+    // opcode 0x32 and address 0x002C00 single-lane, then a four-lane payload,
+    // high byte first -- which is the one combination that has ever produced a
+    // picture on this glass.
+    //
+    // `LCD_BITBANG` is kept as a one-line escape hatch rather than deleted,
+    // because a write-only panel cannot confirm its own correct operation: if
+    // this comes up dark, flipping the constant restores the path that is known
+    // to draw, and the fault is then known to be in the transfer rather than in
+    // the panel or the wiring.
+    const LCD_BITBANG: bool = false;
+
     // Six bars so a wrong colour or a wrong order is visible by name.
-    // Six bars with the pixel path on 0x2C single-lane.
     const BARS: [u16; 6] = [0xF800, 0x07E0, 0x001F, 0xFFFF, 0x0000, 0x8410];
-    drivers::co5300_bb::run(&BARS);
-    println!("[lcd] bit-bang bring-up finished");
+
+    if LCD_BITBANG {
+        println!("[lcd] CO5300 bring-up by bit-bang on GPIO 40/38/41/37");
+        drivers::co5300_bb::run(&BARS);
+        println!("[lcd] bit-bang bring-up finished");
+    } else {
+        println!("[lcd] CO5300 bring-up on SPI3 (SCLK 40, D0-D3 38/39/42/45)");
+        match drivers::co5300::init(
+            peripherals.SPI3,
+            peripherals.GPIO40,
+            peripherals.GPIO38,
+            peripherals.GPIO39,
+            peripherals.GPIO42,
+            peripherals.GPIO45,
+            peripherals.GPIO41,
+            peripherals.GPIO37,
+        ) {
+            Ok(()) => {
+                match drivers::co5300::bring_up() {
+                    Ok(()) => println!("[lcd] init sequence sent"),
+                    Err(e) => println!("[lcd] init failed: {:?}", e),
+                }
+                // The frame lives in PSRAM; a failure here leaves the panel up
+                // and blank, which is a better state than not initialising it.
+                match drivers::fb::init() {
+                    Ok(()) => {
+                        drivers::fb::bands(&BARS);
+                        let t0 = arch::xtensa::timer::uptime_ms();
+                        match drivers::fb::present() {
+                            Ok(()) => println!(
+                                "[lcd] frame presented from framebuffer ({}x{}, {} KiB) in {} ms",
+                                drivers::fb::FB_WIDTH,
+                                drivers::fb::FB_HEIGHT,
+                                drivers::fb::FB_BYTES / 1024,
+                                arch::xtensa::timer::uptime_ms().saturating_sub(t0)
+                            ),
+                            Err(e) => println!("[lcd] present failed: {:?}", e),
+                        }
+                    }
+                    Err(e) => println!("[lcd] framebuffer allocation failed: {:?}", e),
+                }
+            }
+            Err(e) => println!("[lcd] spi init failed: {:?}", e),
+        }
+    }
 
     // The RGB driver is NOT initialised on this board, and that is a
     // correctness decision rather than a simplification. It drives a WS2812B
