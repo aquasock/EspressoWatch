@@ -400,7 +400,11 @@ fn ui(frame: &mut Frame, state: &State) {
     if inner.height > 0 {
         frame.render_widget(
             Paragraph::new("j/k or arrows select, space ticks, q quits")
-                .style(Style::default().fg(Color::Gray)),
+                .style(
+                    Style::default()
+                        .fg(Color::Gray)
+                        .add_modifier(Modifier::UNDERLINED),
+                ),
             Rect::new(inner.x, inner.y, inner.width, 1),
         );
     }
@@ -412,7 +416,10 @@ fn ui(frame: &mut Frame, state: &State) {
         let selected = i == state.selected;
         let text = if selected { ITEM_SELECTED[i] } else { ITEM_PLAIN[i] };
         let style = if selected {
-            Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(Color::White)
         };
@@ -451,7 +458,8 @@ fn ui(frame: &mut Frame, state: &State) {
     }
 
     frame.render_widget(
-        Paragraph::new(ITEMS[state.selected]).style(Style::default().fg(Color::Gray)),
+        Paragraph::new(ITEMS[state.selected])
+            .style(Style::default().fg(Color::Gray).add_modifier(Modifier::REVERSED)),
         footer,
     );
 }

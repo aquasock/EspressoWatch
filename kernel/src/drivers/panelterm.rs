@@ -103,6 +103,10 @@ static SHADOW: crate::arch::xtensa::sync::Mutex<[Line; TEXT_ROWS]> =
     crate::arch::xtensa::sync::Mutex::new([[SPACE; GRID_COLS]; TEXT_ROWS]);
 static SHADOW_COLOURS: crate::arch::xtensa::sync::Mutex<[[u16; GRID_COLS]; TEXT_ROWS]> =
     crate::arch::xtensa::sync::Mutex::new([[C_WHITE; GRID_COLS]; TEXT_ROWS]);
+static SHADOW_BGS: crate::arch::xtensa::sync::Mutex<[[u16; GRID_COLS]; TEXT_ROWS]> =
+    crate::arch::xtensa::sync::Mutex::new([[C_BLACK; GRID_COLS]; TEXT_ROWS]);
+static SHADOW_FLAGS: crate::arch::xtensa::sync::Mutex<[[u8; GRID_COLS]; TEXT_ROWS]> =
+    crate::arch::xtensa::sync::Mutex::new([[0u8; GRID_COLS]; TEXT_ROWS]);
 /// True once the shadow describes the whole visible grid.
 static SHADOW_VALID: AtomicBool = AtomicBool::new(false);
 /// Framebuffer generation observed right after the last present this shadow matches.
@@ -394,7 +398,34 @@ fn cell_colour(cell: &vt100::Cell) -> u16 {
             }
         }
     }
-    colour_rgb565(fg)
+    colour_for(fg, C_WHITE)
+}
+
+/// Background colour for one cell; the terminal's default background is black
+/// on this panel, matching the palette's default foreground white.
+fn cell_bg(cell: &vt100::Cell) -> u16 {
+    colour_for(cell.bgcolor(), C_BLACK)
+}
+
+/// Resolves a vt100 colour, substituting `default` for `Color::Default`.
+fn colour_for(c: vt100::Color, default: u16) -> u16 {
+    match c {
+        vt100::Color::Default => default,
+        other => colour_rgb565(other),
+    }
+}
+
+/// Attribute flags for one cell: SGR inverse and underline become the
+/// framebuffer's per-cell flags; everything else is currently ignored.
+fn cell_flags(cell: &vt100::Cell) -> u8 {
+    let mut f = 0u8;
+    if cell.inverse() {
+        f |= fb::CELL_INVERSE;
+    }
+    if cell.underline() {
+        f |= fb::CELL_UNDERLINE;
+    }
+    f
 }
 
 /// Draws the terminal screen into the grid, composing only rows that changed.
@@ -425,6 +456,8 @@ fn redraw() {
         // lock is held for one row of cell reads only, never across a push.
         let mut line = [SPACE; GRID_COLS];
         let mut colours = [C_WHITE; GRID_COLS];
+        let mut bgs = [C_BLACK; GRID_COLS];
+        let mut flags = [0u8; GRID_COLS];
         {
             let guard = PARSER.lock();
             if let Some(p) = guard.as_ref() {
@@ -433,6 +466,8 @@ fn redraw() {
                     if let Some(cell) = screen.cell(row as u16, c as u16) {
                         line[c] = cell_cp(cell);
                         colours[c] = cell_colour(cell);
+                        bgs[c] = cell_bg(cell);
+                        flags[c] = cell_flags(cell);
                     }
                 }
             }
@@ -445,7 +480,9 @@ fn redraw() {
             let same = {
                 let sh = SHADOW.lock();
                 let shc = SHADOW_COLOURS.lock();
-                sh[i] == line && shc[i] == colours
+                let shb = SHADOW_BGS.lock();
+                let shf = SHADOW_FLAGS.lock();
+                sh[i] == line && shc[i] == colours && shb[i] == bgs && shf[i] == flags
             };
             if same {
                 ROWS_SKIPPED.fetch_add(1, Ordering::Relaxed);
@@ -453,12 +490,24 @@ fn redraw() {
             }
         }
 
-        let _ = fb::draw_text_row_cp(row, &line, Some(&colours), C_WHITE, C_BLACK);
+        let _ = fb::draw_text_row_cp_styled(
+            row,
+            &line,
+            Some(&colours),
+            Some(&bgs),
+            Some(&flags),
+            C_WHITE,
+            C_BLACK,
+        );
         {
             let mut sh = SHADOW.lock();
             let mut shc = SHADOW_COLOURS.lock();
+            let mut shb = SHADOW_BGS.lock();
+            let mut shf = SHADOW_FLAGS.lock();
             sh[i] = line;
             shc[i] = colours;
+            shb[i] = bgs;
+            shf[i] = flags;
         }
         ROWS_DRAWN.fetch_add(1, Ordering::Relaxed);
         drawn_rows = drawn_rows.wrapping_add(1);

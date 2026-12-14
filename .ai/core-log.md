@@ -2943,3 +2943,36 @@ None.
 - User Test: PASS
 
 ---
+
+## 94 COMMIT Unreleased 2026-12-14T11:11:08-07:00
+
+#### Coming From:
+
+Unreleased bcc3acb
+
+#### Purpose:
+
+Render per-cell background colours, inverse video and underline in the panel console and exercise them in the `tui` demo.
+
+#### Outcome:
+
+The panel console now draws the full per-cell style it receives: foreground, background, inverse and underline. `kernel/src/drivers/fb.rs` gained `draw_text_row_cp_styled`, which takes optional per-cell background and flag arrays (CELL_UNDERLINE, CELL_INVERSE, CELL_HIDDEN), swaps foreground and background for an inverted cell, fills each cell's background, draws the glyph, and paints the cell's bottom pixel row as an underline; `draw_text_row_cp` delegates to it with no background or flags so existing callers are unchanged. `kernel/src/drivers/panelterm.rs` now extracts `cell_bg` (default black), `cell_flags` (inverse and underline) and default-substituting foreground from each vt100 cell, tracks them alongside the codepoints and colours in the row shadow (`SHADOW_BGS`, `SHADOW_FLAGS`) so unchanged-row skipping still works, and calls the styled renderer; the shadow compare now includes codepoints, foreground, background and flags. `userland/apps/src/bin/tui.rs` exercises the attributes: the selected item is black on green bold, the hint line is underlined and the footer is reversed, and its binary still fits (`.text` 46157 B, `.rodata` 32849 B). The build passed with no new warnings, the host suite is 634 of 634, and the image is 2806752 bytes at 66.92 percent of the slot with sha256 `68a62c493b473fc9adf847dfe31fe0a0b14cba97882da517841d72a92de555c3`, written at `0x20000` with esptool reporting a verified hash. On the watch after flashing, `tui` ran over the serial console and emitted the expected sequences (`\x1b[0;30;42;1m`, `\x1b[0;37;4m`, `\x1b[0;37;7m` alongside foreground SGRs), stayed interactive and exited on q; the panel glass itself has not yet been visually checked by the operator on this build, so User Test is NOT RUN. README and reference record DEV-009 were updated for background, inverse and underline. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as ninety-four of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator should run `tui` on the panel and confirm the selected row shows its green background with black text, the hint line is underlined, and the footer is inverse video (and that over SSH/rnsh the same attributes render); SSH/rnsh already render SGR natively so the panel is the surface under test. Remaining panel niceties left out: italic/dim/blink are parsed by vt100 but not visibly distinguished, and wide-character continuation cells are blanked. Remaining open work elsewhere is unchanged from entry 93: the clock ladder edge parked by the operator, the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, and the README's untested-on-this-board items. The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- kernel/src/drivers/fb.rs
+- kernel/src/drivers/panelterm.rs
+- userland/apps/src/bin/tui.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

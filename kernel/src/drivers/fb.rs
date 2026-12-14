@@ -300,6 +300,11 @@ pub fn draw_text_page(lines: &[&str], fg: u16, bg: u16) -> usize {
 /// Rows outside the grid are ignored rather than clamped: a console that asked to
 /// draw row 41 has an off-by-one, and silently drawing it at row 39 would hide
 /// that.
+/// Per-cell flags accepted by `draw_text_row_cp_styled`.
+pub const CELL_UNDERLINE: u8 = 1;
+pub const CELL_INVERSE: u8 = 2;
+pub const CELL_HIDDEN: u8 = 4;
+
 pub fn draw_text_row_cp(
     row: usize,
     chars: &[u16],
@@ -307,19 +312,39 @@ pub fn draw_text_row_cp(
     fg_default: u16,
     bg: u16,
 ) -> KResult<()> {
+    draw_text_row_cp_styled(row, chars, fgs, None, None, fg_default, bg)
+}
+
+/// Draws one text row with per-cell foreground, background and attribute flags.
+///
+/// `bg_default` is the row's background for cells that do not supply one. Each
+/// cell's `flags` byte may carry `CELL_UNDERLINE`, `CELL_INVERSE` (which swaps the
+/// cell's foreground and background) and `CELL_HIDDEN` (which suppresses the glyph
+/// while keeping the background). Underline is drawn along the bottom pixel row
+/// of the cell in the cell's effective foreground colour.
+pub fn draw_text_row_cp_styled(
+    row: usize,
+    chars: &[u16],
+    fgs: Option<&[u16]>,
+    bgs: Option<&[u16]>,
+    flags: Option<&[u8]>,
+    fg_default: u16,
+    bg_default: u16,
+) -> KResult<()> {
     use crate::drivers::font_lumen::{FONT_CELL_H, FONT_CELL_W};
 
     if row >= TEXT_ROWS {
         return Err(KError::InvalidArgument);
     }
 
-    let bgh = (bg >> 8) as u8;
-    let bgl = bg as u8;
     let y0 = row * FONT_CELL_H;
 
     with_pixels(|p| {
-        // Background across the row first, so cells the caller did not supply are
-        // cleared rather than left holding the previous frame.
+        // Background across the row first, so cells past the text grid (the
+        // 320-pixel width is not an exact multiple of a 7-pixel cell) and any
+        // cells without their own background use the row default.
+        let bgh = (bg_default >> 8) as u8;
+        let bgl = bg_default as u8;
         for py in 0..FONT_CELL_H {
             let base = ((y0 + py) * FB_WIDTH) * 2;
             let mut x = 0;
@@ -332,26 +357,59 @@ pub fn draw_text_row_cp(
 
         for ci in 0..TEXT_COLS {
             let cp = chars.get(ci).copied().unwrap_or(b' ' as u16);
-            // Both tables, through the one lookup: Lumen for text and the box
-            // table for rules and corners. Consulting only Lumen here is what
-            // rendered the welcome banner's frame as rows of question marks.
-            let glyph = crate::drivers::font::glyph(cp);
-            let fg = fgs.and_then(|f| f.get(ci).copied()).unwrap_or(fg_default);
+            let mut fg = fgs.and_then(|f| f.get(ci).copied()).unwrap_or(fg_default);
+            let mut bg = bgs.and_then(|b| b.get(ci).copied()).unwrap_or(bg_default);
+            let fl = flags.and_then(|f| f.get(ci).copied()).unwrap_or(0);
+
+            if fl & CELL_INVERSE != 0 {
+                core::mem::swap(&mut fg, &mut bg);
+            }
+
+            let x0 = ci * FONT_CELL_W;
+            let bgh = (bg >> 8) as u8;
+            let bgl = bg as u8;
             let fgh = (fg >> 8) as u8;
             let fgl = fg as u8;
-            let x0 = ci * FONT_CELL_W;
-            for py in 0..FONT_CELL_H {
-                let bits = glyph[py];
-                if bits == 0 {
-                    continue;
+
+            // Per-cell background, needed when a cell has its own colour or is
+            // inverted.
+            if fl != 0 || bgs.is_some() {
+                for py in 0..FONT_CELL_H {
+                    let base = ((y0 + py) * FB_WIDTH + x0) * 2;
+                    for px in 0..FONT_CELL_W {
+                        p[base + px * 2] = bgh;
+                        p[base + px * 2 + 1] = bgl;
+                    }
                 }
+            }
+
+            if fl & CELL_HIDDEN == 0 {
+                // Both tables, through the one lookup: Lumen for text and the box
+                // table for rules and corners. Consulting only Lumen here is what
+                // rendered the welcome banner's frame as rows of question marks.
+                let glyph = crate::drivers::font::glyph(cp);
+                for py in 0..FONT_CELL_H {
+                    let bits = glyph[py];
+                    if bits == 0 {
+                        continue;
+                    }
+                    let base = ((y0 + py) * FB_WIDTH + x0) * 2;
+                    for px in 0..FONT_CELL_W {
+                        // Bit 6 is the leftmost of the seven columns.
+                        if bits & (1 << (FONT_CELL_W - 1 - px)) != 0 {
+                            p[base + px * 2] = fgh;
+                            p[base + px * 2 + 1] = fgl;
+                        }
+                    }
+                }
+            }
+
+            if fl & CELL_UNDERLINE != 0 {
+                let py = FONT_CELL_H - 1;
                 let base = ((y0 + py) * FB_WIDTH + x0) * 2;
                 for px in 0..FONT_CELL_W {
-                    // Bit 6 is the leftmost of the seven columns.
-                    if bits & (1 << (FONT_CELL_W - 1 - px)) != 0 {
-                        p[base + px * 2] = fgh;
-                        p[base + px * 2 + 1] = fgl;
-                    }
+                    p[base + px * 2] = fgh;
+                    p[base + px * 2 + 1] = fgl;
                 }
             }
         }
