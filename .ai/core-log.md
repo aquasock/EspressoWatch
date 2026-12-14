@@ -416,3 +416,33 @@ The left-column labels are accepted at four characters; the right column of labe
 - User Test: PASS
 
 ---
+
+## 14 COMMIT Unreleased 2026-12-14T14:23:23-07:00
+
+#### Coming From:
+
+Unreleased d26e151
+
+#### Purpose:
+
+Add the same 2x bright green "ABCD" labels to the five right-column margin buttons, mirrored counter-clockwise as TinyDesk's right column.
+
+#### Outcome:
+
+`kernel/src/drivers/margins.rs` gained `RIGHT_LABELS: [&str; 5]`, and `column_pixel` now overlays `column_label_pixel` on both side columns, still gated on `COL_FILL`. `column_label_origin` and `column_label_pixel` take the column side: the left column keeps its clockwise mapping and quarter-thickness shift toward the right, while the right column uses TinyDesk's LABEL_CCW mapping -- glyph rows become pixel columns with row 0 on the left, bit 6 (leftmost dot) at the bottom, characters running bottom to top -- with the 5 px shift mirrored toward the left. Release build passed with image 2,893,024 bytes, sha256 `e897cf7ca90a51f3e685a1a601bc32c0bb909d2d34cc02792e0461f6c784f804`, flashed at `0x20000` with the hash verified; the watch rebooted and answered over rnsh (`up 0:00:29`). The operator looked at the glass and reported the mirrored pair looked good and passed. README's display bullet and reference record DEV-011 (statement, verification and quick-index entry) were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry fourteen of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+All three margin groups now carry labels; touch hit-testing for the buttons and the top status strip remain in the margin design from TinyDesk's `display.c`, `edges.h` and `statusbar.c`. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running this image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/drivers/margins.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

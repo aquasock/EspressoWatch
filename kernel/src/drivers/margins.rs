@@ -9,10 +9,12 @@
 //! background the boot clear leaves.
 //!
 //! The three bottom-strip buttons are labelled \"Next\", \"Enter\" and \"Quit\" in
-//! Lumen at 2x, bright green, centred in the button faces; the left column's
-//! five buttons are labelled \"ABCD\" at 2x, rotated 90 degrees clockwise so the
-//! text reads top to bottom (TinyDesk's LABEL_CW). The right column is still
-//! unlabelled. The corner rules are the ones TinyDesk measured and the
+//! Lumen at 2x, bright green, centred in the button faces; both columns' five
+//! buttons are labelled \"ABCD\" at 2x, rotated 90 degrees so the text stands on
+//! end as a mirror pair: the left column reads top to bottom (clockwise,
+//! TinyDesk's LABEL_CW) and the right column reads bottom to top
+//! (counter-clockwise, LABEL_CCW). The corner rules are the ones TinyDesk
+//! measured and the
 //! operator accepted: a button rounds where it faces the desktop and at the
 //! outer end of its group, and stays square where it runs into a neighbour
 //! along the glass, so a column reads as one frame around the screen rather
@@ -55,8 +57,9 @@ use crate::drivers::font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FON
 
 /// The bottom-strip labels, left to right, all at 2x.
 const BTN_LABELS: [&str; BTN_N as usize] = ["Next", "Enter", "Quit"];
-/// The left-column labels, top to bottom, all at 2x and rotated clockwise.
+/// The side-column labels, top to bottom, all at 2x and rotated.
 const LEFT_LABELS: [&str; COL_N as usize] = ["ABCD", "ABCD", "ABCD", "ABCD", "ABCD"];
+const RIGHT_LABELS: [&str; COL_N as usize] = ["ABCD", "ABCD", "ABCD", "ABCD", "ABCD"];
 const BTN_LABEL_SCALE: i32 = 2;
 
 const FB_X0: i32 = 45;
@@ -201,10 +204,9 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool) -> u16 {
             continue;
         }
         let c = button_pixel(x, y, x0, g0, x1, g1, column_corners(s, desk_right));
-        // Left column only for now; gated on the face so ink never eats into
-        // the border.
-        if c == COL_FILL && desk_right {
-            if let Some(col) = column_label_pixel(s, x, y, x0, x1, g0, g1) {
+        // Gated on the face so ink never eats into the border.
+        if c == COL_FILL {
+            if let Some(col) = column_label_pixel(s, desk_right, x, y, x0, x1, g0, g1) {
                 return col;
             }
         }
@@ -213,16 +215,18 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool) -> u16 {
     0x0000
 }
 
-/// Top-left of the 2x clockwise-rotated label in left-column slot `s`.
+/// Top-left of the 2x rotated label in column slot `s`.
 ///
 /// The bounding box swaps dimensions under rotation: width is the font cell
 /// height at 2x (20 px), height is `n * cell width * 2` (56 px for \"ABCD\").
 /// It is centred in the face inset by the radius, then shifted by a quarter of
-/// the label's thickness toward the glyph's top edge -- the right-hand side,
-/// facing the framebuffer -- matching the bottom labels' quarter-height raise
-/// in the label's own orientation.
-fn column_label_origin(s: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> (i32, i32) {
-    let label = LEFT_LABELS[s as usize];
+/// the label's thickness toward the glyph's top edge -- right for the clockwise
+/// left column, left for the counter-clockwise right column -- which is the
+/// desk-facing side in both cases and matches the bottom labels' quarter-height
+/// raise in the label's own orientation.
+fn column_label_origin(s: i32, desk_right: bool, x0: i32, x1: i32, g0: i32, g1: i32) -> (i32, i32) {
+    let labels: &[&str; COL_N as usize] = if desk_right { &LEFT_LABELS } else { &RIGHT_LABELS };
+    let label = labels[s as usize];
     let n = label.len() as i32;
     let w = (FONT_CELL_H as i32) * BTN_LABEL_SCALE;
     let h = n * (FONT_CELL_W as i32) * BTN_LABEL_SCALE;
@@ -230,34 +234,59 @@ fn column_label_origin(s: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> (i32, i32)
     let fx1 = x1 - BTN_RADIUS;
     let fy0 = g0 + BTN_RADIUS;
     let fy1 = g1 - BTN_RADIUS;
+    let shift = if desk_right { w / 4 } else { -(w / 4) };
     (
-        fx0 + ((fx1 - fx0 + 1) - w) / 2 + w / 4,
+        fx0 + ((fx1 - fx0 + 1) - w) / 2 + shift,
         fy0 + ((fy1 - fy0 + 1) - h) / 2,
     )
 }
 
-/// The clockwise-rotated label ink for left-column slot `s` at `(x, y)`.
+/// The rotated label ink for column slot `s` at `(x, y)`.
 ///
-/// Same mapping as TinyDesk's LABEL_CW: glyph rows become pixel columns with
-/// row 0 at the right edge, glyph columns become pixel rows with bit 6 (the
-/// leftmost dot) at the top, and characters run top to bottom.
-fn column_label_pixel(s: i32, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> Option<u16> {
-    let label = LEFT_LABELS[s as usize];
-    let (ox, oy) = column_label_origin(s, x0, x1, g0, g1);
+/// Left column (clockwise, TinyDesk's LABEL_CW): glyph rows become pixel
+/// columns with row 0 at the right edge, glyph columns become pixel rows with
+/// bit 6 (the leftmost dot) at the top, and characters run top to bottom.
+/// Right column (counter-clockwise, LABEL_CCW): the exact mirror -- glyph row 0
+/// is the leftmost column, the leftmost dot is at the bottom, and characters
+/// run bottom to top.
+fn column_label_pixel(
+    s: i32,
+    desk_right: bool,
+    x: i32,
+    y: i32,
+    x0: i32,
+    x1: i32,
+    g0: i32,
+    g1: i32,
+) -> Option<u16> {
+    let labels: &[&str; COL_N as usize] = if desk_right { &LEFT_LABELS } else { &RIGHT_LABELS };
+    let label = labels[s as usize];
+    let (ox, oy) = column_label_origin(s, desk_right, x0, x1, g0, g1);
     let cw = FONT_CELL_W as i32 * BTN_LABEL_SCALE;
     let ch = FONT_CELL_H as i32 * BTN_LABEL_SCALE;
     let dx = x - ox;
     let dy = y - oy;
-    if dx < 0 || dx >= ch || dy < 0 || dy >= label.len() as i32 * cw {
+    let n = label.len() as i32;
+    if dx < 0 || dx >= ch || dy < 0 || dy >= n * cw {
         return None;
     }
-    let idx = (dy / cw) as usize;
+    let (idx, gy, gx) = if desk_right {
+        (
+            (dy / cw) as usize,
+            (FONT_CELL_H as i32 - 1) - dx / BTN_LABEL_SCALE,
+            (dy % cw) / BTN_LABEL_SCALE,
+        )
+    } else {
+        (
+            (n - 1 - dy / cw) as usize,
+            dx / BTN_LABEL_SCALE,
+            (FONT_CELL_W as i32 - 1) - (dy % cw) / BTN_LABEL_SCALE,
+        )
+    };
     let ch_byte = *label.as_bytes().get(idx)?;
     if ch_byte < FONT_FIRST || ch_byte > FONT_LAST {
         return None;
     }
-    let gy = (FONT_CELL_H as i32 - 1) - dx / BTN_LABEL_SCALE;
-    let gx = (dy % cw) / BTN_LABEL_SCALE;
     let row = FONT[(ch_byte - FONT_FIRST) as usize][gy as usize];
     if row & (0x40 >> gx) != 0 {
         Some(COL_LABEL)
