@@ -469,6 +469,7 @@ pub fn render() -> String {
     out.push_str(&lxmf::render());
     out.push_str(&rnsh::render());
     out.push_str(&crate::drivers::clock::render());
+    out.push_str(&crate::drivers::pcf85063a::render());
     out.push_str(&crate::drivers::gps::render());
     out.push_str(&crate::drivers::ntp::render());
     out.push_str(&crate::drivers::sensors::render());

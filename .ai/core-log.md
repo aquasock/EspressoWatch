@@ -2048,3 +2048,38 @@ Every item from entry 58's list is now closed except in the one sense that matte
 - User Test: PASS
 
 ---
+
+## 66 COMMIT Unreleased 2026-12-13T23:14:17-07:00
+
+#### Coming From:
+
+Unreleased 8530400
+
+#### Purpose:
+
+Drive the PCF85063A real-time clock at I2C `0x51` and give it a rank in the clock ladder, the first step of qualifying this watch's time system, taking the register map and the integration shape from Escapement's measured probe rather than from a datasheet.
+
+#### Outcome:
+
+The watch now knows the date with no network, and the ladder has four ranks. `drivers::pcf85063a` reads the chip at boot and offers the reading to the clock, which steps to it before `rns::init` runs, and writes the clock back to the chip once a minute whenever something above it owns the time. The register map came from Escapement's `probes/rtc-probe/main/probe.c` and its device-tree patch, both measured on this board: `Control_1` at 0x00 with bit 5 the STOP flag, seconds at **0x04** rather than 0x02, BCD fields, and the oscillator-stopped bit in the seconds register. That mattered: the first read here used 0x02 and decoded nonsense, and the corrected read returned `54 06 06 14 01 12 26` at 0x04 with `Control_1 = 0x00`, which is 2026-12-14 06:06:54 UTC against a system clock at 06:08:47. The ladder gained `Source::Rtc` at rank 1 and the three existing ranks moved up by one so `GpsFix` stays on top: GpsFix 4, Ntp 3, GpsRtc 2, Rtc 1, Unset 0. `Rtc` takes the same 1.5 s deadband as the other whole-second source, because the chip is read to one second and its own accuracy is worse than that resolution. Three decisions are recorded in the driver and worth stating: the chip is not written when it reads as 1970, which is Escapement's `S01hwclock` year gate and is there because overwriting good time with a wrong one makes the next boot worse; `render` reports presence from a flag set by the last successful read rather than probing the bus, because a `/proc` read must not put I2C traffic on the bus, the mistake `gps::render` records; and the write-back is rate-limited to one a minute so the shared bus is not chattered on. Measured on the watch over one boot: `[clock] stepped 1797228595339527 us forward from rtc` at 2660 ms, `/proc/net/rns` reading `rtc_present: yes`, `rtc_time: 1797228598`, `rtc_bad: 0`, then SNTP associating at 15229 ms and logging `[clock] stepped 112160252 us forward from ntp`, after which `clock_source` read `ntp` at rank 3 and `[rtc] wrote 1797228723 (unix) back to the PCF85063A from ntp` persisted it; at 97 s `rtc_time: 1797228804`, which is the written value plus the 81 s elapsed, with `rtc_reads: 44`, `rtc_bad: 0` and `rtc_writes: 1`. The chip was 125 s behind SNTP, which is the drift that puts it at the bottom of the ladder. A final raw register read through the debug console returned stale bytes because the kernel's own traffic moves the chip's register pointer between the tool's pointer write and its read; that is an artifact of that tool, not of the driver, and `rtc_time` from the driver's own `write_read` is the evidence that stands. The build passed with no new warnings, the host suite is 626 of 626, the reference set parses as YAML at 86 records with unique ids, and the image flashed last is 2642032 bytes with sha256 `dd71505f0fcf200bfda943669fa28d3e0827fd6b26a41a91f1ab2c94ccb45a49`, written at `0x20000` with a read-back that matched byte for byte. RNS-013 was revised for the driven RTC and the README's three claims that it was unaddressed were corrected.
+
+#### Next Steps:
+
+The GNSS is the remaining tier and the second step of this work: the receiver is a u-blox module on UART1 at TX 43, RX 44, while `drivers::gps` speaks I2C at 0x10 to a part that is not fitted, so both GPS ranks are unreachable. That needs a UART-backed NMEA reader and the NMEA parser already in `gps.rs` reused behind it, and Escapement's bring-up notes are the place to start. Two things to check first on this board: whether the receiver's UART needs an enable or a rail from the AXP2101 or the XL9555, and what baud rate it starts at. Until then the ladder is complete in code and accurate in operation for the two ranks that can speak, and a boot with no network now stamps plausible time instead of 1970.
+
+#### Files Modified:
+
+- kernel/src/drivers/pcf85063a.rs
+- kernel/src/drivers/clock.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/rns/mod.rs
+- kernel/src/main.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

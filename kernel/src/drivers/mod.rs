@@ -22,6 +22,7 @@ pub mod netinfo;
 pub mod ntp;
 pub mod panelterm;
 pub mod passwd;
+pub mod pcf85063a;
 pub mod power;
 pub mod pty;
 pub mod pwm;

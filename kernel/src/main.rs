@@ -330,6 +330,15 @@ fn main() -> ! {
         println!("[kernel] warning: i2c::init failed: {:?}", e);
     }
 
+    // Seed the clock from the PCF85063A before anything asks for the time.
+    //
+    // This is the lowest tier of the clock ladder and the only one that works
+    // with no Wi-Fi and no sky view, which is the state a watch boots in on a
+    // table. It runs here, ahead of `rns::init`, so the announce path already
+    // has a plausible date to stamp with instead of deferring until the network
+    // answers. Every source above it replaces it as soon as one speaks.
+    drivers::pcf85063a::seed_clock();
+
     // The PMU first and read-only. This board's rails, including the microSD
     // slot's and the display's, come from the AXP2101, and the point of this
     // dump is to learn whether they are already generating at boot before any
@@ -787,6 +796,11 @@ fn heartbeat_task(_arg: usize) {
 
         // Deferred chain freeing also runs here, not only in the net task.
         crate::fs::fat32::service_pending_frees(20);
+
+        // Write the clock back into the PCF85063A once a minute, if something
+        // better than the chip has set it. Rate-limited inside, so the I2C bus
+        // is not touched on every pass.
+        crate::drivers::pcf85063a::service();
 
         // The GNSS clock offer is deliberately NOT called on this board yet.
         // `drivers::gps::submit_time` reads the receiver over I2C at 0x10, which

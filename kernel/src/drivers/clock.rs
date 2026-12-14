@@ -11,9 +11,11 @@
 //! Only three things may move it, and each is a `Source` with a rank:
 //!
 //! ```text
-//! 3  GpsFix   a receiver reporting a valid position fix; no network needed
-//! 2  Ntp      SNTP over the Wi-Fi link
-//! 1  GpsRtc   the receiver's battery-backed clock, no fix; right date, minutes off
+//! 4  GpsFix   a receiver reporting a valid position fix; no network needed
+//! 3  Ntp      SNTP over the Wi-Fi link
+//! 2  GpsRtc   the receiver's battery-backed clock, no fix; right date, minutes off
+//! 1  Rtc      the PCF85063A on the I2C bus: right date, drifting seconds, and
+//!             the only source that works with no network and no sky view
 //! 0  Unset    nothing has set it; wall time reads 1970
 //! ```
 //!
@@ -61,7 +63,10 @@ const STEP_THRESHOLD_US: i64 = 5_000_000;
 /// times in six seconds against a source that had not really changed.
 fn deadband_us(from: Source) -> i64 {
     match from {
-        Source::GpsFix | Source::GpsRtc => 1_500_000,
+        // A whole-second source at the bottom of the ladder: the PCF85063A is
+        // read to one second and its own accuracy is far worse than the reading
+        // resolution, so it gets the same deadband as the receiver's clock.
+        Source::GpsFix | Source::GpsRtc | Source::Rtc => 1_500_000,
         // SNTP carries sub-second precision, so only ignore true noise.
         Source::Ntp => 50_000,
         Source::Unset => 0,
@@ -82,6 +87,7 @@ const _: () = assert!(SLEW_MS_PER_SEC >= 2000, "a slew faster than 1/2 real time
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
     Unset,
+    Rtc,
     GpsRtc,
     Ntp,
     GpsFix,
@@ -91,15 +97,17 @@ impl Source {
     pub fn rank(self) -> u8 {
         match self {
             Source::Unset => 0,
-            Source::GpsRtc => 1,
-            Source::Ntp => 2,
-            Source::GpsFix => 3,
+            Source::Rtc => 1,
+            Source::GpsRtc => 2,
+            Source::Ntp => 3,
+            Source::GpsFix => 4,
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Source::Unset => "unset",
+            Source::Rtc => "rtc",
             Source::GpsRtc => "gps_rtc",
             Source::Ntp => "ntp",
             Source::GpsFix => "gps_fix",
@@ -108,9 +116,10 @@ impl Source {
 
     fn from_u8(v: u8) -> Self {
         match v {
-            1 => Source::GpsRtc,
-            2 => Source::Ntp,
-            3 => Source::GpsFix,
+            1 => Source::Rtc,
+            2 => Source::GpsRtc,
+            3 => Source::Ntp,
+            4 => Source::GpsFix,
             _ => Source::Unset,
         }
     }
