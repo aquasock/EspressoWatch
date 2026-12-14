@@ -10,7 +10,7 @@
 //!
 //! The three bottom-strip buttons are labelled \"Next\", \"Enter\" and \"Quit\" in
 //! Lumen at 2x, bright green, centred in the button faces; the left column's
-//! five buttons are labelled \"ABC\" at 2x, rotated 90 degrees clockwise so the
+//! five buttons are labelled \"ABCD\" at 2x, rotated 90 degrees clockwise so the
 //! text reads top to bottom (TinyDesk's LABEL_CW). The right column is still
 //! unlabelled. The corner rules are the ones TinyDesk measured and the
 //! operator accepted: a button rounds where it faces the desktop and at the
@@ -56,7 +56,7 @@ use crate::drivers::font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FON
 /// The bottom-strip labels, left to right, all at 2x.
 const BTN_LABELS: [&str; BTN_N as usize] = ["Next", "Enter", "Quit"];
 /// The left-column labels, top to bottom, all at 2x and rotated clockwise.
-const LEFT_LABELS: [&str; COL_N as usize] = ["ABC", "ABC", "ABC", "ABC", "ABC"];
+const LEFT_LABELS: [&str; COL_N as usize] = ["ABCD", "ABCD", "ABCD", "ABCD", "ABCD"];
 const BTN_LABEL_SCALE: i32 = 2;
 
 const FB_X0: i32 = 45;
@@ -216,7 +216,7 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool) -> u16 {
 /// Top-left of the 2x clockwise-rotated label in left-column slot `s`.
 ///
 /// The bounding box swaps dimensions under rotation: width is the font cell
-/// height at 2x (20 px), height is `n * cell width * 2` (42 px for \"ABC\").
+/// height at 2x (20 px), height is `n * cell width * 2` (56 px for \"ABCD\").
 /// It is centred in the face inset by the radius, then shifted by a quarter of
 /// the label's thickness toward the glyph's top edge -- the right-hand side,
 /// facing the framebuffer -- matching the bottom labels' quarter-height raise
