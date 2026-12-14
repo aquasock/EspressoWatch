@@ -1316,6 +1316,36 @@ The drawing layer is done and the measured bottleneck is the copy, so the next g
 
 - Build: PASS
 - Deployment: PASS
-- User Test: NOT RUN
+- User Test: PASS
+
+---
+
+## 43 COMMIT Unreleased 2026-12-13T17:13:42-07:00
+
+#### Coming From:
+
+Unreleased 861f9f6
+
+#### Purpose:
+
+Close the user acceptance left open on entry 42 now that the drawn scene has been confirmed on the glass, without adding any new work of its own.
+
+#### Outcome:
+
+The user reports the scene as correct, which is the acceptance the previous entry's `User Test: NOT RUN` was waiting for, so that stage is recorded as PASS and nothing else about the cycle changes. The confirmation covers the whole path at once, and it is worth saying which parts that actually settles rather than treating it as one tick. It accepts the SPI transport at 43 ms per full frame, the framebuffer contents, the `embedded-graphics` draw path including its coalesced run writes, and the text rendering, because all four are visible together in that one picture and any of them failing would have shown as a missing or wrong element. It does not change the measured conclusion that the copy into the framebuffer dominates a redraw, since acceptance is about the picture being right and not about how long it took. No observation beyond the user's report is claimed here: the pixels had already been verified by reading them back in the previous entry, so this entry records agreement rather than a new measurement. The core-syntax audit found nothing to correct, because this entry adds no files and no code, and the record it amends remains a single entry with its original timestamp rather than gaining a second one for a status change.
+
+#### Next Steps:
+
+The console is the next piece of work and is being designed before it is built, starting with character size and grid geometry, because those two numbers decide how much of the glass a shell occupies and how much of a 320x400 surface is left for anything else. The open question is whether 320x400 should stay the drawing rectangle or whether the full 410x502 glass becomes worth revisiting once text is the content, since a console is the client most sensitive to how many rows fit.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
 
 ---
