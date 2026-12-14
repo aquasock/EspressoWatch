@@ -2083,3 +2083,37 @@ The GNSS is the remaining tier and the second step of this work: the receiver is
 - User Test: PASS
 
 ---
+
+## 67 COMMIT Unreleased 2026-12-13T23:59:52-07:00
+
+#### Coming From:
+
+Unreleased 88eb130
+
+#### Purpose:
+
+Drive the u-blox MIA-M10Q GNSS receiver on UART1 and give it the top two rungs of the clock ladder, the second step of qualifying this watch's time system, using the wiring and behaviour Escapement and TinyDesk measured on this board rather than inferring either.
+
+#### Outcome:
+
+The watch sets its clock from satellites, and GPS now outranks SNTP. `drivers::gnss` raises the AXP2101's BLDO1 to 3.3 V, opens UART1 at 38400 8N1 on TX 43 / RX 44, and reads NMEA in its own 5 ms task; RMC status A goes in at `GpsFix` and anything else at `GpsRtc`, so a fix and a time-only reading land on the two rungs the ladder already had above NTP and the RTC. The wiring, the register for the rail and the pin direction all come from TinyDesk's `ports/twatchultra/main/gps.c` and `power.c` and from Escapement's GPS-001, which were measured on this board on 2026-11-12. The rail was the reason this tree had never heard the receiver: the boot PMU dump read `BLDO1=0x0d`, which is 1.8 V by the AXP2101's 500 mV plus 100 mV rule, where TinyDesk writes 3.3 V; at 3.3 V the first probe read 3280 bytes in 65 s with zero checksum failures. Three defects were found by measurement and none by reading, and each would have shipped a driver that looked finished. First, `clock::render` held `SLEW` and then called `slew_now`, which locks it again, so any read of `/proc/net/rns` while a correction was in flight panicked the board with "Kernel Mutex deadlock detected"; that bug predates this work and was invisible because nothing had ever slewed while the file was read, and the GNSS driver submitting a correction is what exposed it. Second, draining the receiver from the heartbeat lost about 94% of the stream: at 38400 baud the module produces 3840 bytes a second into a 128-byte FIFO, so it must be emptied every 33 ms, and a 500 ms reader spliced sentence fragments together, which read as "the parser never sees an RMC" when in fact `gnss_rmcs` was zero. Third, moving the drain into the net loop was still 1/6 of the wire rate -- measured 187 bytes a second from the heartbeat and about 640 from the net loop, against 3840 on the wire -- because that loop does not iterate at its nominal 10 ms idle. A dedicated task sleeping 5 ms empties the FIFO about seven times per fill and reaches 693 bytes a second with `gnss_overflow` at zero. Measured on the watch after those fixes: at 20 s `gnss_rmcs: 14`, `gnss_sats: 6`, `gnss_submits: 13`; at 120 s `gnss_bytes: 83123`, `gnss_rmcs: 114`, `gnss_bad: 2`, `gnss_overflow: 0`, and `clock_source: gps_fix` at `clock_rank: 4` with `clock_sntp_last: refused by clock (better source)` and `[clock] slewing 1511058 us over 60000 ms from gps_fix`. The operator then rebooted the watch and left it running, and a read of the live system reported `clock_source: gps_fix`, `clock_rank: 4`, `clock_steps: 1`, `gnss_fix: yes`, `gnss_sats: 6`, `gnss_rmcs: 89`, `gnss_overflow: 0`, `gnss_rx_errors: 0`, and `$GNRMC,065904.00,A,3317.63670,N,11152.85797,W,0.200,,141226,,,A,V*08` against `date -u` reading 06:59:00 UTC on 14 Dec 2026, which is User Test PASS. One measured imperfection is recorded rather than rounded away: `gnss_bad` was 38 of 1179 sentences, about 3%, with `overflow` and `rx_errors` both zero, so it is not the splicing fault returning and the clock is unaffected because one good RMC a second is enough; the cause is not yet established. The build passed with no new warnings, the host suite is 626 of 626, the reference set parses as YAML at 86 records with unique ids, and the image flashed last is 2669072 bytes with sha256 `27301342d01f9e0ee880417c7326e2368d374429b05f0eb524faa7e9f2c70e7b`, written at `0x20000` with a read-back that matched byte for byte.
+
+#### Next Steps:
+
+The 3% of sentences that fail to parse is the next thing to chase: `gnss_bad` climbs with `gnss_overflow` and `gnss_rx_errors` both zero, so the bytes are arriving complete and something rejects them, which points at the line assembler or at a sentence this parser refuses rather than at the FIFO. The second step is the test the operator deferred until all three sources existed: power the Wi-Fi access point down, reboot, and confirm the clock comes up from the PCF85063A and is then displaced by `gps_fix` with `clock_sntp_attempts` climbing and never succeeding. `drivers::gps::render` still prints `gnss_fix: unknown` and `gnss_time: -` from the old I2C path and should be dropped from the `/proc` output now that `drivers::gnss` reports the real receiver. `drivers::gps::render` should be retired from the `/proc` output once nothing needs the old path, since it prints `unknown` beside a working receiver.
+
+#### Files Modified:
+
+- kernel/src/drivers/gnss.rs
+- kernel/src/drivers/clock.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/rns/mod.rs
+- kernel/src/main.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

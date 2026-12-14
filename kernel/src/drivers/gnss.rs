@@ -1,0 +1,427 @@
+//! The u-blox MIA-M10Q GNSS receiver on UART1, and the top tiers of the clock
+//! ladder.
+//!
+//! ## What this part is
+//!
+//! A u-blox MIA-M10Q multi-constellation receiver: UART1 at 38400 8N1, from the
+//! SoC's point of view TX 43, RX 44, PPS 13. Its supply is the AXP2101's BLDO1,
+//! voltage register 0x96 and enable bit 4 of 0x90 -- one register below the
+//! speaker's BLDO2 in both, which is the kind of adjacency where a wrong write
+//! lights the amplifier and leaves the receiver dark, so the rail is read back
+//! rather than trusted.
+//!
+//! Everything above comes from TinyDesk's `ports/twatchultra/main/gps.c` and
+//! `power.c` and from Escapement's GPS-001, all verified on this board on
+//! 2026-11-12. GPS-003 records that this unit answers NMEA but not the
+//! UBX-MON-VER poll, so nothing here gates on UBX.
+//!
+//! ## The rail was the reason this tree saw nothing
+//!
+//! This tree's boot PMU dump read `BLDO1=0x0d` -- 1.8 V by the AXP2101's rule of
+//! 500 mV plus 100 mV per step -- where TinyDesk writes 3.3 V, and GPS-001
+//! records that nothing raised this rail before 2026-11-12. Raising it is what
+//! made the receiver speak here: with the rail at 3.3 V a probe read 3280 bytes
+//! in 65 s with zero checksum failures, where before there was silence.
+//! `init` raises it for that reason, and reads it back rather than trusting the
+//! write.
+//!
+//! ## Time needs no fix
+//!
+//! Escapement's GPS-005: the receiver reports valid UTC once it has decoded
+//! ephemeris from the satellites, which needs roughly thirty seconds of
+//! continuous reception and no position solution at all. Measured here on
+//! 2026-12-13: the first RMC after start carries an empty time field and status
+//! V, and by 65 s it was `$GNRMC,062508.00,V,,,,,,,141226,,,N,V*12` -- a real
+//! UTC time with no fix, in a windowless room, with GGA reporting quality 0 and
+//! no satellites in view.
+//!
+//! Because of that the rung depends on the RMC status field, not on a position:
+//! status A is a fix and goes in at `GpsFix`, anything else is time-only and
+//! goes in at `GpsRtc`. Both already sit above SNTP and above the PCF85063A in
+//! `drivers::clock`.
+//!
+//! ## How it runs
+//!
+//! `init` takes the port once at boot, so the peripheral is owned by this module
+//! rather than stolen. `service` is called from the heartbeat, drains whatever
+//! has arrived without blocking, and offers a new second to the clock. Nothing
+//! here waits for the receiver: a boot is not delayed by a module that needs
+//! half a minute to find the sky, and the clock gains its best source when that
+//! happens.
+
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use esp_hal::uart::{Config, Uart};
+use esp_hal::Blocking;
+use esp_println::println;
+
+use crate::arch::xtensa::sync::Mutex;
+use crate::drivers::clock;
+use crate::prelude::*;
+
+type Port = Uart<'static, Blocking>;
+
+const UART_BAUD: u32 = 38_400;
+
+/// BLDO1's target code: 500 mV + 28 x 100 mV = 3.3 V.
+const BLDO1_3300MV: u8 = 0x1c;
+
+/// How long the module needs after its rail before it answers. Its own
+/// oscillator has to start and its firmware to boot; opening the port earlier
+/// reads as a wiring fault. TinyDesk uses the same 300 ms.
+const RAIL_SETTLE_MS: u32 = 300;
+
+/// Longest NMEA sentence kept. The longest this receiver emits is a GSV with
+/// four satellite blocks, well under 100 octets; the rest is room for a talker
+/// this driver does not know.
+const LINE_MAX: usize = 128;
+
+/// How many bytes one `service` call will drain.
+///
+/// The heartbeat runs every 500 ms and the receiver emits about 480 bytes a
+/// second, so this leaves margin for a late call. The read goes to empty every
+/// time, so a short budget only means the rest is picked up on the next pass.
+const DRAIN_MAX: usize = 512;
+
+/// How many completed sentences one pass will hand to the parser.
+const BATCH: usize = 24;
+
+/// A reading further behind our own clock than this is a buffer artefact rather
+/// than a measurement, and correcting toward it would drag time backwards. Same
+/// rule and threshold as `gps::submit_time`.
+const STALE_SECS: u64 = 3;
+
+static PORT: Mutex<Option<Port>> = Mutex::new(None);
+
+/// Partial line carried between calls, because a sentence can arrive split.
+struct Rx {
+    line: [u8; LINE_MAX],
+    len: usize,
+}
+
+static RX: Mutex<Rx> = Mutex::new(Rx {
+    line: [0u8; LINE_MAX],
+    len: 0,
+});
+
+/// Counters, so a silent receiver is visible rather than inferred.
+static BYTES: AtomicU32 = AtomicU32::new(0);
+static SENTENCES: AtomicU32 = AtomicU32::new(0);
+static RX_ERRORS: AtomicU32 = AtomicU32::new(0);
+static BAD_CHECKSUM: AtomicU32 = AtomicU32::new(0);
+static SUBMITS: AtomicU32 = AtomicU32::new(0);
+static REFUSED: AtomicU32 = AtomicU32::new(0);
+static STALE: AtomicU32 = AtomicU32::new(0);
+static OVERFLOW: AtomicU32 = AtomicU32::new(0);
+static LAST_UNIX: AtomicU32 = AtomicU32::new(0);
+static LAST_MS: AtomicU32 = AtomicU32::new(0);
+static SATELLITES: AtomicU32 = AtomicU32::new(0);
+static FIX: AtomicBool = AtomicBool::new(false);
+static RAIL_OK: AtomicBool = AtomicBool::new(false);
+/// The second last offered, so the same reading is not offered twice. A receiver
+/// repeats its last time until the next second ticks, and re-offering it would
+/// restart the slew against a moving target.
+static LAST_SUBMITTED: Mutex<Option<u64>> = Mutex::new(None);
+/// Last sentence seen, for the console readout.
+static LAST_SENTENCE: Mutex<[u8; 96]> = Mutex::new([0u8; 96]);
+static LAST_SENTENCE_LEN: AtomicU32 = AtomicU32::new(0);
+/// The last RMC seen and what came of it. RMC is the sentence the clock reads
+/// and it is emitted far less often than GSV, so it needs its own slot: keeping
+/// only "the last sentence" reports a GSV and says nothing about the one that
+/// matters.
+static LAST_RMC: Mutex<[u8; 96]> = Mutex::new([0u8; 96]);
+static LAST_RMC_LEN: AtomicU32 = AtomicU32::new(0);
+static RMCS: AtomicU32 = AtomicU32::new(0);
+/// Complete sentences dropped because one pass produced more than `BATCH`.
+static DROPPED: AtomicU32 = AtomicU32::new(0);
+
+fn now_ms() -> u32 {
+    (crate::arch::xtensa::timer::uptime_ms() & 0xFFFF_FFFF) as u32
+}
+
+/// Raises BLDO1 to 3.3 V if it is not already there, and reports what it read
+/// back. Returns the code the register held afterwards.
+fn raise_rail() -> Option<u8> {
+    if !crate::drivers::axp2101::present() {
+        println!("[gnss] the PMU did not answer; the receiver has no rail");
+        return None;
+    }
+    let before = crate::drivers::axp2101::read_rail_voltage(crate::drivers::axp2101::BLDO1).ok()?;
+    if before & crate::drivers::axp2101::VOLTAGE_MASK != BLDO1_3300MV {
+        println!(
+            "[gnss] BLDO1 was at {} mV; raising to 3300 mV for the receiver",
+            crate::drivers::axp2101::code_to_mv(before)
+        );
+    }
+    let code =
+        crate::drivers::axp2101::set_rail_voltage(crate::drivers::axp2101::BLDO1, BLDO1_3300MV)
+            .ok()?;
+    crate::drivers::axp2101::set_rail_enabled(crate::drivers::axp2101::BLDO1, true).ok()?;
+    Some(code)
+}
+
+/// Opens the receiver's port for good.
+///
+/// Takes the UART peripheral so this module owns it, raises the rail, waits for
+/// the module's firmware and installs the port. A silent receiver is not a
+/// failure here: the rail and the port can be perfect with no sky in view, and
+/// `service` reports what it hears.
+pub fn init<U, TX, RXP>(uart: U, tx: TX, rx: RXP) -> bool
+where
+    U: esp_hal::peripheral::Peripheral + 'static,
+    U::P: esp_hal::uart::Instance,
+    TX: esp_hal::peripheral::Peripheral + 'static,
+    TX::P: esp_hal::gpio::interconnect::PeripheralOutput,
+    RXP: esp_hal::peripheral::Peripheral + 'static,
+    RXP::P: esp_hal::gpio::interconnect::PeripheralInput,
+{
+    match raise_rail() {
+        Some(code) => {
+            RAIL_OK.store(true, Ordering::Release);
+            println!(
+                "[gnss] BLDO1 reads {:#04x} ({} mV)",
+                code,
+                crate::drivers::axp2101::code_to_mv(code)
+            );
+        }
+        None => println!("[gnss] could not confirm the rail; the receiver may stay silent"),
+    }
+
+    esp_hal::delay::Delay::new().delay_millis(RAIL_SETTLE_MS);
+
+    let config = Config::default().with_baudrate(UART_BAUD);
+    let port = match Uart::new(uart, config) {
+        Ok(u) => u.with_rx(rx).with_tx(tx),
+        Err(e) => {
+            println!("[gnss] UART1 could not be configured: {:?}", e);
+            return false;
+        }
+    };
+    *PORT.lock() = Some(port);
+    println!("[gnss] listening on UART1 at {} 8N1", UART_BAUD);
+    true
+}
+
+/// Keeps the last sentence for the console readout, truncated to fit.
+fn remember(s: &str) {
+    let bytes = s.as_bytes();
+    let n = core::cmp::min(bytes.len(), 96);
+    let mut buf = LAST_SENTENCE.lock();
+    buf[..n].copy_from_slice(&bytes[..n]);
+    LAST_SENTENCE_LEN.store(n as u32, Ordering::Release);
+}
+
+/// Keeps the last RMC for the console readout.
+fn remember_rmc(s: &str) {
+    let bytes = s.as_bytes();
+    let n = core::cmp::min(bytes.len(), 96);
+    let mut buf = LAST_RMC.lock();
+    buf[..n].copy_from_slice(&bytes[..n]);
+    LAST_RMC_LEN.store(n as u32, Ordering::Release);
+}
+
+/// Offers one decoded reading to the clock at the rung its status deserves.
+fn offer(sentence: &str) {
+    let r = match crate::drivers::gps::parse_rmc(sentence) {
+        Some(r) => r,
+        None => {
+            BAD_CHECKSUM.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+    };
+    LAST_UNIX.store(r.unix_secs as u32, Ordering::Relaxed);
+    LAST_MS.store(now_ms(), Ordering::Relaxed);
+    FIX.store(r.fix, Ordering::Relaxed);
+
+    {
+        let mut last = LAST_SUBMITTED.lock();
+        if *last == Some(r.unix_secs) {
+            return;
+        }
+        *last = Some(r.unix_secs);
+    }
+
+    // A reading well behind our own clock is a stale buffer, not a measurement.
+    // The ladder forbids a backwards step anyway; this only saves the attempt
+    // and counts it.
+    let have = clock::wall_secs();
+    if have >= clock::MIN_PLAUSIBLE_SECS && have.saturating_sub(r.unix_secs) > STALE_SECS {
+        STALE.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+
+    let src = if r.fix {
+        clock::Source::GpsFix
+    } else {
+        clock::Source::GpsRtc
+    };
+    match clock::submit(src, r.unix_secs) {
+        Ok(()) => {
+            SUBMITS.fetch_add(1, Ordering::Relaxed);
+        }
+        Err(_) => {
+            REFUSED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Drains the receiver in its own task, at a rate the wire rate demands.
+///
+/// This is the fix for the throughput the polled model could not reach. At
+/// 38400 baud the module produces 3840 bytes a second and the hardware FIFO
+/// holds 128, so it must be emptied every 33 ms. Draining from the heartbeat
+/// (500 ms) lost about 94% of the stream; draining from the net loop reached
+/// about 640 bytes a second because that loop does not actually iterate at its
+/// 10 ms idle, which is 1/6 of the wire rate and still corrupts sentences. A
+/// task of its own sleeping 5 ms empties the FIFO roughly seven times per fill,
+/// which is the margin this needs.
+pub fn task(_arg: usize) {
+    loop {
+        let n = service();
+        // Nothing to do and no more waiting: the loop must spin fast enough to
+        // beat the FIFO. `sleep_ms(5)` is a real block, so the idle task still
+        // runs and this costs no measurable power.
+        if n == 0 {
+            crate::scheduler::sleep_ms(5);
+        }
+    }
+}
+
+/// Reads whatever has arrived and offers any new time. Never blocks.
+///
+/// Called from the heartbeat. Returns the number of bytes read, so a caller that
+/// wants to know whether the receiver is alive can ask.
+pub fn service() -> usize {
+    let mut buf = [0u8; DRAIN_MAX];
+    let n = {
+        let mut port = PORT.lock();
+        let p = match port.as_mut() {
+            Some(p) => p,
+            None => return 0,
+        };
+        match p.read_buffered_bytes(&mut buf) {
+            Ok(n) => n,
+            // A framing or FIFO error is worth counting but not fatal: the next
+            // pass picks up wherever the stream resumed.
+            Err(_) => {
+                RX_ERRORS.fetch_add(1, Ordering::Relaxed);
+                return 0;
+            }
+        }
+    };
+    if n == 0 {
+        return 0;
+    }
+    BYTES.fetch_add(n as u32, Ordering::Relaxed);
+
+    // Complete the lines under the lock, then parse outside it: nothing below
+    // touches the UART, and the lock is a kernel one that masks interrupts.
+    let mut done: [Option<alloc::string::String>; BATCH] = Default::default();
+    let mut found = 0usize;
+    {
+        let mut rx = RX.lock();
+        for &b in &buf[..n] {
+            if b == b'\n' {
+                if rx.len > 0 {
+                    if let Ok(s) = core::str::from_utf8(&rx.line[..rx.len]) {
+                        let s = s.trim_end_matches('\r');
+                        if s.starts_with('$') {
+                            SENTENCES.fetch_add(1, Ordering::Relaxed);
+                            if found < BATCH {
+                                done[found] = Some(alloc::string::String::from(s));
+                                found += 1;
+                            } else {
+                                DROPPED.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+                rx.len = 0;
+            } else if rx.len < LINE_MAX {
+                let at = rx.len;
+                rx.line[at] = b;
+                rx.len = at + 1;
+            } else {
+                // Longer than any sentence this receiver emits: drop it rather
+                // than let it wrap and produce a plausible-looking tail.
+                rx.len = 0;
+                OVERFLOW.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    for s in done.into_iter().flatten() {
+        remember(&s);
+        match s.get(3..6) {
+            Some("RMC") => {
+                RMCS.fetch_add(1, Ordering::Relaxed);
+                remember_rmc(&s);
+                offer(&s);
+            }
+            Some("GGA") => {
+                // Fix quality is field 6, satellites used field 7. Kept because
+                // "no fix" and "no antenna" look alike in RMC's status field,
+                // and this is what tells them apart (GPS-006).
+                let f: alloc::vec::Vec<&str> = s.split(',').collect();
+                if let Some(q) = f.get(6) {
+                    FIX.store(*q != "0" && !q.is_empty(), Ordering::Relaxed);
+                }
+                if let Some(sats) = f.get(7) {
+                    let v = sats.trim_start_matches('0');
+                    SATELLITES.store(v.parse::<u32>().unwrap_or(0), Ordering::Relaxed);
+                }
+            }
+            _ => {}
+        }
+    }
+    n
+}
+
+/// State for `/proc/net/rns`, next to the clock block it feeds.
+pub fn render() -> alloc::string::String {
+    let now = now_ms();
+    let last = LAST_MS.load(Ordering::Relaxed);
+    let sentence = {
+        let n = LAST_SENTENCE_LEN.load(Ordering::Acquire) as usize;
+        let buf = LAST_SENTENCE.lock();
+        alloc::string::String::from(
+            core::str::from_utf8(&buf[..n.min(buf.len())]).unwrap_or("?"),
+        )
+    };
+    let rmc = {
+        let n = LAST_RMC_LEN.load(Ordering::Acquire) as usize;
+        let buf = LAST_RMC.lock();
+        alloc::string::String::from(
+            core::str::from_utf8(&buf[..n.min(buf.len())]).unwrap_or("?"),
+        )
+    };
+    let ported = PORT.lock().is_some();
+    alloc::format!(
+        "gnss_rail: {}\ngnss_port: {}\ngnss_bytes: {}\ngnss_sentences: {}\ngnss_rx_errors: {}\
+         \ngnss_bad: {}\ngnss_time: {}\ngnss_age: {}s\ngnss_fix: {}\ngnss_sats: {}\
+         \ngnss_submits: {}\ngnss_refused: {}\ngnss_stale: {}\ngnss_overflow: {}\ngnss_rmcs: {}\ngnss_dropped: {}\ngnss_last: {}\ngnss_last_rmc: {}\n",
+        if RAIL_OK.load(Ordering::Acquire) { "3.3V" } else { "unset" },
+        if ported { "38400 8N1" } else { "closed" },
+        BYTES.load(Ordering::Relaxed),
+        SENTENCES.load(Ordering::Relaxed),
+        RX_ERRORS.load(Ordering::Relaxed),
+        BAD_CHECKSUM.load(Ordering::Relaxed),
+        LAST_UNIX.load(Ordering::Relaxed),
+        if last == 0 { 0 } else { now.wrapping_sub(last) / 1000 },
+        if FIX.load(Ordering::Relaxed) { "yes" } else { "no" },
+        SATELLITES.load(Ordering::Relaxed),
+        SUBMITS.load(Ordering::Relaxed),
+        REFUSED.load(Ordering::Relaxed),
+        STALE.load(Ordering::Relaxed),
+        OVERFLOW.load(Ordering::Relaxed),
+        RMCS.load(Ordering::Relaxed),
+        DROPPED.load(Ordering::Relaxed),
+        sentence,
+        rmc,
+    )
+}
+
+/// Bytes received since boot, so "silent" and "speaking" are distinguishable.
+pub fn bytes() -> u32 {
+    BYTES.load(Ordering::Relaxed)
+}

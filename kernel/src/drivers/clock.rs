@@ -317,8 +317,14 @@ pub fn render() -> String {
     let set_at = SET_AT_MS.load(Ordering::Relaxed);
     let age = if set_at == 0 { 0 } else { now.wrapping_sub(set_at) / 1000 };
     let slew = {
-        let s = SLEW.lock();
-        if s.active {
+        // `slew_now` takes SLEW itself, so it must not be called with the guard
+        // held: doing both re-enters the kernel Mutex and panics with "deadlock
+        // detected". That is what this block used to do, and it had gone unseen
+        // because /proc/net/rns was only ever read when no slew was in flight --
+        // the day the GNSS driver submitted a correction, every read of this
+        // file crashed the board. Read `active` and release before formatting.
+        let active = SLEW.lock().active;
+        if active {
             alloc::format!("{}us", slew_now(now))
         } else {
             String::from("none")

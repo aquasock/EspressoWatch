@@ -353,6 +353,16 @@ fn main() -> ! {
         println!("[axp2101] not present at {:#04x}", drivers::axp2101::ADDR);
     }
 
+    // The GNSS receiver: raise its rail, open its port, and let `service` read
+    // it from the heartbeat.
+    //
+    // Boot is not delayed waiting for a sky view. The module needs about thirty
+    // seconds of reception before it reports UTC at all, so the clock gains its
+    // best source whenever that happens rather than the machine waiting on it.
+    // BLDO1 is raised here because this tree inherited 1.8 V on it and the
+    // receiver stays silent at that voltage.
+    drivers::gnss::init(peripherals.UART1, peripherals.GPIO43, peripherals.GPIO44);
+
     // Telemetry sources. A failure is reported and leaves the fields absent.
     drivers::sensors::init();
     // SPI2 is this board's second general-purpose bus, shared by the microSD
@@ -652,6 +662,22 @@ fn main() -> ! {
         Err(e) => println!("[kernel] ERROR: could not create init supervisor: {:?}", e),
     }
 
+    // The GNSS reader gets its own task. The receiver produces 3840 bytes a
+    // second into a 128-byte FIFO, so it must be drained every 33 ms; the
+    // heartbeat's 500 ms and the net loop's effective rate both fell short and
+    // corrupted sentences. Spawned after `gnss::init` has taken the port.
+    match scheduler::spawn(
+        "gnss",
+        drivers::gnss::task,
+        0,
+        layout::DEFAULT_STACK_SIZE,
+        PRIO_DEFAULT,
+        false,
+    ) {
+        Ok(tid) => println!("[kernel] task 'gnss' created (tid={})", tid),
+        Err(e) => println!("[kernel] warning: could not create gnss: {:?}", e),
+    }
+
     match scheduler::spawn(
         "heartbeat",
         heartbeat_task,
@@ -802,15 +828,11 @@ fn heartbeat_task(_arg: usize) {
         // is not touched on every pass.
         crate::drivers::pcf85063a::service();
 
-        // The GNSS clock offer is deliberately NOT called on this board yet.
-        // `drivers::gps::submit_time` reads the receiver over I2C at 0x10, which
-        // is where the Waveshare board's receiver answers; the T-Watch Ultra puts
-        // its u-blox module on UART1 at 43/44 and its I2C bus is on different
-        // pins entirely, so the transaction addresses a bus with nothing on it.
-        // That call is what wedged this task on the watch: with it present the
-        // heartbeat printed once and never looped again, and removing it was what
-        // let the system reach a shell. Restoring it needs a UART-backed GNSS
-        // driver first.
+        // `drivers::gps::submit_time` stays uncalled: it reads a receiver over
+        // I2C at 0x10, which is where the Waveshare board's part answered. On
+        // this board the receiver is on UART1 and `drivers::gnss` reads it, so
+        // that I2C path would address a bus with nothing on it -- and it wedged
+        // this task once, printing once and never looping again.
         // crate::drivers::gps::submit_time();
 
         sleep_ms(HEARTBEAT_MS);

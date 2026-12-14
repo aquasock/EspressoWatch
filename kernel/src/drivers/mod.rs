@@ -15,6 +15,7 @@ pub mod font;
 pub mod font_box;
 pub mod font_lumen;
 pub mod gpio;
+pub mod gnss;
 pub mod gps;
 pub mod i2c;
 pub mod netdiag;
