@@ -314,9 +314,19 @@ pub fn bring_up() -> Result<(), esp_hal::spi::Error> {
     Ok(())
 }
 
-/// Sets the addressable window, in controller coordinates.
+/// Sets the addressable window, in visible-glass coordinates.
 fn set_window(x: u16, y: u16, w: u16, h: u16) -> Result<(), esp_hal::spi::Error> {
-    let x0 = x + PANEL_COL_OFFSET;
+    set_window_ctrl(x + PANEL_COL_OFFSET, y, w, h)
+}
+
+/// Sets the addressable window, in controller RAM columns.
+///
+/// The controller addresses 432 columns while the glass is only 410 wide and
+/// starts at column 22, so a caller that wants to spend a sacrificial column
+/// off the left edge of the glass -- the panel drops the first row and column
+/// of each window -- can name a column below `PANEL_COL_OFFSET` directly.
+fn set_window_ctrl(x: u16, y: u16, w: u16, h: u16) -> Result<(), esp_hal::spi::Error> {
+    let x0 = x;
     let x1 = x0 + w - 1;
     let y0 = y;
     let y1 = y0 + h - 1;
@@ -466,7 +476,15 @@ pub fn present_band(buf: &mut [u8], y: usize, h: usize) -> Result<(), esp_hal::s
 
     // Window once for the band being sent, in controller coordinates.
     set_window(ORIGIN_X, ORIGIN_Y + y as u16, DRAW_W, h as u16)?;
+    push_pixels(want, &buf[start..start + want])
+}
 
+/// Pushes `want` RGB565 bytes, high byte first, into the window last set.
+///
+/// The caller sets the window and owns the framing; this only streams the
+/// payload through the DRAM staging buffer in DMA-sized chunks with the chip
+/// select held low across the whole run.
+fn push_pixels(want: usize, src: &[u8]) -> Result<(), esp_hal::spi::Error> {
     let mut guard = BUS.lock();
     let mut bus = match guard.take() {
         Some(b) => b,
@@ -498,7 +516,7 @@ pub fn present_band(buf: &mut [u8], y: usize, h: usize) -> Result<(), esp_hal::s
             let n = core::cmp::min(DMA_CHUNK, want - sent);
             let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
             unsafe {
-                core::ptr::copy_nonoverlapping(buf.as_ptr().add(start + sent), stage, n);
+                core::ptr::copy_nonoverlapping(src.as_ptr().add(sent), stage, n);
             }
             match dma_tx_buf_raw(stage, n) {
                 Ok(tx) => match dma_half_duplex(
@@ -532,6 +550,27 @@ pub fn present_band(buf: &mut [u8], y: usize, h: usize) -> Result<(), esp_hal::s
         Some(e) => Err(e),
         None => Ok(()),
     }
+}
+
+/// Pushes an RGB565 image into a rectangle of controller RAM.
+///
+/// `x` is a controller column rather than a visible-glass column, so a caller
+/// may spend the unmapped column 21 to the left of the glass as the sacrificial
+/// pixel a new window drops. `src` is row-major, two bytes per pixel, high byte
+/// first, and must hold at least `w * h * 2` bytes.
+pub fn push_rect_ctrl(
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    src: &[u8],
+) -> Result<(), esp_hal::spi::Error> {
+    let want = (w as usize) * (h as usize) * 2;
+    if w == 0 || h == 0 || src.len() < want {
+        return Ok(());
+    }
+    set_window_ctrl(x, y, w, h)?;
+    push_pixels(want, &src[..want])
 }
 
 /// Fills a rectangle of the controller's RAM with one RGB565 colour.

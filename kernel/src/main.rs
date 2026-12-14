@@ -524,6 +524,10 @@ fn main() -> ! {
                             Ok(()) => println!("[lcd] panel cleared to black"),
                             Err(e) => println!("[lcd] panel clear failed: {:?}", e),
                         }
+                        match drivers::margins::paint() {
+                            Ok(()) => println!("[lcd] margin buttons painted"),
+                            Err(e) => println!("[lcd] margin paint failed: {:?}", e),
+                        }
                     }
                     Err(e) => println!("[lcd] init failed: {:?}", e),
                 }

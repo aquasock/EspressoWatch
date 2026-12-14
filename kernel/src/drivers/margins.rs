@@ -1,0 +1,268 @@
+//! The glass around the framebuffer: three groups of rounded button outlines.
+//!
+//! The framebuffer is a 320x400 window at (45,45) inside a 410x502 glass, and
+//! the 45-pixel margins on the left and right and the 57 rows below it belong
+//! to no drawing client. This paints them once at boot with the button chrome
+//! from TinyDesk's `display.c` line for line: five slots down each side column
+//! and three across the bottom strip, each an outline of `COL_EDGE` violet
+//! (`0x58CB`) two pixels thick with the ten-pixel corner radius, over the black
+//! background the boot clear leaves.
+//!
+//! Only the chrome is drawn here -- no labels yet. The corner rules are the
+//! ones TinyDesk measured and the operator accepted: a button rounds where it
+//! faces the desktop and at the outer end of its group, and stays square where
+//! it runs into a neighbour along the glass, so a column reads as one frame
+//! around the screen rather than five separate boxes.
+//!
+//! Geometry, in visible-glass coordinates (the controller's 22-column RAM
+//! offset is added by `co5300`):
+//!
+//!   framebuffer   x 45..364, y 45..444
+//!   left column   x  0..44,  y 45..444, five slots
+//!   right column  x 365..409, y 45..444, five slots
+//!   bottom strip  x 45..364, y 445..501, three slots
+//!
+//! Each window starts one column early and the two side columns also one row
+//! early, in black margin: the CO5300 drops the first row and column of every
+//! window, so those sacrificial pixels are the ones lost and the outlines begin
+//! at their true coordinates whether or not the drop happens.
+
+use crate::drivers::co5300;
+use crate::prelude::*;
+
+const BTN_BORDER: i32 = 2;
+const BTN_RADIUS: i32 = 10;
+const BTN_SEP: i32 = 2;
+const COL_N: i32 = 5;
+const BTN_N: i32 = 3;
+
+/// The violet outline and the black face, in RGB565.
+const COL_EDGE: u16 = 0x58CB;
+const COL_FILL: u16 = 0x0000;
+
+const FB_X0: i32 = 45;
+const FB_Y0: i32 = 45;
+const FB_W: i32 = 320;
+const FB_H: i32 = 400;
+const FB_X1: i32 = FB_X0 + FB_W - 1;
+const FB_Y1: i32 = FB_Y0 + FB_H - 1;
+const PANEL_W: i32 = 410;
+const PANEL_H: i32 = 502;
+
+const COL_Y0: i32 = FB_Y0;
+const COL_Y1: i32 = FB_Y1;
+const LEFT_X0: i32 = 0;
+const LEFT_X1: i32 = FB_X0 - 1;
+const RIGHT_X0: i32 = FB_X1 + 1;
+const RIGHT_X1: i32 = PANEL_W - 1;
+const BTN_X0: i32 = FB_X0;
+const BTN_X1: i32 = FB_X1;
+const BTN_Y0: i32 = FB_Y1 + 1;
+const BTN_Y1: i32 = PANEL_H - 1;
+
+#[derive(Clone, Copy, Default)]
+struct Corners {
+    tl: bool,
+    tr: bool,
+    bl: bool,
+    br: bool,
+}
+
+/// Is `(x, y)` inside the rounded shape with only the flagged corners cut?
+fn button_has(x: i32, y: i32, x0: i32, y0: i32, x1: i32, y1: i32, r: i32, c: Corners) -> bool {
+    if x < x0 || x > x1 || y < y0 || y > y1 {
+        return false;
+    }
+    if r <= 0 {
+        return true;
+    }
+
+    let (cx, cy) = if y < y0 + r {
+        if c.tl && x < x0 + r {
+            (x0 + r, y0 + r)
+        } else if c.tr && x > x1 - r {
+            (x1 - r, y0 + r)
+        } else {
+            return true;
+        }
+    } else if y > y1 - r {
+        if c.bl && x < x0 + r {
+            (x0 + r, y1 - r)
+        } else if c.br && x > x1 - r {
+            (x1 - r, y1 - r)
+        } else {
+            return true;
+        }
+    } else {
+        return true;
+    };
+
+    let dx = x - cx;
+    let dy = y - cy;
+    dx * dx + dy * dy <= r * r
+}
+
+/// Border, face, or black outside: the shape minus a copy of itself inset by
+/// `BTN_BORDER`, which gives an even stroke around the arcs as well as the
+/// straight edges.
+fn button_pixel(
+    x: i32,
+    y: i32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    c: Corners,
+) -> u16 {
+    if !button_has(x, y, x0, y0, x1, y1, BTN_RADIUS, c) {
+        return 0x0000;
+    }
+    let r = BTN_RADIUS - BTN_BORDER;
+    if x1 - x0 + 1 <= 2 * BTN_BORDER || y1 - y0 + 1 <= 2 * BTN_BORDER {
+        return COL_FILL;
+    }
+    if !button_has(
+        x,
+        y,
+        x0 + BTN_BORDER,
+        y0 + BTN_BORDER,
+        x1 - BTN_BORDER,
+        y1 - BTN_BORDER,
+        if r < 0 { 0 } else { r },
+        c,
+    ) {
+        return COL_EDGE;
+    }
+    COL_FILL
+}
+
+fn col_slot_y(i: i32) -> i32 {
+    COL_Y0 + (i * (COL_Y1 - COL_Y0 + 1)) / COL_N
+}
+
+fn btn_slot_x(i: i32) -> i32 {
+    BTN_X0 + (i * (BTN_X1 - BTN_X0 + 1)) / BTN_N
+}
+
+fn bar_corners(s: i32) -> Corners {
+    Corners {
+        tl: true,
+        tr: true,
+        bl: s == 0,
+        br: s == BTN_N - 1,
+    }
+}
+
+fn column_corners(s: i32, desk_right: bool) -> Corners {
+    if desk_right {
+        Corners {
+            tl: s == 0,
+            tr: true,
+            bl: s == COL_N - 1,
+            br: true,
+        }
+    } else {
+        Corners {
+            tl: true,
+            tr: s == 0,
+            bl: true,
+            br: s == COL_N - 1,
+        }
+    }
+}
+
+fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool) -> u16 {
+    if x < x0 || x > x1 || y < COL_Y0 || y > COL_Y1 {
+        return 0x0000;
+    }
+    for s in 0..COL_N {
+        let g0 = if s == 0 { COL_Y0 } else { col_slot_y(s) + BTN_SEP };
+        let g1 = col_slot_y(s + 1) - 1;
+        if y < g0 || y > g1 {
+            continue;
+        }
+        return button_pixel(x, y, x0, g0, x1, g1, column_corners(s, desk_right));
+    }
+    0x0000
+}
+
+fn bottom_pixel(x: i32, y: i32) -> u16 {
+    if x < BTN_X0 || x > BTN_X1 || y < BTN_Y0 || y > BTN_Y1 {
+        return 0x0000;
+    }
+    for s in 0..BTN_N {
+        let g0 = if s == 0 { BTN_X0 } else { btn_slot_x(s) + BTN_SEP };
+        let g1 = btn_slot_x(s + 1) - 1;
+        if x < g0 || x > g1 {
+            continue;
+        }
+        return button_pixel(x, y, g0, BTN_Y0, g1, BTN_Y1, bar_corners(s));
+    }
+    0x0000
+}
+
+/// Composes one rectangle in a PSRAM buffer and streams it to the panel.
+fn paint_rect(
+    ctrl_x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    f: impl Fn(i32, i32) -> u16,
+) -> Result<(), esp_hal::spi::Error> {
+    let wu = w as usize;
+    let hu = h as usize;
+    let mut buf: Vec<u8> = Vec::new();
+    if buf.try_reserve_exact(wu * hu * 2).is_err() {
+        return Ok(());
+    }
+    buf.resize(wu * hu * 2, 0);
+
+    let vx0 = ctrl_x as i32 - co5300::PANEL_COL_OFFSET as i32;
+    let vy0 = y as i32;
+    for iy in 0..hu {
+        for ix in 0..wu {
+            let c = f(vx0 + ix as i32, vy0 + iy as i32);
+            let o = (iy * wu + ix) * 2;
+            buf[o] = (c >> 8) as u8;
+            buf[o + 1] = c as u8;
+        }
+    }
+    co5300::push_rect_ctrl(ctrl_x, y, w, h, &buf)
+}
+
+/// Paints all three margin groups: the two side columns and the bottom strip.
+pub fn paint() -> Result<(), esp_hal::spi::Error> {
+    let off = co5300::PANEL_COL_OFFSET as i32;
+
+    // Left column: one sacrificial row above and one column left (controller
+    // column 21, off the visible glass).
+    paint_rect(
+        (LEFT_X0 + off - 1) as u16,
+        (COL_Y0 - 1) as u16,
+        (LEFT_X1 - LEFT_X0 + 2) as u16,
+        (COL_Y1 - COL_Y0 + 2) as u16,
+        |x, y| column_pixel(x, y, LEFT_X0, LEFT_X1, true),
+    )?;
+
+    // Right column: the sacrificial column is the framebuffer's own last
+    // column, which the console repaints; the sacrificial row is black margin.
+    paint_rect(
+        (RIGHT_X0 + off - 1) as u16,
+        (COL_Y0 - 1) as u16,
+        (RIGHT_X1 - RIGHT_X0 + 2) as u16,
+        (COL_Y1 - COL_Y0 + 2) as u16,
+        |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false),
+    )?;
+
+    // Bottom strip: one sacrificial column in the black margin below the left
+    // column; no row can be spent without touching the framebuffer's last row.
+    paint_rect(
+        (BTN_X0 + off - 1) as u16,
+        BTN_Y0 as u16,
+        (BTN_X1 - BTN_X0 + 2) as u16,
+        (BTN_Y1 - BTN_Y0 + 1) as u16,
+        bottom_pixel,
+    )?;
+
+    Ok(())
+}

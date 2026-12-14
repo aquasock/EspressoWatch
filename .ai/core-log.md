@@ -202,3 +202,37 @@ The margins are black and ready for the side status bars that follow, which are 
 - User Test: PASS
 
 ---
+
+## 7 COMMIT Unreleased 2026-12-14T13:58:53-07:00
+
+#### Coming From:
+
+Unreleased fcb4841
+
+#### Purpose:
+
+Add the curved violet button outlines to the three glass margins around the framebuffer, following TinyDesk's margin button geometry, with no labels yet.
+
+#### Outcome:
+
+The new `kernel/src/drivers/margins.rs` paints the TinyDesk margin chrome once at boot, called from `main.rs` right after `co5300::clear_panel()` and logging `[lcd] margin buttons painted`. It draws five slots down each side column (visible-glass x 0..44 and 365..409, y 45..444) and three across the bottom strip (x 45..364, y 445..501), each a two-pixel violet `0x58CB` outline with a 10-pixel corner radius over black, using TinyDesk's `button_has`/`button_pixel` shape-minus-inset logic and slot formulas (`floor(i*H/N)`, so the last slot takes the spare pixels: 83 rows, bar widths 106/107/107), with corners rounded on the desk-facing edge and at the outer caps of each group and square at the separators. To support it `co5300` gained `set_window_ctrl`, `push_pixels` (extracted from `present_band`, whose behaviour is unchanged), `push_rect_ctrl` and the earlier `fill_rect`, and each margin window starts one black column early (controller column 21 off the glass, the framebuffer's last column for the right column, the black margin under the left column for the strip) and the columns also one row early at row 44, spending the pixel the controller drops at the start of a new window so the outlines land at their true coordinates. Release build passed with no warnings from the new code, image 2,892,560 bytes, sha256 `46e19ae19f070432c3cd674013749d1dfc46c13eee4c997eab88eb6151ab4355`, flashed at `0x20000` with the hash verified; the watch rebooted and answered over rnsh (`up 0:00:29`). The operator looked at the glass, reported the outlines looked perfect and passed. README's display bullet and reference record DEV-011 (new) with its routing and lookup-index rows were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seven of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The three margin groups now carry the button outlines; labels, touch hit-testing for those buttons and the top status strip are the remaining pieces of the margin design taken from TinyDesk's `display.c`, `edges.h` and `statusbar.c`. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running this image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/co5300.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/main.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

@@ -18,6 +18,7 @@ pub mod gpio;
 pub mod gnss;
 pub mod gps;
 pub mod i2c;
+pub mod margins;
 pub mod netdiag;
 pub mod netinfo;
 pub mod ntp;
