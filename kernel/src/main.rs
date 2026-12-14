@@ -780,6 +780,11 @@ fn heartbeat_task(_arg: usize) {
     loop {
         drivers::watchdog::feed();
 
+        // Foreign frames are recorded by the timer interrupt and must be
+        // formatted here, from a task: the interrupt caught the CPU on an
+        // esp-wifi heap stack, where allocating and printing is not safe.
+        crate::scheduler::report_foreign_frame();
+
         // Deferred chain freeing also runs here, not only in the net task.
         crate::fs::fat32::service_pending_frees(20);
 

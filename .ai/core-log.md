@@ -1827,3 +1827,35 @@ The next agent should start with the `[sched] foreign stack: cur 4 (panel)` repa
 - User Test: N/A
 
 ---
+
+## 59 COMMIT Unreleased 2026-12-13T21:53:43-07:00
+
+#### Coming From:
+
+Unreleased 3d76445
+
+#### Purpose:
+
+Characterise the boot-time `[sched] foreign stack` line on the `panel` task, which entry 58 left as the next fault to chase because one boot in five had followed it with an `IllegalInstruction` in the BLE blob, and remove the one mechanism by which the diagnostic itself could still perturb the code it reports on.
+
+#### Outcome:
+
+The line is a deferral, not a repair, and it is not about the panel. `preempt_switch` in `kernel/src/scheduler/mod.rs` refuses to save a frame whose stack pointer lies in no task's stack, because esp-wifi runs parts of itself on `malloc`'d stacks the kernel does not own; it keeps the frame where it is and returns without switching. The name it prints is the scheduler's idea of the running task, not the stack's owner, so the earlier reading that the `panel` task "was inside esp-wifi" was an inference the log line cannot support: `panel` is a 10 ms poll loop and is simply often `current`. The only substantial code that branch ran on someone else's stack was the diagnostic itself -- it cloned the current task's name, a heap allocation, and drove the USB-Serial-JTAG FIFO through a bounded spin, inside a critical interrupt with `SCHED` held, and that was the only plausible causal path from the deferral to the BLE fault. The interrupt now increments `sched_deferred` and records the tid, user flag, SP, PC and uptime in atomics behind a `FOREIGN_PENDING` flag, and the new `scheduler::report_foreign_frame` formats and prints them from the heartbeat task every 500 ms, capped at eight lines a boot, so nothing allocates or writes the FIFO on a foreign stack. The line keeps its old shape and appends the uptime and the running count, and because the record is refreshed after every report a later occurrence now gets its own line instead of being hidden behind the first of the boot. Measured on the watch: thirteen hard-reset boots across two images, all reaching the shell with no panic, Guru Meditation or watchdog reset in any of them, and the `IllegalInstruction` absent, against once in five boots before. Per-boot deferrals ran from zero to five, with zero in three boots, so it is a phase collision at BLE and Wi-Fi bring-up rather than a steady stream; the logged `cur` was `panel` in four boots at 3.9 to 7.7 s, `net` in five, and a userland tid once; and every distinct PC decoded through addr2line into esp-wifi or the ESP-IDF blob -- `esp_wifi::common_adapter::semphr_take`, `esp_wifi::compat::common::receive_queued`, `esp_wifi::ble::btdm::notify_host_recv`, `esf_buf_alloc_dynamic`, `esp_wifi::tasks::timer_task` and `lld_adv_rep_ind_handler_hack` -- or into `esp_hal::time::now` called from that code, none into kernel code. `sched_repaired` stayed 0 in every boot, idling stayed at 96.9% of ticks on the idle task at 44 s and 58 s with Wi-Fi up, the net loop kept its cadence throughout, and `/proc/panel` reported the seat running with 1663 lit pixels and the banner drawn. Two corrections were made while in the files: the doc comment on `NO_PREEMPT` claimed the driver wraps its poll and control calls in enter/exit, which is not true in this tree -- nothing calls `no_preempt_enter`, `no_preempt_exit` or `preemption_masked` anywhere -- and it named the wrong static; both now describe what is there and the guard is stated to be the only protection on this path. The build passed with no new warnings, the host suite is 626 of 626, and the image flashed last is 2631808 bytes with sha256 `233d8b802ac4b35f8fceb66293dd43939cd16197e7c709a8de9f0539f9c6f739`, written at `0x20000` with a read-back that matched byte for byte. The operator then typed on the paired K06 over the flashed image and reported the keyboard working, which is User Test PASS; the keyboard is exercised on every boot by the same BLE bring-up the deferrals land in.
+
+#### Next Steps:
+
+The foreign-stack line is characterised and needs no further chase unless a fault recurs, in which case the SP and PC it now prints together with the uptime are enough to tell a genuine esp-wifi fault from a scheduler one. Separate work remains as entry 58 left it: the duplicate LE Create Connection the controller refuses with Connection Already Exists, a `ble forget` command and `ble status` reporting the link rather than advertising, the once-a-second `[hci]` line printed for the first 90 s of every boot, the stale ESP-IDF page in NVS sector 3 where the allow list belongs, and a measurement of Wi-Fi frame loss against the BLE scan pacing before shortening the 15 s reconnect interval. One item is now explicit rather than assumed: `no_preempt_enter` and `no_preempt_exit` exist with no callers, so wrapping the esp-wifi poll and control calls through them is available work, not a mechanism already in place. Driving the PCF85063A would give wall time without the network (RNS-013).
+
+#### Files Modified:
+
+- kernel/src/main.rs
+- kernel/src/scheduler/mod.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

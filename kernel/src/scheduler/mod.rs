@@ -706,19 +706,19 @@ fn core_id() -> usize {
     }
 }
 
-/// Counts switches skipped because the CPU was not on the current task's stack.
-///
-/// Not an error count: a nonzero value means the guard in `preempt_switch` is
-/// doing its job. Exposed as `sched_deferred` in /proc/stat.
 /// Nesting depth of "do not reschedule" regions.
 ///
 /// esp-wifi runs parts of itself on heap stacks this scheduler does not own, and
 /// it does not tolerate being switched out in the middle: a tick that lands in
 /// `semphr_take` leaves the driver waiting for a wakeup it can no longer receive,
-/// which hangs the net task and every session with it. The driver wraps its
-/// poll and control calls in enter/exit, and the tick leaves the quantum alone
-/// while the depth is non-zero. Time is not lost -- the counter is an ordinary
-/// atomic and the ISR still clears its interrupt.
+/// which hangs the net task and every session with it. Time is not lost -- the
+/// counter is an ordinary atomic and the ISR still clears its interrupt.
+///
+/// Nothing calls `no_preempt_enter` / `no_preempt_exit` in this tree yet, so the
+/// depth is always zero and `preemption_masked` is always false: the guard is
+/// the one thing actually protecting these frames. `tick` does not consult the
+/// depth either. Wiring the esp-wifi poll and control calls through it is
+/// still available work, not a mechanism already in place.
 static NO_PREEMPT: AtomicU32 = AtomicU32::new(0);
 
 pub fn no_preempt_enter() {
@@ -733,10 +733,40 @@ pub fn preemption_masked() -> bool {
     NO_PREEMPT.load(Ordering::Relaxed) > 0
 }
 
+/// Counts switches skipped because the CPU was not on the current task's stack.
+///
+/// Not an error count: a nonzero value means the guard in `preempt_switch` is
+/// doing its job. Exposed as `sched_deferred` in /proc/stat.
 static DEFERRED: AtomicU32 = AtomicU32::new(0);
 
 /// Counts times `current` was found stale and corrected from the stack pointer.
 static REPAIRED: AtomicU32 = AtomicU32::new(0);
+
+/// The last foreign frame seen, waiting to be printed from a task.
+///
+/// `preempt_switch` records this on a stack that belongs to no task -- esp-wifi
+/// runs parts of itself on heap stacks -- from inside a critical interrupt with
+/// the scheduler lock held. Printing there cloned the current task's name (a
+/// heap allocation) and drove the USB-Serial-JTAG FIFO through a bounded spin:
+/// work with side effects, on a stack whose headroom is not ours. It is the
+/// only way this diagnostic could plausibly perturb the esp-wifi BLE bring-up
+/// it usually precedes, so the interrupt now records the frame's numbers in
+/// atomics and `report_foreign_frame` formats them afterwards, from a task.
+///
+/// The record keeps the first frame after the last report, so every occurrence
+/// is described rather than only the first of the boot. Printing is capped by
+/// `FOREIGN_REPORT_MAX` so a run of these cannot flood the console; the count
+/// in `sched_deferred` remains exact either way.
+static FOREIGN_PENDING: AtomicBool = AtomicBool::new(false);
+static FOREIGN_TID: AtomicU32 = AtomicU32::new(u32::MAX);
+static FOREIGN_USER: AtomicBool = AtomicBool::new(false);
+static FOREIGN_SP: AtomicU32 = AtomicU32::new(0);
+static FOREIGN_PC: AtomicU32 = AtomicU32::new(0);
+static FOREIGN_AT_MS: AtomicU32 = AtomicU32::new(0);
+static FOREIGN_REPORTED: AtomicU32 = AtomicU32::new(0);
+
+/// How many foreign frames are described on the console, per boot.
+const FOREIGN_REPORT_MAX: u32 = 8;
 
 /// Ticks that arrived while the idle task was the current task.
 ///
@@ -767,6 +797,51 @@ pub fn idle_ticks() -> u32 {
 
 pub fn switches() -> u32 {
     SWITCHES.load(Ordering::Relaxed)
+}
+
+/// Prints a foreign frame recorded by `preempt_switch`, if one is waiting.
+///
+/// Safe to call from any ordinary task: it takes the scheduler lock briefly to
+/// resolve the task name and prints only outside it. Never call it from inside
+/// `preempt_switch` or while holding `SCHED`.
+///
+/// Returns whether a line was printed. The line keeps the shape the boot logs
+/// have always had and appends the uptime and the running count, which the
+/// interrupt cannot format.
+pub fn report_foreign_frame() -> bool {
+    // Reading the five fields and clearing the flag together keeps one line from
+    // mixing two frames: with interrupts off, the ISR cannot record between the
+    // load and the clear.
+    let prev = interrupts::disable();
+    let pending = FOREIGN_PENDING.swap(false, Ordering::Relaxed);
+    let tid = FOREIGN_TID.load(Ordering::Relaxed);
+    let user = FOREIGN_USER.load(Ordering::Relaxed);
+    let sp = FOREIGN_SP.load(Ordering::Relaxed);
+    let pc = FOREIGN_PC.load(Ordering::Relaxed);
+    let at = FOREIGN_AT_MS.load(Ordering::Relaxed);
+    interrupts::restore(prev);
+
+    if !pending {
+        return false;
+    }
+    if FOREIGN_REPORTED.fetch_add(1, Ordering::Relaxed) >= FOREIGN_REPORT_MAX {
+        return false;
+    }
+
+    let name = with_sched(|s| s.tasks.get(&tid).map(|t| t.name.clone()))
+        .flatten()
+        .unwrap_or_else(|| alloc::string::String::from("?"));
+    esp_println::println!(
+        "[sched] foreign stack: cur {} ({}) user {} SP {:08x} PC {:08x} at {} ms, deferred {}",
+        tid,
+        name,
+        user,
+        sp,
+        pc,
+        at,
+        deferred_switches()
+    );
+    true
 }
 
 /// Tasks currently sitting in the ready queue.
@@ -836,16 +911,26 @@ pub fn preempt_switch(save_frame: &mut esp_hal::xtensa_lx_rt::exception::Context
             if stack_owner.is_none() {
                 // Foreign stack: leave the CPU alone. Not a deferral, so
                 // NEED_RESCHED stays cleared and nothing spins re-arming it.
-                if DEFERRED.fetch_add(1, Ordering::Relaxed) == 0 {
-                    let name = s
-                        .tasks
-                        .get(&cur)
-                        .map(|t| t.name.clone())
-                        .unwrap_or_else(|| alloc::string::String::from("?"));
-                    esp_println::println!(
-                        "[sched] foreign stack: cur {} ({}) user {} SP {:08x} PC {:08x}",
-                        cur, name, s.tasks.get(&cur).map(|t| t.is_user).unwrap_or(false),
-                        a1, save_frame.PC
+                //
+                // Record and print later. Formatting here would allocate the
+                // task name and spin on the USB-Serial-JTAG FIFO on esp-wifi's
+                // heap stack, inside a critical interrupt with SCHED held;
+                // `report_foreign_frame` does both from a task instead. Only
+                // the first frame after the last report is kept, so a later
+                // occurrence -- the one at 14 s with Wi-Fi up, say -- still
+                // gets its own line rather than being hidden behind the boot's.
+                DEFERRED.fetch_add(1, Ordering::Relaxed);
+                if !FOREIGN_PENDING.swap(true, Ordering::Relaxed) {
+                    FOREIGN_TID.store(cur, Ordering::Relaxed);
+                    FOREIGN_USER.store(
+                        s.tasks.get(&cur).map(|t| t.is_user).unwrap_or(false),
+                        Ordering::Relaxed,
+                    );
+                    FOREIGN_SP.store(a1 as u32, Ordering::Relaxed);
+                    FOREIGN_PC.store(save_frame.PC, Ordering::Relaxed);
+                    FOREIGN_AT_MS.store(
+                        crate::arch::xtensa::timer::uptime_ms() as u32,
+                        Ordering::Relaxed,
                     );
                 }
                 // No `interrupts::restore(prev)` here, and no `return`: both
