@@ -93,7 +93,7 @@ Everything below was exercised on the watch itself, not carried over from the bo
 - **microSD**: the card mounts read-write at `/mnt/sd` and a file written to it reads back byte-identical. The card's supply comes from the PMU and its bus is shared with two other parts, both of which must be deselected first.
 - **Power management**: `/dev`-reachable driver for the AXP2101, which reads the chip id, dumps every rail's enable bit and voltage code, and moves a rail by read-modify-write with the result read back.
 - **Expander**: driver for the XL9555, which reads and writes the direction and latch registers for the port that switches panel power.
-- **Panel console**: seat0 draws Lumen text into the 320x400 framebuffer at one dot per pixel, 45x40, and presents once per redraw. Typed on a BLE keyboard end to end: 37 ATT notifications, 19 keys taken with none dropped, 19 delivered to the panel with none dropped, appearing in the shell's line buffer. The GATT handshake discovers the HID service, finds three CCCDs and subscribes to all of them.
+- **Panel console**: seat0 draws Lumen text into the 320x400 framebuffer at one dot per pixel, 45x40, and presents once per redraw. Typed on a BLE keyboard (Rii K06) end to end. The watch pairs with it as soon as the link is up (LE legacy pairing, Just Works), bonds, and only then discovers the HID service and subscribes to every CCCD; after a reset it recognises the keyboard by its stored address and encrypts with the stored key. Measured 2026-12-13 with Wi-Fi up: first key 4.8 s after boot, Wi-Fi associated at 7.3 s, typing uninterrupted through association, and a keyboard switched off and on is back in about 10 s without re-pairing.
 - **Display**: the CO5300 AMOLED is driven over **SPI3** — opcode `0x32` and address `0x002C00` single-lane, then a four-lane pixel payload — from a 320x400 RGB565 framebuffer that lives in PSRAM. A full 250 KiB frame presents in **43–44 ms** (~23 fps), against seconds for the bit-banged bring-up that came before it. The same six bands, drawn from the framebuffer, appear in the correct order and position. The panel is written on demand and never on a timer.
 
 > **Verified on hardware (serial console):**
@@ -116,13 +116,15 @@ These are honest gaps, not feature gates. Each was observed here.
 - **The RTC at `0x51` is present and unaddressed.** A real-time clock would give wall time with no network; nothing reads or writes it yet.
 - **`gpio::read` returns a wrong level for GPIO 37.** The pad itself drives correctly — raw register reads show the output enable set and the level low — but the kernel's reader reports it stuck high. Any diagnostic built on that reader for that pin will be wrong.
 - **`ble status` reports advertising state only.** A connected link therefore reads as `inactive`, which is misleading: the keyboard works while the status line says otherwise. The ATT, HID and panel counters are also printed to the serial console rather than returned through their ioctls, so they cannot be read from the shell when the serial console is the one in use.
-- **A BLE device requiring encryption cannot connect.** This keyboard sends HID reports unencrypted and needs no pairing, and the driver has no SMP implementation. Bonding a keyboard that demands encryption has not been attempted and would need that work first.
+- **One bonded keyboard, LE legacy pairing only.** `drivers::smp` pairs with Just Works and stores one bond (settings tag 2). A device that insists on LE Secure Connections is refused and carries on unencrypted; pairing the keyboard with another host invalidates the stored key, which is then dropped, and the keyboard needs its pairing button pressed once. There is no `ble forget` command yet.
+- **A dropped keyboard waits for the paced scan.** With Wi-Fi up the watch scans 1 s in every 15 s, because scanning costs Wi-Fi airtime, so a reconnect takes up to about 16 s.
+- **Every boot logs a `[sched] foreign stack` repair on the `panel` task** at about 4 s, with the task inside esp-wifi. Once it was followed by an `IllegalInstruction` in the BLE blob and a watchdog reboot; the cause is not yet known.
 - **The edges of the glass are unused.** The 45–57 px strips around the framebuffer have no owner yet: the design calls for a clock on the top strip and touch buttons on the other three, painted in panel coordinates outside `fb0`, and none of it is built.
 - **Touch is not driven.** The CST9217 answers at `0x1A` and nothing reads it, so there is no on-screen input; keyboard, serial and SSH are the ways in.
 
 ### The panel console
 
-Seat0 renders into the 320x400 framebuffer in Lumen at one font dot per pixel — **45 columns by 40 rows** — and presents once per redraw. It was redirected there from `st7789`, the other board's panel, in a change that needed three call sites. Typing works over a BLE keyboard: measured end to end as 37 ATT notifications, 19 keys taken from the HID report ring with none dropped, and 19 arriving at the panel with none dropped.
+Seat0 renders into the 320x400 framebuffer in Lumen at one font dot per pixel — **45 columns by 40 rows** — and presents once per redraw. It was redirected there from `st7789`, the other board's panel, in a change that needed three call sites. Typing works over a paired BLE keyboard, with keys arriving within a second of the link coming up; the first measurement, before pairing existed, carried 37 ATT notifications to 19 keys on the panel with none dropped, but only after the keyboard's own 45 s fallback timer had expired.
 
 ### Untested here
 
@@ -316,7 +318,7 @@ Data-carrying drivers follow a unified architecture pattern: `open("/dev/<node>"
 | `power` | LPWR Controller | `POWER_DEEP_SLEEP` (1), `POWER_REBOOT` (2). ioctl 0 (former `POWER_SLEEP`) now returns `NotSupported` -- see Known Issues. | Reboot Functional |
 | `passwd` | — (crypto only) | `SET_PASSWORD_CMD` (0, `uid == 0`) & `VERIFY_PASSWORD_CMD` (1). `PasswdReq` struct (max 64 bytes user, 128 bytes password); derives or verifies key in constant time via PBKDF2-HMAC-SHA256 (RFC 8018, 1000 iterations, 16-byte TRNG salt) against `/etc/passwd`. | Functional |
 | `wlan0` | `esp-wifi` STA | `WLAN_NOP` (0), `WLAN_CONNECT` (1), `WLAN_DISCONNECT` (2), `WLAN_SCAN` (3). | Hardware-Verified |
-| `ble0` | `esp-wifi` BLE | `BLE_ADVERTISE` (0). Queues atomic advertising request. | Hardware-Verified |
+| `ble0` | `esp-wifi` BLE controller, host in `ble_hci` / `att` / `smp` | `BLE_ADVERTISE` (0), scan `BLE_SCAN_START`..`BLE_SCAN_STEP` (1-6), `BLE_CONNECT` (7), `BLE_CONN_STATUS` (8), `BLE_DISCONNECT` (9), `BLE_SEEN` (10), `BLE_CONNECT_INDEX` (11), `BLE_WATCH` / `BLE_WATCH_STOP` (12, 13), `BLE_ATT_STATUS` (14), `BLE_KEY_READ` (15), `BLE_PANEL_STATUS` (16), `BLE_HCI_STATUS` (17). The three status ioctls print to the serial console. | Hardware-Verified |
 | `gpio` | GPIO Matrix (pins 0..48) | `GPIO_IOC_CONFIGURE` (0x4701), `GPIO_IOC_WRITE` (0x4702), `GPIO_IOC_READ` (0x4703), `GPIO_IOC_TOGGLE` (0x4704). Also accepts text commands on write. | Hardware-Verified |
 | `watchdog` | RTC Watchdog (`RWDT`) stage 0, reset system | `WDT_IOC_FEED` (0x5701), `WDT_IOC_GET_STATUS` (0x5702), `WDT_IOC_SET_TIMEOUT` (0x5703), `WDT_IOC_ENABLE` (0x5704), `WDT_IOC_SELFTEST` (0x5705). Writing feeds watchdog. Feed, retime, arm/disarm and the self-test are root-only. | Hardware-Verified |
 | `pwm0` | LEDC Peripheral (8 channels) | `PWM_IOC_CONFIG` (0x5001), `PWM_IOC_SET_DUTY` (0x5002), `PWM_IOC_ENABLE` (0x5003), `PWM_IOC_DISABLE` (0x5004), `PWM_IOC_GET_STATUS` (0x5005). | Hardware-Verified |
@@ -564,7 +566,7 @@ The system includes **220 userland binaries** in `/bin` (plus 6 canonical symlin
 23. **`sha256`**: Calculate SHA-256 digest using hardware acceleration engine.
 24. **`power`**: Manage system power modes (`power deep-sleep`, `power reboot`).
 25. **`reboot`**: Trigger software reset.
-26. **`ble`**: Control Bluetooth Low Energy advertiser (`ble status`, `ble advertise`).
+26. **`ble`**: Bluetooth LE control and diagnostics (`ble status`, `advertise`, `scan`, `scanstop`, `scanstat`, `seen`, `connect AA:BB:..`, `connidx N`, `conn`, `disconnect`, `watch`, `unwatch`, `att`, `hci`, `panel`, `keys`). `ble hci` includes the pairing state and counters.
 27. **`i2c`**: I2C bus diagnostic tool (`i2c scan`, `i2c read`, `i2c write`).
 28. **`spi`**: Full-duplex SPI transfer tool (`spi transfer`).
 29. **`ota`**: OTA A/B firmware update utility (`ota status`, `ota mark-valid`, `ota rollback`).
@@ -757,7 +759,7 @@ The system includes **220 userland binaries** in `/bin` (plus 6 canonical symlin
 ### System Prompts
 - Serial Console (`/bin/sh`): `esp32s3:~$` — `hostname:cwd$`, with `~` standing for `/`.
 - SSH Session (`/bin/sh` over SSH): `root@esp32s3:~$` — `user@hostname:cwd$` once an account has authenticated.
-- Panel (`seat0`, `/bin/sh`): the same prompt as the serial console on the LCD — **not yet reachable on this board**, which has no CO5300 console driver.
+- Panel (`seat0`, `/bin/sh`): the same prompt as the serial console, on the watch's own glass, typed on the paired BLE keyboard.
 - Reticulum (`rnsh`, interactive): the same prompt over the link, on an attached pseudoterminal.
 - The prompt is green and the typed text is not: `\x1b[32m` opens it and `\x1b[0m` closes it, which is nine bytes and zero screen cells.
 
@@ -811,13 +813,13 @@ EspressoOS/
 │   ├── build.rs             # Build script: compiles & compacts 220 userland ELFs + ESPF fixup tables
 │   ├── src/
 │   │   ├── arch/xtensa/     # Context switch, ISR vectors, and SYSTIMER driver
-│   │   ├── drivers/         # Drivers: gpio, uart, i2c, spi, crypto, flash, power, ble, wifi, ssh
+│   │   ├── drivers/         # Drivers: gpio, uart, i2c, spi, crypto, flash, settings, power, ble (ble_hci, att, smp), wifi, ssh
 │   │   ├── fs/              # Filesystems: espfs, ramfs, procfs, sysfs, littlefs, elf.rs
 │   │   ├── mm/              # Memory management: heap, psram_exec (slots), mpu (pms)
 │   │   ├── ota/             # OTA A/B partition management
 │   │   ├── scheduler/       # Multitasking scheduler, tasks, Round-Robin policy, processes
 │   │   ├── shell/           # Kernel fallback shell module
-│   │   ├── syscall/         # Syscall table (0..49), handlers, and trap dispatch
+│   │   ├── syscall/         # Syscall table (0..50), handlers, and trap dispatch
 │   │   ├── vfs/             # Virtual File System: inodes, devfs, pipes, sockets, mounts
 │   │   ├── coredump.rs      # Persistent 64-byte ECDP + CRC32 userland fault coredump recorder
 │   │   ├── klog.rs          # 4 KB circular kernel diagnostic ring buffer
@@ -848,7 +850,10 @@ Flash layout defined in `kernel/src/prelude.rs` and `partitions.csv`:
 ```text
 0x00000000 - 0x00007FFF : Bootloader (32 KB, NOT written by this tree's build)
 0x00008000 - 0x00008FFF : Partition table (4 KB, this project's partitions.bin)
-0x00009000 - 0x0000EFFF : nvs          (24 KB)  EWC1, ESHK, ERNS, ERAL, ERPK, one per sector
+0x00009000 - 0x0000EFFF : nvs          (24 KB)  one record per sector: EWC1 Wi-Fi, ESHK host key
+                                                 seed, ERNS Reticulum identity, ERAL allow list
+                                                 (a stale ESP-IDF page on this watch), ERPK peer
+                                                 keys, ESET settings incl. the BLE bond
 0x0000F000 - 0x00010FFF : otadata      ( 8 KB)
 0x00011000 - 0x0001FFFF : littlefs     (60 KB)  mounted at /mnt/lfs — an unallocated gap,
                                                  NOT a row in partitions.csv

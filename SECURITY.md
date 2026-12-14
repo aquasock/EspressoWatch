@@ -26,7 +26,7 @@ Include, where safely possible:
 Allow maintainers a reasonable opportunity to investigate and prepare a fix before public disclosure. Do not access, disrupt, or modify devices or networks you do not own or lack explicit permission to test.
 
 ## Sensitive Data: Never Publish
-Never attach or commit `kernel/src/wifi_credentials.rs` with real Wi-Fi SSIDs/passphrases, SSH Ed25519 private keys, raw flash or NVS partition dumps (`0x0000_9000` Wi-Fi credentials, `0x0000_A000` `ESHK` host key seed, `EspFs` images containing real `/etc/passwd` or `/etc/authorized_keys`), session keys, tokens, or unredacted packet/serial captures. Always use synthetic test credentials, freshly generated disposable keys, and redacted logs.
+Never attach or commit `kernel/src/wifi_credentials.rs` with real Wi-Fi SSIDs/passphrases, SSH Ed25519 private keys, raw flash or NVS partition dumps (`0x0000_9000` Wi-Fi credentials, `0x0000_A000` `ESHK` host key seed, `0x0000_B000` `ERNS` Reticulum identity, `0x0000_E000` `ESET` settings holding the BLE keyboard's pairing key, `EspFs` images containing real `/etc/passwd` or `/etc/authorized_keys`), session keys, tokens, or unredacted packet/serial captures. Always use synthetic test credentials, freshly generated disposable keys, and redacted logs.
 
 ## Security-Critical Areas
 Reports are especially relevant to:

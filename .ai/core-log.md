@@ -1796,3 +1796,34 @@ The `[sched] foreign stack` repair on the `panel` task, seen in every boot since
 - User Test: PASS
 
 ---
+
+## 58 COMMIT Unreleased 2026-12-13T21:20:38-07:00
+
+#### Coming From:
+
+Unreleased e882369
+
+#### Purpose:
+
+Take a full flash backup of the working watch, bring the documents up to the state entries 55 to 57 left it in, and hand the project to the next agent.
+
+#### Outcome:
+
+The watch is backed up and the documents describe it as it is. A full 16 MB read of the flash took 212 s and is stored outside the repository as `~/twatch-backup/espressowatch-2026-12-13T2120-ble-paired-wifi-on.bin`, 16777216 bytes with sha256 `c5ad8cb80c92739f9b71f64009b9b057676f3c1d286ed438789111133de0b91d` in the `.sha256` file beside it; it holds the NVS secrets, now including the K06 bond, so under TOL-005 it must never be committed or published. Its app region at `0x20000` is byte-identical to the image flashed in entry 57, and the first four bytes of the six NVS sectors read `EWC1`, `ESHK`, `ERNS`, the stale ESP-IDF page state `fcffffff`, `ERPK` and `ESET`, which matches FLS-003; only those magics were read. The README now describes the keyboard as paired and bonded with the measured timings, replaces the limit that said no SMP existed with the real ones (one bond, legacy pairing only, no `ble forget`, the 15 s paced scan with Wi-Fi up, the boot-time foreign-stack repair), lists every `ble0` ioctl and `ble` subcommand, says the panel prompt is reachable, corrects the syscall range to 0..50 and the NVS map to the six records as they are on this watch, and SECURITY.md now names the Reticulum identity and the settings sector with the pairing key among the flash regions never to publish. In the reference library the title and project line now name EspressoWatch, DEV-006, retired in entry 37, was removed from the routing table and the index where it was still listed, and RNS-013, RNS-019 and TOL-007, which still described the Waveshare board's I2C GNSS clock and SHT4x, were revised in place: on this watch the PCF85063A at `0x51` is never read, the GNSS is on UART1 and undriven, nothing answers at `0x10` or `0x44`, and SNTP over Wi-Fi is the only time source. The record set parses as YAML with 86 records, no duplicate ids, and an index of exactly those 86. The host suite is 626 of 626, and no code changed. The state handed over: `main` at this commit, the watch running the entry 57 image with Wi-Fi on and the K06 bonded at `D1:13:38:F6:3A:FF`, booting to a typing keyboard in about 5 s and reconnecting a dropped keyboard in about 10 s with Wi-Fi up; build with TOL-001 and TOL-002, flash the app only at `0x20000` per TOL-006, and the watch's port is stable as `/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_80:45:6B:46:DF:54-if00`, where opening it with DTR and RTS asserted resets the chip. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry at fifty-eight of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, two eligible paths and allowed Status values.
+
+#### Next Steps:
+
+The next agent should start with the `[sched] foreign stack: cur 4 (panel)` repair logged in every boot, at about 4 s and once at 14 s with Wi-Fi up: the `panel` task is caught inside esp-wifi (`semphr_take` in one decode), and in one boot of entry 55 it was followed by `IllegalInstruction` at `ble_try_turn_on_pll_track` and a watchdog reboot, so it is a latent crash rather than noise. After that, in no fixed order: the duplicate LE Create Connection that the controller refuses with Connection Already Exists, a `ble forget` command and `ble status` reporting the link rather than advertising, the once-a-second `[hci]` line printed for the first 90 s of every boot, the stale ESP-IDF page in NVS sector 3 where the allow list belongs, and a measurement of Wi-Fi frame loss against the BLE scan pacing before shortening the 15 s reconnect interval. Driving the PCF85063A would give wall time without the network (RNS-013).
+
+#### Files Modified:
+
+- README.md
+- SECURITY.md
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
