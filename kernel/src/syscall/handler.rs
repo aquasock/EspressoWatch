@@ -66,6 +66,7 @@ pub fn dispatch(
         Syscall::Priority => sys_priority(args),
         Syscall::Umask => sys_umask(args),
         Syscall::Sleep => sys_sleep(args),
+        Syscall::Heap => sys_heap(args),
     }
 }
 
@@ -141,6 +142,11 @@ fn user_region_end(ptr: usize) -> KResult<Option<usize>> {
         let lo = crate::mm::psram_exec::slot_data(slot) as usize;
         let hi = lo + crate::mm::psram_exec::SLOT_SIZE as usize;
         if ptr >= lo && ptr < hi {
+            return Ok(Some(hi));
+        }
+    }
+    if let Some(pid) = crate::scheduler::process::get_current_pid() {
+        if let Some(hi) = crate::mm::user_heap::end_of(pid, ptr) {
             return Ok(Some(hi));
         }
     }
@@ -474,6 +480,7 @@ fn sys_wait(args: &[usize]) -> isize {
         if let Some(s) = slot {
             crate::mm::psram_exec::slot_free(s);
         }
+        crate::mm::user_heap::free_all(child_pid);
         crate::vfs::cleanup_process_fds(child_pid);
         return child_pid as isize;
     }
@@ -644,6 +651,25 @@ fn sys_uptime_ms(_args: &[usize]) -> isize {
 fn sys_sbrk(_args: &[usize]) -> isize {
     let free = crate::mm::stats().free;
     core::cmp::min(free, isize::MAX as usize) as isize
+}
+
+/// `sys_heap(size)` -- allocate a zeroed heap block for the calling process.
+///
+/// The block is recorded per pid so `validate_user` accepts it and the reaper
+/// returns it to the kernel heap. Only a user process has a heap; a kernel task
+/// asking for one is refused rather than given memory it has no entry for.
+fn sys_heap(args: &[usize]) -> isize {
+    if !crate::scheduler::current_task_is_user() {
+        return KError::PermissionDenied.as_errno();
+    }
+    let pid = match crate::scheduler::process::get_current_pid() {
+        Some(p) => p,
+        None => return KError::PermissionDenied.as_errno(),
+    };
+    match crate::mm::user_heap::alloc_for(pid, arg(args, 0)) {
+        Ok(ptr) => ptr as isize,
+        Err(e) => e.as_errno(),
+    }
 }
 
 /// `sys_sleep(ms)` -- blocks the caller for at least `ms` milliseconds.

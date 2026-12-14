@@ -731,6 +731,7 @@ pub fn reap(pid: Pid) {
     if let Some(s) = slot {
         crate::mm::psram_exec::slot_free(s);
     }
+    crate::mm::user_heap::free_all(pid);
     crate::vfs::cleanup_process_fds(pid);
 }
 

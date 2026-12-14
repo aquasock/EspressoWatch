@@ -8,3 +8,10 @@ license = "GPL-3.0-or-later"
 libc = { path = "../libc" }
 libfb = { path = "../libfb" }
 embedded-graphics = { version = "0.8", default-features = false }
+# TUI framework core, #![no_std] with alloc. Default features off: the std
+# backend crates are not used because the terminal backend is our own ANSI
+# writer over libc::write. ratatui-widgets is deliberately not used: with it the
+# TUI binary's .text overflows the 32 KB userland slot by 75 KB, while the core
+# crate (Terminal, Buffer, Style, diffing) fits and the demo draws into the
+# Buffer directly.
+ratatui-core = { version = "0.1.2", default-features = false }

@@ -798,6 +798,7 @@ fn init_supervisor_task(_arg: usize) {
             if let Some(s) = slot {
                 mm::psram_exec::slot_free(s);
             }
+            mm::user_heap::free_all(child_pid);
             vfs::cleanup_process_fds(child_pid);
         }
         scheduler::process::reap_orphans();

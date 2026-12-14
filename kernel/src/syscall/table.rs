@@ -115,6 +115,16 @@ pub enum Syscall {
     /// 30 calls to 50 -- and this is a new number rather than a change to any
     /// existing one, so every binary built against the old table still works.
     Sleep = 50,
+
+    /// Allocates zeroed heap bytes for the calling process.
+    ///
+    /// arg0 is the size in bytes; the return is the block's address or a negative
+    /// errno. The block comes from the kernel's PSRAM heap, is directly addressable
+    /// from userland, is accepted by `validate_user`, and is freed when the process
+    /// is reaped. Added because the 32 KB userland data slot cannot hold a heap large
+    /// enough for the ratatui buffers (about 144 KB at 45x40). Appended, like Sleep,
+    /// so earlier syscall numbers are unchanged.
+    Heap = 51,
 }
 
 impl Syscall {
@@ -171,6 +181,7 @@ impl Syscall {
             48 => Syscall::Priority,
             49 => Syscall::Umask,
             50 => Syscall::Sleep,
+            51 => Syscall::Heap,
             _ => return None,
         };
         Some(sc)

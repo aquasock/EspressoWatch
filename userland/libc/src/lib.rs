@@ -871,42 +871,155 @@ pub extern "C" fn sigreturn_trampoline() {
 
 
 
-struct SimpleBumpAllocator {
-    heap: UnsafeCell<[u8; 32768]>,
-    next: UnsafeCell<usize>,
+/// Syscall 51: allocate zeroed heap bytes from the kernel's PSRAM heap.
+///
+/// The 32 KB userland data slot holds the image's code and statics, not enough
+/// for a real heap; this syscall hands the process a block large enough for the
+/// terminal buffers a TUI needs (about 144 KB at 45x40). The block is accepted
+/// by `validate_user` and freed by the kernel when the process is reaped.
+pub fn heap_alloc(size: usize) -> isize {
+    unsafe { syscall(51, size, 0, 0, 0, 0, 0) }
 }
 
-unsafe impl Sync for SimpleBumpAllocator {}
+/// Payload alignment of every block in the userland heap.
+const HEAP_ALIGN: usize = 16;
+/// Smallest chunk requested from the kernel, so small programs do not ask for a
+/// whole buffer-sized block on their first allocation.
+const HEAP_GROW_MIN: usize = 32 * 1024;
 
-impl SimpleBumpAllocator {
+/// One block in the userland heap: a 16-byte header followed by its payload.
+///
+/// `align(16)` makes the size of the struct 16 on the 32-bit target and keeps
+/// every payload 16-byte aligned, which is all the allocator supports. The
+/// header sits at the start of each block; `next` links blocks from every chunk
+/// the kernel has handed out, in allocation order.
+#[repr(C, align(16))]
+struct HeapBlock {
+    size: usize,
+    next: *mut HeapBlock,
+    used: bool,
+}
+
+const HEAP_HDR: usize = core::mem::size_of::<HeapBlock>();
+
+/// First-fit allocator over chunks obtained from the `Heap` syscall.
+///
+/// The old bump allocator carried a 32 KB array in `.bss`, which would not fit
+/// the 32 KB data slot alongside the program's own statics, and could not grow.
+/// This one keeps only a pointer in the static and asks the kernel for memory as
+/// it needs it. Free blocks are reused and coalesced with a physically adjacent
+/// free successor, so per-frame allocations (ratatui's diff buffer) do not grow
+/// the heap every frame.
+struct HeapAllocator {
+    head: UnsafeCell<*mut HeapBlock>,
+}
+
+unsafe impl Sync for HeapAllocator {}
+
+impl HeapAllocator {
     const fn new() -> Self {
         Self {
-            heap: UnsafeCell::new([0; 32768]),
-            next: UnsafeCell::new(0),
+            head: UnsafeCell::new(core::ptr::null_mut()),
+        }
+    }
+
+    /// Requests a new chunk from the kernel and links it at the head. The returned
+    /// block is free and already linked.
+    unsafe fn grow(&self, need: usize) -> *mut HeapBlock {
+        let want = {
+            let base = (need + HEAP_HDR + HEAP_ALIGN - 1) & !(HEAP_ALIGN - 1);
+            if base > HEAP_GROW_MIN {
+                base
+            } else {
+                HEAP_GROW_MIN
+            }
+        };
+        let p = heap_alloc(want);
+        if p <= 0 {
+            return core::ptr::null_mut();
+        }
+        let block = p as *mut HeapBlock;
+        (*block).size = want - HEAP_HDR;
+        (*block).next = *self.head.get();
+        (*block).used = false;
+        *self.head.get() = block;
+        block
+    }
+
+    /// Splits `block` when the remainder can hold another block plus a minimum
+    /// payload, so a large chunk serves several allocations.
+    unsafe fn carve(&self, block: *mut HeapBlock, need: usize) {
+        if (*block).size >= need + HEAP_HDR + 16 {
+            let at = (block as *mut u8).add(HEAP_HDR + need) as *mut HeapBlock;
+            (*at).size = (*block).size - need - HEAP_HDR;
+            (*at).next = (*block).next;
+            (*at).used = false;
+            (*block).next = at;
+            (*block).size = need;
         }
     }
 }
 
-unsafe impl GlobalAlloc for SimpleBumpAllocator {
+unsafe impl GlobalAlloc for HeapAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let align = layout.align();
-        let size = layout.size();
-        let next = &mut *self.next.get();
-        
-        let aligned = (*next + align - 1) & !(align - 1);
-        if aligned + size > 32768 {
+        if layout.align() > HEAP_ALIGN {
             return core::ptr::null_mut();
         }
-        
-        *next = aligned + size;
-        (self.heap.get() as *mut u8).add(aligned)
+        let need = (layout.size().max(1) + HEAP_ALIGN - 1) & !(HEAP_ALIGN - 1);
+
+        let mut cur = *self.head.get();
+        while !cur.is_null() {
+            if !(*cur).used && (*cur).size >= need {
+                self.carve(cur, need);
+                (*cur).used = true;
+                return (cur as *mut u8).add(HEAP_HDR);
+            }
+            cur = (*cur).next;
+        }
+
+        let block = self.grow(need);
+        if block.is_null() {
+            return core::ptr::null_mut();
+        }
+        self.carve(block, need);
+        (*block).used = true;
+        (block as *mut u8).add(HEAP_HDR)
     }
 
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+    unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
+        if ptr.is_null() {
+            return;
+        }
+        let target = ptr.sub(HEAP_HDR) as *mut HeapBlock;
+        let mut cur = *self.head.get();
+        while !cur.is_null() {
+            if cur == target {
+                (*cur).used = false;
+                // Merge with a physically adjacent free successor. Blocks within
+                // one chunk are consecutive in the list, so the next header is at
+                // this block's end when the successor belongs to the same chunk.
+                loop {
+                    let next = (*cur).next;
+                    if next.is_null() {
+                        break;
+                    }
+                    let end = (cur as *mut u8).add(HEAP_HDR + (*cur).size) as *mut HeapBlock;
+                    if end == next && !(*next).used {
+                        (*cur).size += HEAP_HDR + (*next).size;
+                        (*cur).next = (*next).next;
+                    } else {
+                        break;
+                    }
+                }
+                return;
+            }
+            cur = (*cur).next;
+        }
+    }
 }
 
 #[global_allocator]
-static ALLOCATOR: SimpleBumpAllocator = SimpleBumpAllocator::new();
+static ALLOCATOR: HeapAllocator = HeapAllocator::new();
 
 
 

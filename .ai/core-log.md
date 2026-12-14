@@ -2714,3 +2714,45 @@ None.
 - User Test: PASS
 
 ---
+
+## 87 COMMIT Unreleased 2026-12-14T10:35:51-07:00
+
+#### Coming From:
+
+Unreleased ffead93
+
+#### Purpose:
+
+Finish the userland TUI half of the terminal plan: give userland a growable heap, replace libc's fixed bump allocator, add ratatui-core with a custom ANSI backend, and ship a full-screen demo that runs on the panel and the remote terminals.
+
+#### Outcome:
+
+A full-screen TUI demo now runs over the system's own ANSI backend. The build showed ratatui-core plus ratatui-widgets overflowed the 32 KB userland text slot by 75321 bytes and the data slot by 1888 bytes, so the demo depends on ratatui-core 0.1.2 alone (no_std, default features off) and draws directly into ratatui's double-buffered Buffer: its binary has .text 24277 B and .rodata 31953 B, fitting both 32 KB slots. `ratatui-widgets` was removed from the dependency list with that reason recorded in `userland/apps/Cargo.toml` and `THIRD_PARTY.md`. Because a 45x40 ratatui terminal needs about 144 KB and the userland data slot is 32 KB, the kernel gained syscall 51 `Heap`: `sys_heap` allocates zeroed blocks from the kernel PSRAM heap, `kernel/src/mm/user_heap.rs` tracks them per pid so `validate_user` accepts pointers into them, and the blocks are freed on process reap and on the wait and init-supervisor reaping paths. `userland/libc` replaced its 32 KB `.bss` bump allocator with a first-fit heap allocator over syscall `Heap` chunks, with block splitting, reuse and coalescing; `THIRD_PARTY.md` records the MIT/Apache-2.0 notices for ratatui-core and its dependencies, and the README syscall table, libc bullet, panel console description and app list were updated. `userland/apps/src/bin/tui.rs` (registered in `kernel/build.rs`) implements the `Backend` trait with a buffered ANSI writer (cursor addressing, SGR colours including 16/cube/grey/RGB, bold and other modifiers, erase display/line, hide/show cursor, `TC_WINSIZE` size queries), switches to the alternate screen, takes raw input, selects with j/k or arrows, advances an activity bar with block glyphs, and restores the terminal on q, Ctrl-C or error. The build passed with no new warnings, the host suite is 634 of 634, and the image is 2782064 bytes at 66.33 percent of the slot with sha256 `daa5b1e4701e7e4aef3b795456afe0b8ce000c33f83c5913791326e4bf28349f`, written at `0x20000` with esptool reporting a verified hash. Exercised over the serial console: `tui` emitted the alternate-screen entry, clear screen and cursor-addressed styled cells, a `j` key produced a diff redraw, `q` emitted cursor-show/alternate-screen-exit and returned to the shell prompt, and `/proc/meminfo` after exit showed `SlotsUsed: 4` and `MemFree: 5735596` with the heap block released. The operator has not yet looked at the panel or run it over SSH/rnsh, so User Test is NOT RUN; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as eighty-seven of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator should run `tui` on the panel (from the BLE keyboard) and over SSH and rnsh, confirming the full-screen UI renders, j/k and arrows select, space advances the bar, and q restores the console prompt; if the panel shows any rendering problem, `/proc/panel` now exposes cursor, scrollback and alternate-screen fields to diagnose it. Known scope left out: no widget library (ratatui-core only), panel rendering maps foreground colour only (no background, inverse video or underline yet), and the 32 KB userland text/data slots leave little room for larger TUI programs, so growing the slot geometry would be a separate decision. Remaining open work elsewhere is unchanged from entry 86: the clock ladder edge parked by the operator, the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, and the README's untested-on-this-board items. The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- kernel/build.rs
+- kernel/src/main.rs
+- kernel/src/mm/mod.rs
+- kernel/src/mm/user_heap.rs
+- kernel/src/scheduler/process.rs
+- kernel/src/syscall/handler.rs
+- kernel/src/syscall/table.rs
+- userland/Cargo.lock
+- userland/apps/Cargo.toml
+- userland/apps/src/bin/tui.rs
+- userland/libc/src/lib.rs
+- README.md
+- THIRD_PARTY.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
