@@ -188,6 +188,9 @@ pub fn stop_scan() -> KResult<()> {
 /// advertising report. Called from the net task loop, where the esp-wifi runtime
 /// is live and event delivery actually happens.
 pub fn poll() -> usize {
+    // Before the connector is taken: this may write flash.
+    remember_subscribed_keyboard();
+
     let step = *STEP.lock();
     let watching = WATCH_ON.load(Ordering::Acquire);
 
@@ -280,6 +283,13 @@ pub fn poll() -> usize {
             Ok(ControllerToHostPacket::Event(ev)) => {
                 consumed += 1;
                 use bt_hci::event::Event;
+                {
+                    use bt_hci::event::le::LeEvent;
+                    let is_adv = matches!(&ev, Event::Le(LeEvent::LeAdvertisingReport(_)));
+                    if !is_adv && diag_take(&DIAG_EVT, 150) {
+                        esp_println::println!("[diag] t={} evt {:?}", now_ms(), ev);
+                    }
+                }
                 match &ev {
                     Event::CommandComplete(_) | Event::CommandStatus(_) => command_complete = true,
                     _ => {}
@@ -288,6 +298,27 @@ pub fn poll() -> usize {
             }
             Ok(ControllerToHostPacket::Acl(acl)) => {
                 consumed += 1;
+                {
+                    let d = acl.data();
+                    let cid = if d.len() >= 4 { u16::from_le_bytes([d[2], d[3]]) } else { 0xffff };
+                    let take = if cid == 0x0004 {
+                        diag_take(&DIAG_ACL_ATT, 80)
+                    } else {
+                        diag_take(&DIAG_ACL_OTHER, 100)
+                    };
+                    if take {
+                        let mut hb = [0u8; 96];
+                        esp_println::println!(
+                            "[diag] t={} acl-rx h={} pb={:?} len={} cid=0x{:04x} [{}]",
+                            now_ms(),
+                            acl.handle().into_inner(),
+                            acl.boundary_flag(),
+                            d.len(),
+                            cid,
+                            diag_hex(d, 24, &mut hb)
+                        );
+                    }
+                }
                 // ATT traffic arrives here once a link is up. Anything that is not
                 // ATT is counted rather than dropped silently, because a keyboard
                 // may send other L2CAP channels and their absence would be
@@ -295,7 +326,17 @@ pub fn poll() -> usize {
                 if crate::drivers::att::handle_acl(acl.data()) {
                     ACL_TO_ATT.fetch_add(1, Ordering::Relaxed);
                 } else {
-                    ACL_OTHER.fetch_add(1, Ordering::Relaxed);
+                    // The LE signalling channel needs an answer, not a counter:
+                    // see `handle_signalling`. Copied out first so the reply is
+                    // written with nothing borrowed from the read buffer.
+                    let d = acl.data();
+                    let h = acl.handle().into_inner();
+                    let mut sig = [0u8; 32];
+                    let n = core::cmp::min(d.len(), sig.len());
+                    sig[..n].copy_from_slice(&d[..n]);
+                    if !handle_signalling(&mut conn, h, &sig[..n]) {
+                        ACL_OTHER.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             }
             Ok(_) => {
@@ -452,6 +493,125 @@ pub fn poll() -> usize {
     consumed
 }
 
+/// L2CAP LE signalling channel (Core 5.x Vol 3 Part A, section 4).
+const CID_LE_SIGNALLING: u16 = 0x0005;
+const SIG_COMMAND_REJECT: u8 = 0x01;
+const SIG_CONN_PARAM_UPDATE_REQ: u8 = 0x12;
+const SIG_CONN_PARAM_UPDATE_RSP: u8 = 0x13;
+
+/// Connection Parameter Update Requests received, and how many were accepted.
+static CONN_PARAM_REQS: AtomicU32 = AtomicU32::new(0);
+static CONN_PARAM_ACCEPTED: AtomicU32 = AtomicU32::new(0);
+/// Signalling commands answered with Command Reject.
+static SIG_REJECTS: AtomicU32 = AtomicU32::new(0);
+
+/// Writes one L2CAP basic-frame on `cid`, on a connector the caller holds.
+fn send_l2cap(conn: &mut BleConnector<'static>, handle: u16, cid: u16, payload: &[u8]) -> KResult<()> {
+    let mut frame = [0u8; 32];
+    let n = payload.len();
+    if n + 4 > frame.len() {
+        return Err(KError::InvalidArgument);
+    }
+    frame[0..2].copy_from_slice(&(n as u16).to_le_bytes());
+    frame[2..4].copy_from_slice(&cid.to_le_bytes());
+    frame[4..4 + n].copy_from_slice(payload);
+    let pkt = bt_hci::data::AclPacket::new(
+        ConnHandle::new(handle),
+        bt_hci::data::AclPacketBoundary::FirstFlushable,
+        bt_hci::data::AclBroadcastFlag::PointToPoint,
+        &frame[..4 + n],
+    );
+    WithIndicator::new(&pkt)
+        .write_hci(&mut *conn)
+        .map_err(|_| KError::IoError)
+}
+
+/// Answers a command on the LE signalling channel. Returns false if `data` is
+/// not an LE signalling frame.
+///
+/// This is the keyboard delay. A peripheral may ask the central to change the
+/// connection timing with a Connection Parameter Update Request, and the central
+/// must answer it. The K06 sends one about a second after connecting and then
+/// withholds every input report until the request is resolved. This driver used
+/// to count the frame in `ACL_OTHER` and drop it, so the keyboard waited out its
+/// own timeouts -- silence from 5.75 s to 45.8 s, five more requests one second
+/// apart, first keystroke at 50.9 s -- while the operator typed into nothing
+/// (trace of 2026-12-13). The answer is accept-and-apply: the response on this
+/// channel, then LE Connection Update, because the central owns the timing.
+/// Anything else we do not implement gets a Command Reject rather than silence,
+/// since an unanswered signalling request stalls the peer the same way.
+fn handle_signalling(conn: &mut BleConnector<'static>, handle: u16, data: &[u8]) -> bool {
+    if data.len() < 8 {
+        return false;
+    }
+    let len = u16::from_le_bytes([data[0], data[1]]) as usize;
+    let cid = u16::from_le_bytes([data[2], data[3]]);
+    if cid != CID_LE_SIGNALLING || data.len() < 4 + len || len < 4 {
+        return false;
+    }
+    let sig = &data[4..4 + len];
+    let code = sig[0];
+    let id = sig[1];
+    let dlen = u16::from_le_bytes([sig[2], sig[3]]) as usize;
+
+    if code == SIG_CONN_PARAM_UPDATE_REQ && dlen == 8 && sig.len() >= 12 {
+        CONN_PARAM_REQS.fetch_add(1, Ordering::Relaxed);
+        let rd = |i: usize| u16::from_le_bytes([sig[i], sig[i + 1]]);
+        let (min, max, lat, to) = (rd(4), rd(6), rd(8), rd(10));
+        // Core Vol 4 Part E 7.8.18 ranges, and the rule that the supervision
+        // timeout exceed (1 + latency) * interval_max * 2:
+        // to * 10 ms > (1 + lat) * max * 1.25 ms * 2  <=>  4 * to > (1 + lat) * max.
+        let ok = (6..=3200).contains(&min)
+            && (6..=3200).contains(&max)
+            && min <= max
+            && lat <= 499
+            && (10..=3200).contains(&to)
+            && 4 * (to as u32) > (1 + lat as u32) * (max as u32);
+        let result: u16 = if ok { 0x0000 } else { 0x0001 };
+        let rsp = [
+            SIG_CONN_PARAM_UPDATE_RSP, id, 2, 0,
+            result as u8, (result >> 8) as u8,
+        ];
+        let sent = send_l2cap(conn, handle, CID_LE_SIGNALLING, &rsp).is_ok();
+        let applied = ok
+            && send(
+                conn,
+                bt_hci::cmd::le::LeConnUpdate::new(
+                    ConnHandle::new(handle),
+                    Duration::<1_250>::from_u16(min),
+                    Duration::<1_250>::from_u16(max),
+                    lat,
+                    Duration::<10_000>::from_u16(to),
+                    Duration::<625>::from_u16(0),
+                    Duration::<625>::from_u16(0),
+                ),
+            )
+            .is_ok();
+        if ok && applied {
+            CONN_PARAM_ACCEPTED.fetch_add(1, Ordering::Relaxed);
+        }
+        esp_println::println!(
+            "[ble] conn param update req id={} interval {}..{} x1.25ms latency {} timeout {}0 ms -> {} (rsp {}, update {})",
+            id, min, max, lat, to,
+            if ok { "accepted" } else { "rejected" },
+            if sent { "sent" } else { "FAILED" },
+            if !ok { "n/a" } else if applied { "issued" } else { "FAILED" }
+        );
+        return true;
+    }
+
+    // Responses and indications need no answer. Everything else is a request we
+    // do not implement: reject it, reason 0x0000 "command not understood".
+    let no_answer = matches!(code, 0x01 | 0x07 | 0x13 | 0x15 | 0x16 | 0x18 | 0x1A);
+    if !no_answer {
+        SIG_REJECTS.fetch_add(1, Ordering::Relaxed);
+        let rej = [SIG_COMMAND_REJECT, id, 2, 0, 0x00, 0x00];
+        let _ = send_l2cap(conn, handle, CID_LE_SIGNALLING, &rej);
+        esp_println::println!("[ble] signalling code 0x{:02x} id={} rejected", code, id);
+    }
+    true
+}
+
 /// Records what an event says. Advertising reports are counted and the most
 /// recent address kept; everything else is counted and otherwise ignored, which
 /// is honest about how little of the event set this layer understands.
@@ -474,11 +634,65 @@ fn note_event(ev: &bt_hci::event::Event<'_>) {
                     let n = core::cmp::min(raw.len(), 6);
                     a[..n].copy_from_slice(&raw[..n]);
                     *LAST_ADDR.lock() = Some((a, rep.rssi));
+                    {
+                        // Directed adverts carry no name, so a keyboard trying to
+                        // reconnect to this watch could never satisfy the name
+                        // match. Logged with the K06's own reports and anything
+                        // from its address family (xx:xx:38:F6:3A:FF, seen as
+                        // D1:0E, D1:12 and D1:13) to see what it sends after a
+                        // reset.
+                        let directed = matches!(
+                            rep.event_kind,
+                            bt_hci::param::LeAdvEventKind::AdvDirectInd
+                        );
+                        let named = adv_name(rep.data).map(name_matches).unwrap_or(false);
+                        let family = a[0] == 0xFF && a[1] == 0x3A && a[2] == 0xF6 && a[3] == 0x38;
+                        // The keyboard advertises every 10-30 ms, so its own
+                        // reports are sampled (first 8) and directed ones are
+                        // budgeted separately so they cannot be crowded out.
+                        static DIAG_ADV_DIR: AtomicU32 = AtomicU32::new(0);
+                        let take = if directed {
+                            diag_take(&DIAG_ADV_DIR, 20)
+                        } else if named || family {
+                            diag_take(&DIAG_ADV, 8)
+                        } else {
+                            false
+                        };
+                        if take {
+                            esp_println::println!(
+                                "[diag] t={} adv kind={:?} atype={:?} {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} rssi={} len={} named={}",
+                                now_ms(), rep.event_kind, rep.addr_kind,
+                                a[5], a[4], a[3], a[2], a[1], a[0],
+                                rep.rssi, rep.data.len(), named
+                            );
+                        }
+                    }
                     note_peer(a, rep.rssi, rep.data);
                     // A matching advertisement during a watch becomes the
                     // connection target, so the scan can be stopped as soon as
                     // the right device is seen rather than running its term.
                     if WATCH_ON.load(Ordering::Acquire) {
+                        // The stored keyboard, by address: the only way to
+                        // recognise it in reconnect mode, where it carries no
+                        // name. Only connectable PDUs, since a connect to a
+                        // scan response or non-connectable advert would fail.
+                        let connectable = matches!(
+                            rep.event_kind,
+                            bt_hci::param::LeAdvEventKind::AdvInd
+                                | bt_hci::param::LeAdvEventKind::AdvDirectInd
+                        );
+                        if connectable && *KNOWN_KBD.lock() == Some(a) {
+                            let n = KNOWN_HITS.fetch_add(1, Ordering::Relaxed);
+                            if n == 0 {
+                                esp_println::println!(
+                                    "[ble] known keyboard advertising at uptime {} ms ({:?}, {} dBm)",
+                                    now_ms(), rep.event_kind, rep.rssi
+                                );
+                            }
+                            if TARGET.lock().is_none() {
+                                *TARGET.lock() = Some(a);
+                            }
+                        }
                         if let Some(nm) = adv_name(rep.data) {
                             NAME_HITS.fetch_add(1, Ordering::Relaxed);
                             if name_matches(nm) {
@@ -516,6 +730,7 @@ fn note_event(ev: &bt_hci::event::Event<'_>) {
         Event::DisconnectionComplete(dc) => {
             DISCONNECTS.fetch_add(1, Ordering::Relaxed);
             LAST_DISC_REASON.store(dc.reason.into_inner() as u32, Ordering::Relaxed);
+            KNOWN_CHECKED_FOR_LINK.store(false, Ordering::Release);
             *HANDLE.lock() = None;
             crate::drivers::att::reset();
             if dc.status == bt_hci::param::Status::SUCCESS {
@@ -604,6 +819,45 @@ static HCI_EMPTY: AtomicU32 = AtomicU32::new(0);
 static NO_CONNECTOR: AtomicU32 = AtomicU32::new(0);
 static ATT_RESTARTS: AtomicU32 = AtomicU32::new(0);
 
+/// Boot-delay trace (TEMPORARY DIAGNOSTIC).
+///
+/// The keyboard links and subscribes, then nothing reaches ATT for about 45 s
+/// while the operator types, and six inbound ACL packets on some other L2CAP
+/// channel were counted in `ACL_OTHER` and discarded unread. This trace prints,
+/// with uptime, every HCI event other than an advertising report, every advert
+/// that is directed or that looks like the keyboard, and every inbound and
+/// outbound ACL packet with its channel id and leading bytes, so what the
+/// keyboard asks for -- and when it starts sending keys -- is read rather than
+/// guessed. Bounded per kind and silent after `DIAG_UNTIL_MS`.
+pub const DIAG_UNTIL_MS: u32 = 180_000;
+static DIAG_EVT: AtomicU32 = AtomicU32::new(0);
+static DIAG_ADV: AtomicU32 = AtomicU32::new(0);
+static DIAG_ACL_ATT: AtomicU32 = AtomicU32::new(0);
+static DIAG_ACL_OTHER: AtomicU32 = AtomicU32::new(0);
+
+fn diag_take(c: &AtomicU32, max: u32) -> bool {
+    now_ms() < DIAG_UNTIL_MS && c.fetch_add(1, Ordering::Relaxed) < max
+}
+
+/// Up to `max` leading bytes as space-separated hex, into a fixed buffer.
+pub fn diag_hex<'a>(data: &[u8], max: usize, out: &'a mut [u8; 96]) -> &'a str {
+    const H: &[u8; 16] = b"0123456789abcdef";
+    let mut n = 0usize;
+    for (i, b) in data.iter().take(max).enumerate() {
+        if n + 3 > out.len() {
+            break;
+        }
+        if i > 0 {
+            out[n] = b' ';
+            n += 1;
+        }
+        out[n] = H[(b >> 4) as usize];
+        out[n + 1] = H[(b & 0x0f) as usize];
+        n += 2;
+    }
+    core::str::from_utf8(&out[..n]).unwrap_or("")
+}
+
 /// How many times the handshake has been restarted. Diagnostics only.
 pub fn att_restarts() -> u32 {
     ATT_RESTARTS.load(Ordering::Relaxed)
@@ -674,6 +928,80 @@ static TARGET: Mutex<Option<[u8; 6]>> = Mutex::new(None);
 static NEXT_ATTEMPT_MS: AtomicU32 = AtomicU32::new(0);
 static WATCH_SCANS: AtomicU32 = AtomicU32::new(0);
 static WATCH_CONNECTS: AtomicU32 = AtomicU32::new(0);
+
+/// The keyboard this watch last subscribed to, persisted in the settings sector.
+///
+/// Matching by name alone cannot reconnect after a watch reset: the K06 then
+/// advertises in reconnect mode, connectable but with a one-byte payload and no
+/// name in either the advert or the scan response, so `name_matches` never
+/// succeeds and the keyboard sits advertising beside a watch that ignores it.
+/// Measured on 2026-12-13: advertising from 6.5 s after reset at -46 to -52 dBm,
+/// and still unconnected 125 s later. The address it advertises then is the
+/// address of the last link, so the watch remembers that address and connects to
+/// it on sight. Name matching remains for a first pairing or a re-pair, after
+/// which the new address replaces the stored one.
+static KNOWN_KBD: Mutex<Option<[u8; 6]>> = Mutex::new(None);
+static KNOWN_LOADED: AtomicBool = AtomicBool::new(false);
+/// Adverts accepted because their address was the stored keyboard's.
+static KNOWN_HITS: AtomicU32 = AtomicU32::new(0);
+/// Set once the current link's address has been checked against the store.
+static KNOWN_CHECKED_FOR_LINK: AtomicBool = AtomicBool::new(false);
+
+fn load_known_keyboard() {
+    if KNOWN_LOADED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut v = [0u8; 7];
+    match crate::drivers::settings::get(crate::drivers::settings::tag::BLE_KEYBOARD, &mut v) {
+        Some(7) => {
+            let mut a = [0u8; 6];
+            a.copy_from_slice(&v[1..7]);
+            *KNOWN_KBD.lock() = Some(a);
+            esp_println::println!(
+                "[ble] known keyboard {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} (from settings)",
+                a[5], a[4], a[3], a[2], a[1], a[0]
+            );
+        }
+        _ => esp_println::println!("[ble] no known keyboard in settings; matching by name only"),
+    }
+}
+
+/// Records the subscribed peer as the known keyboard if it is not already.
+/// Called from `poll` with no lock and no connector held, because it may erase
+/// and write flash (API-001).
+fn remember_subscribed_keyboard() {
+    if KNOWN_CHECKED_FOR_LINK.load(Ordering::Acquire) {
+        return;
+    }
+    if handle().is_none() || !crate::drivers::att::is_ready() {
+        return;
+    }
+    KNOWN_CHECKED_FOR_LINK.store(true, Ordering::Release);
+    let addr = match *PEER.lock() {
+        Some((a, _)) => a,
+        None => return,
+    };
+    if *KNOWN_KBD.lock() == Some(addr) {
+        return;
+    }
+    // Address type 0x01, random: the K06 uses a random static address and
+    // `issue_connect` connects with AddrKind::RANDOM.
+    let mut v = [0u8; 7];
+    v[0] = 0x01;
+    v[1..7].copy_from_slice(&addr);
+    let t0 = now_ms();
+    match crate::drivers::settings::set(crate::drivers::settings::tag::BLE_KEYBOARD, &v) {
+        Ok(()) => {
+            *KNOWN_KBD.lock() = Some(addr);
+            esp_println::println!(
+                "[ble] remembered keyboard {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} in settings ({} ms)",
+                addr[5], addr[4], addr[3], addr[2], addr[1], addr[0],
+                now_ms().saturating_sub(t0)
+            );
+        }
+        Err(e) => esp_println::println!("[ble] could not store keyboard address: {:?}", e),
+    }
+}
 
 /// Advertising reports that carried a name at all (AD type 0x08 or 0x09).
 ///
@@ -1027,6 +1355,8 @@ pub fn watch_start(name: &str) -> KResult<()> {
         w[..n].copy_from_slice(&b[..n]);
         WATCH_NAME_LEN.store(n as u32, Ordering::Release);
     }
+    // Reads flash only; no HCI traffic, so it is safe on the caller's stack.
+    load_known_keyboard();
     WATCH_ON.store(true, Ordering::Release);
     NEXT_ATTEMPT_MS.store(0, Ordering::Release);
     WATCH_SCANS.store(0, Ordering::Release);
@@ -1179,6 +1509,15 @@ pub fn render() -> alloc::string::String {
         ));
     } else {
         s.push_str("ble_peer: none\n");
+    }
+    if let Some(a) = *KNOWN_KBD.lock() {
+        s.push_str(&alloc::format!(
+            "ble_known_kbd: {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}\nble_known_hits: {}\n",
+            a[5], a[4], a[3], a[2], a[1], a[0],
+            KNOWN_HITS.load(Ordering::Relaxed)
+        ));
+    } else {
+        s.push_str("ble_known_kbd: none\n");
     }
     if let Some((a, rssi)) = last {
         s.push_str(&alloc::format!(

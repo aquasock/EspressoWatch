@@ -1696,3 +1696,37 @@ One confirmation run remains and it is blocked by the keyboard rather than by th
 - User Test: NOT RUN
 
 ---
+
+## 55 COMMIT Unreleased 2026-12-13T20:51:35-07:00
+
+#### Coming From:
+
+Unreleased 939d521
+
+#### Purpose:
+
+Measure, rather than infer, why the K06 keyboard takes most of a minute after a watch boot before keystrokes reach the screen, after entry 54 reported the delay explained and fixed.
+
+#### Outcome:
+
+The delay is not fixed and entry 54's explanation is wrong; the cause has two parts, both measured, and both point at the same missing piece, which is that this hand-written BLE host never pairs. Every number here comes from a timestamped serial trace added to `ble_hci.rs` and `att.rs` for this cycle, which logs every non-advertising HCI event, every advert that is directed or from the keyboard's address family, and every inbound and outbound ACL packet with its L2CAP channel and leading bytes, captured from a hard reset with the operator typing throughout, and with `START_WIFI` false, which the operator confirmed is deliberate for BLE isolation and not an oversight. The first part is reconnection: after a watch reset the keyboard advertises from 6.5 s at -46 to -52 dBm, connectable, but with a one-byte payload and no name in either the advert or the scan response, so `name_matches` never matched and one boot went 125 s without connecting, which refutes entry 54's premise that the name sits in the scan response and that active scanning fixed matching. The watch now stores the subscribed keyboard's address in a new shared settings sector and treats a connectable advert from that address as a match, and the next boot recognised it at 4.5 s; the keyboard then ignored every connect request, each link dropping after about 350 ms with HCI reason 0x3E for a full minute, while the same request had connected it in pairing mode, which is the behaviour of a peripheral that only accepts its bonded host. The second part is the silence after connecting: in every boot the first input report arrived 45 to 47 s after link-up regardless of typing. The keyboard sends an L2CAP Connection Parameter Update Request about 1 s after connecting and a second about 40 s after, and the six packets entry 53 counted as `ble_acl_other` were these, discarded unanswered; `handle_signalling` now answers them and applies them with LE Connection Update, confirmed by LE Connection Update Complete, and the first key still arrived 45.3 s after link-up, so answering is required protocol behaviour but is not what releases the input. TinyTang drives the same keyboard on a full host that requests encryption immediately after connecting and only then discovers and subscribes, stores the bond and reconnects bonded devices from the controller whitelist, and its BLE-019 records the same address rotation seen here; the inference, not yet proven, is that the K06 waits for SMP pairing and falls back to unencrypted reports when its timer expires. Several earlier claims are corrected by this cycle and stand corrected here rather than in their settled entries: entry 47 and DEV-010 said this keyboard needs no pairing, entry 53 said the MTU exchange never completed when the keyboard answers it with 23, and entry 54 said the delay was fixed. The settings sector was not what FLS-003 recorded: reading the watch showed sector 5 at `0xe000` and sector 3 at `0xc000` both holding ESP-IDF NVS pages left by the previous firmware, so no Reticulum allow list exists; sector 5 was confirmed byte-identical in the backups `~/twatch-backup/pre-chan-2026-12-06.bin` and `espressowatch-pre-2026-12-13T0953.bin`, erased with the operator's approval, and now holds the `ESET` record from `kernel/src/drivers/settings.rs`, whose first write took 48 ms and read back. One boot of five faulted with `IllegalInstruction` 3.8 s after reset inside the esp-wifi BLE blob at `ble_try_turn_on_pll_track`, immediately after a `[sched] foreign stack` repair caught the `panel` task inside esp-wifi's `semphr_take`; that repair also appeared without a crash in two other boots, predates this cycle's code and is recorded here as an open fault. The build passed with no new warnings, the host suite is 626 of 626, and the image last flashed is 2083856 bytes with sha256 `f4acb3b19485d0c78c99e14740ce4b1b39cc0e3e1ab261b1e2288598f1759bcf`, written at `0x20000` with hash verified. Two temporary changes remain in this commit on purpose until pairing is verified: the `[diag]` trace, silent after 180 s of uptime, and a 60 s boot scan window in place of 10 s, which costs no airtime while Wi-Fi is off. User Test is FAIL because the operator's typing still reached the glass only after the 45 s wait. FLS-003 and DEV-010 were revised in place with their index lines, a routing row was added, and the record set parses as YAML at 86 records with no duplicate ids. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry at fifty-five of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, five eligible paths and allowed Status values.
+
+#### Next Steps:
+
+The next cycle is SMP pairing and bonding in the hand-written host, in the order TinyTang uses: connect, pair with LE legacy Just Works and NoInputNoOutput, then discover and subscribe, store the LTK, EDIV and Rand as a settings tag, and on reconnect connect to the stored address and start encryption with the stored key. Legacy pairing needs only AES-128, which the controller provides through HCI LE Encrypt, so no new dependency; if the K06 insists on LE Secure Connections, which needs P-256 ECDH, stop and report before adding a crate. Acceptance is keystrokes on the glass within about a second of link-up and an automatic reconnect after a watch reset with the keyboard untouched, measured with the trace still in place; after that the trace and the 60 s window come out and `START_WIFI` returns to true at the operator's word. Still open and separate: the boot-time foreign-stack repair and the `IllegalInstruction` it preceded once, a duplicate LE Create Connection that the controller refuses with Connection Already Exists while one is pending, the stale ESP-IDF page in sector 3, and `ble status` reporting only advertising state.
+
+#### Files Modified:
+
+- kernel/src/drivers/att.rs
+- kernel/src/drivers/ble_hci.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/settings.rs
+- kernel/src/drivers/wifi.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

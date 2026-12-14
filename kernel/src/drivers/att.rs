@@ -237,6 +237,24 @@ fn send_att(
     frame[3] = (CID_ATT >> 8) as u8;
     frame[4..4 + n].copy_from_slice(pdu);
 
+    // TEMPORARY DIAGNOSTIC: outbound ATT, timestamped, beside the inbound trace
+    // in ble_hci, so a request can be paired with its answer (or its absence).
+    {
+        static TX_LOGGED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let now = crate::arch::xtensa::timer::uptime_ms() as u32;
+        if now < crate::drivers::ble_hci::DIAG_UNTIL_MS
+            && TX_LOGGED.fetch_add(1, Ordering::Relaxed) < 60
+        {
+            let mut hb = [0u8; 96];
+            esp_println::println!(
+                "[diag] t={} acl-tx h={} att [{}]",
+                now,
+                handle,
+                crate::drivers::ble_hci::diag_hex(pdu, 24, &mut hb)
+            );
+        }
+    }
+
     let pkt = AclPacket::new(
         ConnHandle::new(handle),
         AclPacketBoundary::FirstFlushable,

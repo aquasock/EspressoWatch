@@ -39,4 +39,5 @@ pub mod wifi;
 pub mod xl9555;
 pub mod wifi_queue;
 pub mod wifi_store;
+pub mod settings;
 
