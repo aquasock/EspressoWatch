@@ -446,3 +446,33 @@ All three margin groups now carry labels; touch hit-testing for the buttons and 
 - User Test: PASS
 
 ---
+
+## 15 COMMIT Unreleased 2026-12-14T14:37:14-07:00
+
+#### Coming From:
+
+Unreleased 31744e5
+
+#### Purpose:
+
+Extend the font sheet tool to cover every glyph the firmware can draw, including the box-drawing table, and add a sheet of the entire Lumen typeface for choosing glyphs to add.
+
+#### Outcome:
+
+`tools/font_sheet.py` now parses `kernel/src/drivers/font_box.rs` as well as `font_lumen.rs` and renders the 41 box-drawing and block glyphs in their own section of the sheet with their Unicode codepoints and names, using an 8 px label face so the longer names do not collide; the script's committed state also parses the arrow table added in entry 16. Its existing `--face` mode was run against the downloaded Lumen typeface (sha256 `91b8bc1327b7b0b060a520c0c6debcc14dd47227a2a160a28301f1829947dd4c`, matching the digest in `font_lumen.rs`) and produced `ci-artifacts/font-face.png` with all 169 codepoints at the firmware's settings (em 10, wght 900, ROND 0), flagging the 5 glyphs whose accents vanish at this cell size. `ci-artifacts/font-sheet.png` now shows 95 text glyphs plus 41 box glyphs plus the 1:1 strip. Both sheets are gitignored. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry fifteen of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The sheets are generated and the box glyphs are included; entry 16 adds the four custom arrows to the font tables and the sheet, and entry 17 puts them on the right margin buttons. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, touch hit-testing for the margin buttons, the cursor glyph on the panel, the top status strip, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running the entry 14 image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- tools/font_sheet.py
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---

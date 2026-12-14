@@ -31,6 +31,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE = os.path.join(REPO, "kernel", "src", "drivers", "font_lumen.rs")
+BOX_SOURCE = os.path.join(REPO, "kernel", "src", "drivers", "font_box.rs")
+SYMBOL_SOURCE = os.path.join(REPO, "kernel", "src", "drivers", "font_symbol.rs")
 
 # Names short enough to fit under a glyph. The letters and digits name
 # themselves; everything else gets the spelling a person would say out loud,
@@ -100,6 +102,72 @@ def load_font_table(path: str):
     return cell_w, cell_h, glyphs
 
 
+def load_box_table(path: str, cell_h: int):
+    """Returns [(codepoint, [row bits...], name), ...] from font_box.rs.
+
+    Box glyphs are stored as `(0xNNNN, [rows]), // <char>  <name>` lines. The
+    name is the trailing comment with the leading glyph character stripped, so
+    the sheet labels each one with the same words the source does.
+    """
+    with open(path) as f:
+        text = f.read()
+    start = text.index("pub static BOX")
+    body = text[start:]
+    glyphs = []
+    for line in body.splitlines():
+        m = re.search(
+            r"\(0x([0-9A-Fa-f]{4}),\s*\[([0-9A-Fa-fx,\s]+)\]\)\s*,?\s*(?://\s*(.*))?$",
+            line,
+        )
+        if not m:
+            continue
+        code = int(m.group(1), 16)
+        rows = [int(v, 16) for v in re.findall(r"0x([0-9A-Fa-f]{2})", m.group(2))]
+        if len(rows) != cell_h:
+            raise SystemExit(
+                f"box glyph 0x{code:04X} has {len(rows)} rows, expected {cell_h}"
+            )
+        comment = (m.group(3) or "").strip()
+        ch = chr(code)
+        if comment.startswith(ch):
+            name = comment[len(ch):].strip()
+        else:
+            name = comment
+        glyphs.append((code, rows, name))
+    if not glyphs:
+        raise SystemExit(f"no box glyphs parsed from {path}")
+    return glyphs
+
+
+def load_symbol_table(path: str, cell_h: int):
+    """Returns [(codepoint, [row bits...], name), ...] from font_symbol.rs."""
+    with open(path) as f:
+        text = f.read()
+    start = text.index("pub static SYMBOL")
+    body = text[start:]
+    glyphs = []
+    for line in body.splitlines():
+        m = re.search(
+            r"\(0x([0-9A-Fa-f]{4}),\s*\[([0-9A-Fa-fx,\s]+)\]\)\s*,?\s*(?://\s*(.*))?$",
+            line,
+        )
+        if not m:
+            continue
+        code = int(m.group(1), 16)
+        rows = [int(v, 16) for v in re.findall(r"0x([0-9A-Fa-f]{2})", m.group(2))]
+        if len(rows) != cell_h:
+            raise SystemExit(
+                f"symbol glyph 0x{code:04X} has {len(rows)} rows, expected {cell_h}"
+            )
+        comment = (m.group(3) or "").strip()
+        ch = chr(code)
+        name = comment[len(ch):].strip() if comment.startswith(ch) else comment
+        glyphs.append((code, rows, name))
+    if not glyphs:
+        raise SystemExit(f"no symbol glyphs parsed from {path}")
+    return glyphs
+
+
 def label_font(size: int):
     for cand in (
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
@@ -137,12 +205,19 @@ def draw_glyph(draw, x, y, rows, cell_w, cell_h, scale, ink, dot, grid):
     return x + cell_w * scale
 
 
-def render(cell_w, cell_h, glyphs, scale, out):
+def render(cell_w, cell_h, glyphs, scale, out, box_glyphs=None, symbol_glyphs=None):
+    box_glyphs = box_glyphs or []
+    symbol_glyphs = symbol_glyphs or []
     cols = 16
     rows = (len(glyphs) + cols - 1) // cols
+    box_cols = 13
+    box_rows = (len(box_glyphs) + box_cols - 1) // box_cols
 
     f_hex = label_font(13)
     f_name = label_font(10)
+    # Box-glyph names are longer words than "cap A", so they get a smaller
+    # face to stay inside one 70-pixel cell pitch without touching a neighbour.
+    f_box_name = label_font(8)
     f_head = label_font(20)
     f_sub = label_font(12)
     f_meta = label_font(11)
@@ -164,13 +239,31 @@ def render(cell_w, cell_h, glyphs, scale, out):
     # panel's real column count. A sheet that only shows magnified dots would
     # answer "what shape is this?" and not "can a person read it?".
     strip_per_line = 24
-    strip_lines = (len(glyphs) + strip_per_line - 1) // strip_per_line
     strip_scale = 2  # 2x of one dot, close to the panel's own pixel pitch
+
+    # The box glyphs get their own section heading and grid: they are full
+    # bleed, so they read as rules and blocks rather than type.
+    box_head_h = 52
+    box_body_h = box_rows * pitch_y if box_glyphs else 0
+    sym_rows = (len(symbol_glyphs) + cols - 1) // cols
+    sym_head_h = 52
+    sym_body_h = sym_rows * pitch_y if symbol_glyphs else 0
+    all_glyphs = (
+        [(c, r) for c, r in glyphs]
+        + [(c, r) for c, r, _ in box_glyphs]
+        + [(c, r) for c, r, _ in symbol_glyphs]
+    )
+    strip_lines = (len(all_glyphs) + strip_per_line - 1) // strip_per_line
     # Room for the strip's own heading, its lines, and the footer beneath it.
     strip_h = 96 + strip_lines * (cell_h * strip_scale + 14)
 
     width = margin * 2 + body_w
-    height = margin * 2 + header_h + body_h + strip_h
+    height = (
+        margin * 2 + header_h + body_h
+        + (box_head_h + box_body_h if box_glyphs else 0)
+        + (sym_head_h + sym_body_h if symbol_glyphs else 0)
+        + strip_h
+    )
 
     img = Image.new("RGB", (width, height), (10, 12, 10))
     d = ImageDraw.Draw(img)
@@ -185,13 +278,17 @@ def render(cell_w, cell_h, glyphs, scale, out):
     d.text((margin, margin - 8), "Lumen 5x7 — every glyph in the firmware", font=f_head, fill=ink)
     d.text(
         (margin, margin + 22),
-        f"{len(glyphs)} glyphs  ·  ASCII {glyphs[0][0]}..{glyphs[-1][0]}  ·  "
+        f"{len(glyphs)} text glyphs  ·  ASCII {glyphs[0][0]}..{glyphs[-1][0]}  ·  "
         f"cell {cell_w}x{cell_h} dots  ·  drawn {scale}x  ·  source kernel/src/drivers/font_lumen.rs",
         font=f_sub,
         fill=grey,
     )
     d.text(
         (margin, margin + 42),
+        (f"plus {len(box_glyphs)} box-drawing and block glyphs from font_box.rs"
+         + (f" and {len(symbol_glyphs)} arrows from font_symbol.rs" if symbol_glyphs else "")
+         + "  ·  read from the committed tables, so this is what the panel can draw")
+        if (box_glyphs or symbol_glyphs) else
         "Read from the committed table, so this is what the panel can draw — not what the typeface offers.",
         font=f_meta,
         fill=grey,
@@ -200,7 +297,7 @@ def render(cell_w, cell_h, glyphs, scale, out):
 
     top = margin + header_h
 
-    # ---- the sheet ----------------------------------------------------
+    # ---- the Lumen sheet ----------------------------------------------
     for i, (code, rows_bits) in enumerate(glyphs):
         col = i % cols
         row = i // cols
@@ -219,13 +316,66 @@ def render(cell_w, cell_h, glyphs, scale, out):
         tw = d.textlength(name, font=f_name)
         d.text((x + (cell_px_w - tw) / 2, y + cell_px_h + 24), name, font=f_name, fill=grey)
 
+    # ---- the box-glyph sheet ------------------------------------------
+    by = top + body_h
+    if box_glyphs:
+        d.line([margin, by + 12, width - margin, by + 12], fill=(30, 44, 32))
+        d.text(
+            (margin, by + 24),
+            f"Box-drawing and block glyphs — {len(box_glyphs)} glyphs, full bleed, U+2500..U+2593",
+            font=f_sub,
+            fill=ink,
+        )
+        by += box_head_h
+        for i, (code, rows_bits, name) in enumerate(box_glyphs):
+            col = i % box_cols
+            row = i // box_cols
+            x = margin + col * pitch_x
+            y = by + row * pitch_y
+
+            draw_glyph(d, x, y, rows_bits, cell_w, cell_h, scale, ink, dot, grid)
+
+            ch = chr(code)
+            label = f"0x{code:04X} '{ch}'"
+            tw = d.textlength(label, font=f_hex)
+            d.text((x + (cell_px_w - tw) / 2, y + cell_px_h + 6), label, font=f_hex, fill=white)
+            tw = d.textlength(name, font=f_box_name)
+            d.text((x + (cell_px_w - tw) / 2, y + cell_px_h + 25), name, font=f_box_name, fill=grey)
+        by += box_body_h
+
+    # ---- the arrow-glyph sheet ----------------------------------------
+    if symbol_glyphs:
+        d.line([margin, by + 12, width - margin, by + 12], fill=(30, 44, 32))
+        d.text(
+            (margin, by + 24),
+            f"Arrow glyphs — {len(symbol_glyphs)} glyphs, U+2190..U+2193, new artwork",
+            font=f_sub,
+            fill=ink,
+        )
+        by += sym_head_h
+        for i, (code, rows_bits, name) in enumerate(symbol_glyphs):
+            col = i % cols
+            row = i // cols
+            x = margin + col * pitch_x
+            y = by + row * pitch_y
+
+            draw_glyph(d, x, y, rows_bits, cell_w, cell_h, scale, ink, dot, grid)
+
+            ch = chr(code)
+            label = f"0x{code:04X} '{ch}'"
+            tw = d.textlength(label, font=f_hex)
+            d.text((x + (cell_px_w - tw) / 2, y + cell_px_h + 6), label, font=f_hex, fill=white)
+            tw = d.textlength(name, font=f_box_name)
+            d.text((x + (cell_px_w - tw) / 2, y + cell_px_h + 25), name, font=f_box_name, fill=grey)
+        by += sym_body_h
+
     # ---- 1:1 strip ----------------------------------------------------
-    sy = top + body_h + 24
+    sy = (by if (box_glyphs or symbol_glyphs) else top + body_h) + 24
     d.line([margin, sy - 14, width - margin, sy - 14], fill=(30, 44, 32))
     d.text((margin, sy), "At the size the panel actually draws: 1 dot per pixel, 24 columns", font=f_sub, fill=ink)
     sy += 26
 
-    for i, (code, rows_bits) in enumerate(glyphs):
+    for i, (code, rows_bits) in enumerate(all_glyphs):
         col = i % strip_per_line
         row = i // strip_per_line
         x = margin + col * (cell_w * strip_scale + 6)
@@ -275,8 +425,17 @@ def main():
         return 0
 
     cell_w, cell_h, glyphs = load_font_table(args.source)
-    w, h = render(cell_w, cell_h, glyphs, args.scale, args.out)
-    print(f"wrote {args.out} ({w}x{h}, {len(glyphs)} glyphs, cell {cell_w}x{cell_h})")
+    box_glyphs = load_box_table(BOX_SOURCE, cell_h) if os.path.exists(BOX_SOURCE) else []
+    symbol_glyphs = (
+        load_symbol_table(SYMBOL_SOURCE, cell_h) if os.path.exists(SYMBOL_SOURCE) else []
+    )
+    w, h = render(
+        cell_w, cell_h, glyphs, args.scale, args.out, box_glyphs, symbol_glyphs
+    )
+    print(
+        f"wrote {args.out} ({w}x{h}, {len(glyphs)} text glyphs + {len(box_glyphs)} box glyphs"
+        f" + {len(symbol_glyphs)} symbol glyphs, cell {cell_w}x{cell_h})"
+    )
     return 0
 
 
