@@ -1730,3 +1730,38 @@ The next cycle is SMP pairing and bonding in the hand-written host, in the order
 - User Test: FAIL
 
 ---
+
+## 56 COMMIT Unreleased 2026-12-13T21:05:15-07:00
+
+#### Coming From:
+
+Unreleased 51854f5
+
+#### Purpose:
+
+Pair and bond with the K06 keyboard before GATT discovery, which entry 55 inferred was what the keyboard waited 45 s for and why it refused to reconnect.
+
+#### Outcome:
+
+Pairing was the cause, and with it the keyboard types within a second of link-up and reconnects after a watch reset. The new `kernel/src/drivers/smp.rs` implements the Security Manager's central role for LE legacy pairing with Just Works: on LE Connection Complete `ble_hci` reads the controller's own address with Read BD_ADDR, `smp::begin` sends a Pairing Request (NoInputNoOutput, bonding, 16-octet key, responder distributes its encryption key), computes and checks the confirm values with c1, derives the STK with s1, encrypts with LE Enable Encryption, receives the LTK, EDIV and Rand and stores them as settings tag 2, and on a later link to the same address encrypts with the stored key instead of pairing; ATT discovery waits until security has settled, the order TinyTang and BlueZ use. The AES-128 comes from the `aes` crate already in the tree; c1 and s1 were checked on the host against the sample data of Bluetooth Core Vol 3 Part H 2.2.3 and 2.2.4 with the same byte order as the firmware, and the firmware repeats that check before its first pairing and refuses to pair if it fails. A stored key the keyboard refuses with 0x06 is dropped so the next link pairs, flash writes are deferred to the top of `ble_hci::poll` before the connector is taken, and pairing that fails or stalls for 15 s leaves the link unencrypted as before. On the board with the keyboard in pairing mode the link came up at 3.9 s of uptime, the keyboard answered the Pairing Request with IO 0x03, AuthReq 0x01, key size 16 and responder distribution 0x01, the confirm verified, the link was encrypted at 4.6 s and the key stored at 4.8 s in 47 ms, the second connection-parameter request came as soon as subscription finished at 5.8 s instead of 40 s after link-up, and the operator reported keys appearing as soon as typing began, with 268 notifications over 90 s. With the keyboard left out of pairing mode and the watch reset, the keyboard advertised to the watch with ADV_DIRECT_IND, the link came up at 3.9 s, was encrypted with the stored key at 4.3 s and the first key arrived at 4.6 s, before ATT had re-subscribed, with no disconnects and 332 notifications over 90 s; Run B of entry 55 had failed this case with 0x3E for a minute. The boot-delay trace and the 60 s boot window were then removed, returning `att.rs` and `wifi.rs` to their state before entry 55, and a third run on that build reconnected and encrypted with the stored key at 4.2 s with no trace output and 145 notifications in 45 s. The build passed with no new warnings, the host suite is 626 of 626, and the image flashed last is 2082832 bytes with sha256 `940e72224ed8957fb71955b6632226445e8284a78cfa3789597abd24577562b0`, written at `0x20000` with hash verified. Every boot still logged the `[sched] foreign stack` repair on the `panel` task at about 3.8 s, recorded open in entry 55, and the once-a-second `[hci]` line from earlier work still prints for the first 90 s. DEV-010 was revised from inferred to verified and FLS-003 now lists the bond as tag 2 and sector 5 as holding a secret; the record set parses as YAML at 86 records with no duplicate ids. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry at fifty-six of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, six eligible paths and allowed Status values.
+
+#### Next Steps:
+
+`START_WIFI` is still false by the operator's choice for BLE isolation; turning it back on is the next test, to confirm that Wi-Fi association after the 10 s boot window and the bonded keyboard coexist, and that a keyboard dropped while Wi-Fi is up reconnects. The `[sched] foreign stack` repair at boot, which once preceded an `IllegalInstruction` in the BLE blob, is the next fault to chase. Still open from entry 55: the duplicate LE Create Connection refused with Connection Already Exists, the stale ESP-IDF page in sector 3, `ble status` reporting only advertising state, and the `[hci]` boot line, which can go once nothing depends on it. A keyboard paired elsewhere since its bond here needs its pairing button pressed once; a `ble forget` command to drop the bond from the console does not exist yet.
+
+#### Files Modified:
+
+- kernel/src/drivers/att.rs
+- kernel/src/drivers/ble_hci.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/settings.rs
+- kernel/src/drivers/smp.rs
+- kernel/src/drivers/wifi.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

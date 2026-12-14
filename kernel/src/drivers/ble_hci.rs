@@ -190,6 +190,7 @@ pub fn stop_scan() -> KResult<()> {
 pub fn poll() -> usize {
     // Before the connector is taken: this may write flash.
     remember_subscribed_keyboard();
+    crate::drivers::smp::persist();
 
     let step = *STEP.lock();
     let watching = WATCH_ON.load(Ordering::Acquire);
@@ -283,13 +284,6 @@ pub fn poll() -> usize {
             Ok(ControllerToHostPacket::Event(ev)) => {
                 consumed += 1;
                 use bt_hci::event::Event;
-                {
-                    use bt_hci::event::le::LeEvent;
-                    let is_adv = matches!(&ev, Event::Le(LeEvent::LeAdvertisingReport(_)));
-                    if !is_adv && diag_take(&DIAG_EVT, 150) {
-                        esp_println::println!("[diag] t={} evt {:?}", now_ms(), ev);
-                    }
-                }
                 match &ev {
                     Event::CommandComplete(_) | Event::CommandStatus(_) => command_complete = true,
                     _ => {}
@@ -298,27 +292,6 @@ pub fn poll() -> usize {
             }
             Ok(ControllerToHostPacket::Acl(acl)) => {
                 consumed += 1;
-                {
-                    let d = acl.data();
-                    let cid = if d.len() >= 4 { u16::from_le_bytes([d[2], d[3]]) } else { 0xffff };
-                    let take = if cid == 0x0004 {
-                        diag_take(&DIAG_ACL_ATT, 80)
-                    } else {
-                        diag_take(&DIAG_ACL_OTHER, 100)
-                    };
-                    if take {
-                        let mut hb = [0u8; 96];
-                        esp_println::println!(
-                            "[diag] t={} acl-rx h={} pb={:?} len={} cid=0x{:04x} [{}]",
-                            now_ms(),
-                            acl.handle().into_inner(),
-                            acl.boundary_flag(),
-                            d.len(),
-                            cid,
-                            diag_hex(d, 24, &mut hb)
-                        );
-                    }
-                }
                 // ATT traffic arrives here once a link is up. Anything that is not
                 // ATT is counted rather than dropped silently, because a keyboard
                 // may send other L2CAP channels and their absence would be
@@ -334,7 +307,9 @@ pub fn poll() -> usize {
                     let mut sig = [0u8; 32];
                     let n = core::cmp::min(d.len(), sig.len());
                     sig[..n].copy_from_slice(&d[..n]);
-                    if !handle_signalling(&mut conn, h, &sig[..n]) {
+                    if crate::drivers::smp::handle_acl(&mut conn, h, &sig[..n]) {
+                        ACL_TO_SMP.fetch_add(1, Ordering::Relaxed);
+                    } else if !handle_signalling(&mut conn, h, &sig[..n]) {
                         ACL_OTHER.fetch_add(1, Ordering::Relaxed);
                     }
                 }
@@ -403,7 +378,32 @@ pub fn poll() -> usize {
     // itself looked perfectly healthy. Clearing first and testing second is the
     // same shape of bug as the CCCD scan that stopped early, and both produced a
     // connected keyboard that could not type.
-    if PENDING_ATT_BEGIN.load(Ordering::Acquire) {
+    //
+    // Security comes first. A HID host encrypts before it discovers (TinyTang
+    // hid_connected, BlueZ); the K06 unpaired withholds input for 45 s and,
+    // unbonded, refuses to reconnect at all (DEV-010). SMP needs this
+    // controller's own address for the confirm value, so it is read once.
+    if let Some(h) = handle() {
+        if PENDING_SMP_BEGIN.load(Ordering::Acquire) {
+            if crate::drivers::smp::own_addr_known()
+                || now_ms().saturating_sub(LINK_UP_MS.load(Ordering::Acquire)) > 2_000
+            {
+                // Past 2 s without an address, begin() records the failure and
+                // ATT proceeds unencrypted, as it did before this module.
+                PENDING_SMP_BEGIN.store(false, Ordering::Release);
+                if let Some((peer, _)) = peer() {
+                    let kind = PEER_KIND.load(Ordering::Acquire) as u8;
+                    crate::drivers::smp::begin(&mut conn, h, peer, kind);
+                }
+            } else if !BDADDR_ASKED.swap(true, Ordering::AcqRel) {
+                let _ = send(&mut conn, bt_hci::cmd::info::ReadBdAddr::new());
+            }
+        }
+        crate::drivers::smp::service(&mut conn, h);
+    }
+    let secure = crate::drivers::smp::settled();
+
+    if secure && PENDING_ATT_BEGIN.load(Ordering::Acquire) {
         if let Some(h) = handle() {
             PENDING_ATT_BEGIN.store(false, Ordering::Release);
             let _ = crate::drivers::att::begin(&mut conn, h);
@@ -422,7 +422,7 @@ pub fn poll() -> usize {
     // retried on a slow timer: slow enough not to flood a peer that keeps refusing,
     // fast enough that a lost handshake costs a second rather than a minute.
     if let Some(h) = handle() {
-        if !crate::drivers::att::is_ready() && crate::drivers::att::step_number() == 0 {
+        if secure && !crate::drivers::att::is_ready() && crate::drivers::att::step_number() == 0 {
             let now = now_ms();
             if now >= ATT_RETRY_AT.load(Ordering::Acquire) {
                 ATT_RETRY_AT.store(now.saturating_add(ATT_RETRY_MS), Ordering::Release);
@@ -634,39 +634,6 @@ fn note_event(ev: &bt_hci::event::Event<'_>) {
                     let n = core::cmp::min(raw.len(), 6);
                     a[..n].copy_from_slice(&raw[..n]);
                     *LAST_ADDR.lock() = Some((a, rep.rssi));
-                    {
-                        // Directed adverts carry no name, so a keyboard trying to
-                        // reconnect to this watch could never satisfy the name
-                        // match. Logged with the K06's own reports and anything
-                        // from its address family (xx:xx:38:F6:3A:FF, seen as
-                        // D1:0E, D1:12 and D1:13) to see what it sends after a
-                        // reset.
-                        let directed = matches!(
-                            rep.event_kind,
-                            bt_hci::param::LeAdvEventKind::AdvDirectInd
-                        );
-                        let named = adv_name(rep.data).map(name_matches).unwrap_or(false);
-                        let family = a[0] == 0xFF && a[1] == 0x3A && a[2] == 0xF6 && a[3] == 0x38;
-                        // The keyboard advertises every 10-30 ms, so its own
-                        // reports are sampled (first 8) and directed ones are
-                        // budgeted separately so they cannot be crowded out.
-                        static DIAG_ADV_DIR: AtomicU32 = AtomicU32::new(0);
-                        let take = if directed {
-                            diag_take(&DIAG_ADV_DIR, 20)
-                        } else if named || family {
-                            diag_take(&DIAG_ADV, 8)
-                        } else {
-                            false
-                        };
-                        if take {
-                            esp_println::println!(
-                                "[diag] t={} adv kind={:?} atype={:?} {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} rssi={} len={} named={}",
-                                now_ms(), rep.event_kind, rep.addr_kind,
-                                a[5], a[4], a[3], a[2], a[1], a[0],
-                                rep.rssi, rep.data.len(), named
-                            );
-                        }
-                    }
                     note_peer(a, rep.rssi, rep.data);
                     // A matching advertisement during a watch becomes the
                     // connection target, so the scan can be stopped as soon as
@@ -715,6 +682,10 @@ fn note_event(ev: &bt_hci::event::Event<'_>) {
                 // only usable for ATT once this event has arrived, and starting
                 // it anywhere else would race the handle's existence.
                 PENDING_ATT_BEGIN.store(true, Ordering::Release);
+                PENDING_SMP_BEGIN.store(true, Ordering::Release);
+                LINK_UP_MS.store(now_ms(), Ordering::Release);
+                PEER_KIND.store(cc.peer_addr_kind.into_inner() as u32, Ordering::Release);
+                crate::drivers::smp::reset();
                 // The peer address the controller reports is authoritative: it is
                 // what the link is actually bound to, which for a random address
                 // need not be byte-identical to what the scan saw if the device
@@ -733,6 +704,8 @@ fn note_event(ev: &bt_hci::event::Event<'_>) {
             KNOWN_CHECKED_FOR_LINK.store(false, Ordering::Release);
             *HANDLE.lock() = None;
             crate::drivers::att::reset();
+            crate::drivers::smp::reset();
+            PENDING_SMP_BEGIN.store(false, Ordering::Release);
             if dc.status == bt_hci::param::Status::SUCCESS {
                 // The keyboard went away or was hung up. Hand back to the watch,
                 // which will resume scanning after its retry interval; if nothing
@@ -751,6 +724,21 @@ fn note_event(ev: &bt_hci::event::Event<'_>) {
         Event::EncryptionChangeV1(ec) => {
             ENC_CHANGES.fetch_add(1, Ordering::Relaxed);
             LAST_ENC_STATUS.store(ec.status.into_inner() as u32, Ordering::Relaxed);
+            let ok = ec.status == bt_hci::param::Status::SUCCESS && ec.enabled;
+            crate::drivers::smp::note_encryption_change(ok, ec.status.into_inner());
+        }
+        Event::CommandComplete(cc)
+            if cc.cmd_opcode.to_raw()
+                == <bt_hci::cmd::info::ReadBdAddr as Cmd>::OPCODE.to_raw() =>
+        {
+            let r = cc.return_param_bytes.as_ref();
+            if cc.status == bt_hci::param::Status::SUCCESS && r.len() >= 6 {
+                let mut a = [0u8; 6];
+                a.copy_from_slice(&r[..6]);
+                crate::drivers::smp::set_own_addr(a);
+            } else {
+                esp_println::println!("[ble] Read BD_ADDR failed ({:?})", cc.status);
+            }
         }
         _ => {
             EVENTS_OTHER.fetch_add(1, Ordering::Relaxed);
@@ -817,46 +805,17 @@ static ATT_RETRY_AT: AtomicU32 = AtomicU32::new(0);
 static HCI_READS: AtomicU32 = AtomicU32::new(0);
 static HCI_EMPTY: AtomicU32 = AtomicU32::new(0);
 static NO_CONNECTOR: AtomicU32 = AtomicU32::new(0);
+
+/// Security first, then ATT (DEV-010): set when a link comes up, consumed when
+/// `smp::begin` runs. ATT discovery waits for `smp::settled`.
+static PENDING_SMP_BEGIN: AtomicBool = AtomicBool::new(false);
+/// Read BD_ADDR sent; its reply gives SMP the initiator address for c1.
+static BDADDR_ASKED: AtomicBool = AtomicBool::new(false);
+/// Uptime at the last LE Connection Complete, for the BD_ADDR give-up.
+static LINK_UP_MS: AtomicU32 = AtomicU32::new(0);
+/// Peer address type from LE Connection Complete (1 random, 0 public).
+static PEER_KIND: AtomicU32 = AtomicU32::new(1);
 static ATT_RESTARTS: AtomicU32 = AtomicU32::new(0);
-
-/// Boot-delay trace (TEMPORARY DIAGNOSTIC).
-///
-/// The keyboard links and subscribes, then nothing reaches ATT for about 45 s
-/// while the operator types, and six inbound ACL packets on some other L2CAP
-/// channel were counted in `ACL_OTHER` and discarded unread. This trace prints,
-/// with uptime, every HCI event other than an advertising report, every advert
-/// that is directed or that looks like the keyboard, and every inbound and
-/// outbound ACL packet with its channel id and leading bytes, so what the
-/// keyboard asks for -- and when it starts sending keys -- is read rather than
-/// guessed. Bounded per kind and silent after `DIAG_UNTIL_MS`.
-pub const DIAG_UNTIL_MS: u32 = 180_000;
-static DIAG_EVT: AtomicU32 = AtomicU32::new(0);
-static DIAG_ADV: AtomicU32 = AtomicU32::new(0);
-static DIAG_ACL_ATT: AtomicU32 = AtomicU32::new(0);
-static DIAG_ACL_OTHER: AtomicU32 = AtomicU32::new(0);
-
-fn diag_take(c: &AtomicU32, max: u32) -> bool {
-    now_ms() < DIAG_UNTIL_MS && c.fetch_add(1, Ordering::Relaxed) < max
-}
-
-/// Up to `max` leading bytes as space-separated hex, into a fixed buffer.
-pub fn diag_hex<'a>(data: &[u8], max: usize, out: &'a mut [u8; 96]) -> &'a str {
-    const H: &[u8; 16] = b"0123456789abcdef";
-    let mut n = 0usize;
-    for (i, b) in data.iter().take(max).enumerate() {
-        if n + 3 > out.len() {
-            break;
-        }
-        if i > 0 {
-            out[n] = b' ';
-            n += 1;
-        }
-        out[n] = H[(b >> 4) as usize];
-        out[n + 1] = H[(b & 0x0f) as usize];
-        n += 2;
-    }
-    core::str::from_utf8(&out[..n]).unwrap_or("")
-}
 
 /// How many times the handshake has been restarted. Diagnostics only.
 pub fn att_restarts() -> u32 {
@@ -870,6 +829,7 @@ pub fn att_restarts() -> u32 {
 /// notification decoding can matter.
 static ACL_TO_ATT: AtomicU32 = AtomicU32::new(0);
 static ACL_OTHER: AtomicU32 = AtomicU32::new(0);
+static ACL_TO_SMP: AtomicU32 = AtomicU32::new(0);
 
 /// Link teardowns, and the reason byte the controller gave for the last one.
 ///
@@ -1527,5 +1487,7 @@ pub fn render() -> alloc::string::String {
     } else {
         s.push_str("ble_last_addr: none\n");
     }
+    s.push_str(&alloc::format!("ble_acl_to_smp: {}\n", ACL_TO_SMP.load(Ordering::Relaxed)));
+    s.push_str(&crate::drivers::smp::render());
     s
 }

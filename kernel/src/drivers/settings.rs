@@ -36,6 +36,10 @@ pub mod tag {
     /// The BLE keyboard last subscribed to: address type (u8) then the
     /// six-octet address as the controller reports it, least significant first.
     pub const BLE_KEYBOARD: u8 = 1;
+    /// The bond with that keyboard, from LE legacy pairing (drivers::smp):
+    /// peer address type, address, key size, EDIV, Rand and LTK, 34 octets.
+    /// The LTK is a secret, like the other NVS records (TOL-005).
+    pub const BLE_BOND: u8 = 2;
 }
 
 fn checksum(bytes: &[u8]) -> u32 {

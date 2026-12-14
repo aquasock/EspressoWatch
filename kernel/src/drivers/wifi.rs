@@ -558,11 +558,7 @@ pub fn net_task(_arg: usize) {
     // handshake completes and this returns early; if it does not, the watch falls
     // back to the paced interval below and Wi-Fi is no worse off than before.
     {
-        // TEMPORARY DIAGNOSTIC: 60 s instead of 10 s, so the trace in ble_hci sees
-        // everything the keyboard advertises after a reset rather than losing the
-        // fifteen-second gap between paced scans. Costs no airtime while
-        // START_WIFI is false.
-        const BOOT_WINDOW_MS: u32 = 60_000;
+        const BOOT_WINDOW_MS: u32 = 10_000;
         println!("[ble] connecting keyboard before Wi-Fi (up to {} ms)", BOOT_WINDOW_MS);
         crate::drivers::ble_hci::begin_boot_window(BOOT_WINDOW_MS);
         let t0 = uptime_ms();
