@@ -1599,3 +1599,37 @@ Two things are open and they are not the same thing, so they should be attacked 
 - User Test: NOT RUN
 
 ---
+
+## 52 COMMIT Unreleased 2026-12-13T19:31:59-07:00
+
+#### Coming From:
+
+Unreleased eccad8f
+
+#### Purpose:
+
+Get the BLE keyboard typing on the panel console, after a session in which the link was up but the console stayed silent.
+
+#### Outcome:
+
+The keyboard types on the glass. Verified from the counters after the fixes below: 93 keys taken from the HID ring with 0 dropped, 103 delivered to the panel, `panel_bytes_fed` growing 57 -> 160 as the shell echoed, `att_step` 4 on the way to Ready, `hid_cccd_count` 8. The operator confirmed it by typing on the panel directly. Four defects were found and fixed in this cycle, all of the same shape -- a one-shot flag consumed before it could be acted on, with no retry -- and together they explain why a connected keyboard stayed silent. `PENDING_ATT_BEGIN` was cleared and then `handle()` tested, so a begin that ran before the handle was published was dropped and never re-raised. `service()` consumed `ISSUE` and then matched on `STEP`, and with no `MtuSent` arm the request fell into `_ => {}` and vanished. A refused CCCD aborted the whole handshake rather than being skipped, which matters because a HID service holds several report characteristics and only some of their descriptors accept a subscribe. And CCCD discovery stopped at the first descriptor found instead of scanning the whole service, so which one it subscribed to was the peer's choice rather than ours; it now finds 8 where it previously found 1 to 3. Two recovery mechanisms were added on top: `att::service` re-issues a step that has gone unanswered for two seconds, and `ble_hci::poll` restarts a handshake whose link is up but whose state has fallen back to Idle, on a one-second timer. The restart is the one that is directly observable: before it, a live link sat at `att_step` 0 and `att_mtu` 23 at uptime 54.8 s and nothing ever moved it; after it the step advances and keys arrive. What this cycle could not do is attribute the remaining delay, and the record should say so: the trace this session shows `first_key_ms` at 52919 ms with `att_errors` 0, so the first key still arrived late on that boot even though everything above it worked. Several hypotheses were tested and each was contradicted by the counters -- the association wait is 1.4 s, the net task loop runs at 100 Hz from 15.2 s as its heartbeat shows, the radio is not scanning while connected, there are no disconnects, and the notifications that do arrive decode at a clean 2:1 press/release ratio. That work is recorded because the negatives are what narrowed the search, but the honest summary is that the delay was not explained, only made recoverable. A `panel_pty` and `panel_input_pending` pair was added while chasing a theory that turned out to be wrong -- the panel seat deliberately has no pty because the shell echoes itself -- and is kept because it distinguishes a shell that is not reading from one whose output goes elsewhere. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at fifty-two of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values.
+
+#### Next Steps:
+
+The keyboard is usable, and the next step on this path is to find the start delay rather than to keep patching around it. The instrument that will settle it is a timestamped log of every ACL packet for the first sixty seconds -- length, whether it decoded into a key, and the arrival time -- because that separates two cases that all the counters above cannot: packets that arrive and fail to decode, which is a parser problem, from packets that never arrive until the radio quietens, which is a connection-interval or coexistence-slot problem. Everything below that layer is now measured and healthy, so the answer is in one of those two. Separately, the `coex` feature was enabled this session and has not been shown to help or harm; it should be kept, because without it nothing arbitrates the shared antenna at all, but it is not a demonstrated fix for anything and should not be credited as one. The console's partial redraw remains queued from entry 44 -- a keystroke still rebuilds forty rows and presents the whole frame -- and is now the larger of the two costs a user actually feels.
+
+#### Files Modified:
+
+- kernel/src/drivers/att.rs
+- kernel/src/drivers/ble_hci.rs
+- kernel/src/drivers/panelterm.rs
+- kernel/src/drivers/wifi.rs
+- kernel/src/session.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
