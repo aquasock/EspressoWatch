@@ -2148,3 +2148,33 @@ The test the operator deferred is still the next one: power the Wi-Fi access poi
 - User Test: NOT RUN
 
 ---
+
+## 69 COMMIT Unreleased 2026-12-14T00:41:35-07:00
+
+#### Coming From:
+
+Unreleased 0d2e32e
+
+#### Purpose:
+
+Run the test the time system had been waiting on since entry 66 -- boot with no network and confirm the clock comes up from the PCF85063A and is then taken over by the GPS receiver -- by removing the watch's Wi-Fi credentials in a way that could be undone exactly.
+
+#### Outcome:
+
+The ladder works in the order intended with no network at all, and the watch was restored to its previous state afterwards. The compile-time credentials in `kernel/src/wifi_credentials.rs` are the template's placeholders, so the real SSID and passphrase exist only in the NVS credential sector at `0x9000`; that made the test reversible without touching any other device. Sector 0 was read first (`EWC1`, sha256 `b0ce81c0949ad6b02e08938be81df0402696d1c4dfbf2381285d094da45bd1c0`, a copy kept alongside), erased with `espflash erase-region`, and confirmed to read as 4096 bytes of 0xFF. The watch was then reset and left to run for three minutes. It booted with `[rtc] seeded the clock from the PCF85063A at uptime 2783 ms` -- 2.8 s, no network, no sky -- and the network attempt read `[net] connecting to SSID 'your-2.4GHz-ssid'`, the placeholder, so association could not succeed. By 12 s the clock already read `clock_source: gps_fix` at `clock_rank: 4` with `gnss_sats: 4` and `gnss_rmcs: 10`, and it held there through samples at 45 s (5 satellites, 43 RMCs), 80 s (6, 78), 122 s (0, 103) and 172 s (6, 152), with `date -u` advancing correctly the whole time from 07:36:19 to 07:38:57 UTC. `clock_sntp_attempts` stayed at 0 throughout and `clock_sntp_last` read `none`: with no link there was never an NTP candidate, so this was not SNTP being refused by rank but SNTP never running, which is a different and stronger statement than the test was written to make. One incidental finding is worth recording: at 122 s the receiver reported `gnss_fix: no` and `gnss_sats: 0`, and the clock stayed on `gps_fix` with `clock_now` still advancing, which is the ladder's no-backwards-step rule holding through a momentary loss of fix rather than demoting the source. The sector was then written back from the backup and read back byte-identical to it, and a further reset confirmed the restore was real rather than assumed: `[net] connecting to SSID 'yogurt'`, `[net] associated at uptime 15647 ms after 1398 ms of waiting`, `[net] DHCP IP acquired: 10.10.0.18`, with the RTC still seeding at 2783 ms and `date -u` correct. Two notes on method, because both cost time. `wifi forget` from the console never took effect -- the sector read back unchanged twice, and the console returned nothing at all on a stale handle -- so erasing the sector directly was used instead; it is deterministic and its result is readable. And the USB-Serial-JTAG endpoint re-enumerates on every reset, which invalidated a held serial handle three times; a reset through the same handle with DTR/RTS survived it and is the technique the later runs used. The build and image are unchanged from entry 68, no code was modified, and the host suite remains 626 of 626.
+
+#### Next Steps:
+
+The time system as specified is complete and measured: RTC at boot with no network, GPS above it, SNTP above that when there is a link, and a manual set on top. What remains is small and named in entry 68: `drivers::gps::render` still prints `gnss_fix: unknown` and `gnss_time: -` from the retired I2C path and should be dropped from `/proc/net/rns` now that `drivers::gnss` reports the real receiver. Beyond that the ordering has one untested edge -- GPS loses its fix for long enough that SNTP should reclaim the clock -- which cannot be produced on the bench without either a sky-view schedule or a way to force a source down, and is recorded here rather than pretended to be verified.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: PASS
+- User Test: PASS
+
+---
