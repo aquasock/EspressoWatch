@@ -1765,3 +1765,34 @@ Pairing was the cause, and with it the keyboard types within a second of link-up
 - User Test: PASS
 
 ---
+
+## 57 COMMIT Unreleased 2026-12-13T21:15:13-07:00
+
+#### Coming From:
+
+Unreleased 189bf93
+
+#### Purpose:
+
+Turn Wi-Fi back on now that the K06 pairs and reconnects, and test the keyboard and Wi-Fi together.
+
+#### Outcome:
+
+The keyboard and Wi-Fi work together, and the test turned up a reconnect fault in the ATT handshake, which is fixed. The all-or-nothing `START_WIFI` block added in 6bc34d8 to isolate BLE was removed, returning `kernel/src/drivers/wifi.rs` byte for byte to its state before that commit, and the image grew from 2082832 to 2631136 bytes with the Wi-Fi stack reachable again. On the board the bonded keyboard was encrypted with its stored key at 4.5 s of uptime and sent its first key at 4.8 s, Wi-Fi started at 6.0 s once the keyboard had subscribed, associated with `yogurt` at 7.3 s, took 10.10.0.18 by DHCP and set the clock from NTP, and keys then arrived at a steady rate of about 3.4 notifications a second for the rest of a 120 s capture with no disconnects. With both up, the bench host had 9 of 10 pings answered at 12 to 130 ms and the SSH port answered `SSH-2.0-EspressoOS_0.1`. With the operator switching the keyboard off and on while Wi-Fi was up, the link dropped with reason 0x08, the paced scan of 1 s every 15 s found it again, it was encrypted with the stored key 0.3 s after link-up and keys followed 0.3 s later, about 10 s from switch-on by the operator's count, with no pairing and no SMP failure. That reconnect logged 8 CCCDs for a keyboard that has 6: `att::begin` cleared every discovery counter except the CCCD list, so the second link's handles were appended to the first link's six until `CCCD_MAX` of 8 stopped them, which subscribed the same keyboard at the right handles by coincidence and would have subscribed a different device at the old one's handles. `kernel/src/drivers/att.rs` now clears the list and its count in `begin`, and on the board with that build a boot and an off-and-on reconnect both logged 6 CCCDs, the reconnect encrypting with the stored key and typing again, about 10 s from switch-on by the operator's count. The `[sched] foreign stack` repair on the `panel` task appeared again, at 4.0 s in one boot and at 14.0 s, after Wi-Fi was up, in the other. The build passed with no new warnings, the host suite is 626 of 626, and the image flashed last is 2631200 bytes with sha256 `83b5b4281f15928ce6cddcc0612d08305f82820852b1ec4f0964dc891752b9ea`, written at `0x20000` with hash verified. User Test is PASS on the operator's report of typing through Wi-Fi association and of both reconnects. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, which is this entry only, confirmed `.ai/core.md` is unchanged, and validated this entry at fifty-seven of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, two eligible paths and allowed Status values.
+
+#### Next Steps:
+
+The `[sched] foreign stack` repair on the `panel` task, seen in every boot since entry 55 and once followed by an `IllegalInstruction` in the BLE blob, is the next fault to chase, now that it also appears with Wi-Fi up. A reconnect with Wi-Fi up waits for the paced scan, 1 s in every 15 s, so it takes up to about 16 s; shortening that would cost Wi-Fi airtime and needs a measurement of the frame loss first. Still open from entries 55 and 56: the duplicate LE Create Connection, the stale ESP-IDF page in NVS sector 3, `ble status` reporting only advertising state, the `[hci]` boot line, and a `ble forget` command.
+
+#### Files Modified:
+
+- kernel/src/drivers/att.rs
+- kernel/src/drivers/wifi.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

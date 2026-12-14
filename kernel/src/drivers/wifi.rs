@@ -594,24 +594,6 @@ pub fn net_task(_arg: usize) {
         }
     }
 
-    // Wi-Fi disabled outright, to test the BLE keyboard on a radio that has
-    // nothing else to do.
-    //
-    // The station never starts, nothing associates, no DHCP or NTP or SSH runs on
-    // the radio. The BLE stack is already initialised above this point and the
-    // poll loop below is the only thing it needs, so a keyboard that works here and
-    // fails with Wi-Fi up is a coexistence problem; one that fails identically is
-    // not.
-    const START_WIFI: bool = false;
-    if !START_WIFI {
-        println!("[net] Wi-Fi DISABLED for this build; BLE only");
-        crate::drivers::ble_hci::set_scan_suppressed(false);
-        loop {
-            let _ = crate::drivers::ble_hci::poll();
-            scheduler::sleep_ms(10);
-        }
-    }
-
     let (mut device, mut controller): (
         WifiDevice<'static, WifiStaDevice>,
         WifiController<'static>,

@@ -257,6 +257,13 @@ pub fn begin(conn: &mut esp_wifi::ble::controller::BleConnector<'static>, handle
     REPORT_DECL.store(0, Ordering::Relaxed);
     REPORT_VALUE.store(0, Ordering::Relaxed);
     REPORT_CCCD.store(0, Ordering::Relaxed);
+    // The CCCD list is rebuilt by every discovery. Left alone it carried the
+    // previous link's handles into the next one: the first reconnect logged
+    // "8 CCCDs" for a keyboard that has 6, the old six plus two of the new
+    // (CCCD_MAX is 8), so a different device would have been subscribed at
+    // the old one's handles and most of its own missed.
+    CCCD_COUNT.store(0, Ordering::Relaxed);
+    *CCCDS.lock() = [0; CCCD_MAX];
     NTFS.store(0, Ordering::Relaxed);
     ATTRS.store(0, Ordering::Relaxed);
     ERRS.store(0, Ordering::Relaxed);
