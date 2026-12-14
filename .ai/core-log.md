@@ -2756,3 +2756,33 @@ The operator should run `tui` on the panel (from the BLE keyboard) and over SSH 
 - User Test: NOT RUN
 
 ---
+
+## 88 COMMIT Unreleased 2026-12-14T10:42:09-07:00
+
+#### Coming From:
+
+Unreleased fd87e47
+
+#### Purpose:
+
+Fix the `tui` demo exiting right after its first draw instead of staying interactive and accepting keys.
+
+#### Outcome:
+
+The demo now stays in the application and responds to keys. The cause was in `userland/apps/src/bin/tui.rs`: the ANSI backend emitted a cursor address, a full SGR reset and SGR codes for every one of the 1920 cells in a 80x24 frame, about 50 KB, and write_all treated any non-positive `write` return as fatal. A pty's output ring is 4096 bytes and a session console's is 16 KB, so partway through the first frame `write` returned `-EAGAIN`, `terminal.draw()` returned `Err`, the loop broke and main returned 0. Two fixes were made: `write_all` now retries on `-EAGAIN` and zero-length writes after a 1 ms sleep (capped at 4000 stalls) instead of failing, and the backend emits compact ANSI -- a combined SGR sequence only when a cell's style actually changes, relative cursor moves for one-cell advances, cursor only when the position jumps, and no base style painted over every cell. The first frame dropped from about 50 KB to 2670 bytes on the serial console. Exercised on the watch over the serial console: `tui` entered the alternate screen, `j` produced a 731-byte diff redraw without leaving the app, space produced a 650-byte diff, `q` emitted cursor-show and alternate-screen-exit and returned to the shell prompt, and `echo ALIVE` then ran; `/proc/meminfo` after exit showed the heap block released. The build passed with no new warnings, the host suite is 634 of 634, and the image is 2781936 bytes at 66.33 percent of the slot with sha256 `99240decf910f6bd78a6add7ffd4f29e128c162cbe22335f48f4b396d4df1bb8`, written at `0x20000` with esptool reporting a verified hash. The operator has not yet re-run `tui` on the panel and over SSH/rnsh with these changes, so User Test is NOT RUN; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as eighty-eight of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `userland/apps/src/bin/tui.rs` as the only eligible path under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator should re-run `tui` on the panel and over SSH/rnsh, confirm it stays interactive (j/k or arrows move the selection, space ticks the bar, q restores the prompt) and that the panel renders the box borders and block-glyph bar correctly. The earlier scope notes still stand: ratatui-core only (no widget crate, which overflowed the userland text slot), foreground colour only on the panel (no background, inverse video or underline yet), and the 32 KB userland slots leave little room for larger TUI programs. Remaining open work elsewhere is unchanged from entry 87: the clock ladder edge parked by the operator, the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, and the README's untested-on-this-board items. The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- userland/apps/src/bin/tui.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

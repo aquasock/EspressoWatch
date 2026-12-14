@@ -42,14 +42,31 @@ impl core::fmt::Display for TermError {
 
 impl core::error::Error for TermError {}
 
-/// Writes bytes to stdout, looping over short writes.
+/// Writes bytes to stdout, retrying a short write or a full output ring.
+///
+/// A terminal session's output ring is small (4 KB on a pty, 16 KB on a console
+/// session) and `write` answers `-EAGAIN` when it is full; treating that as fatal
+/// made the first frame -- then tens of KB per frame -- abort the program right
+/// after drawing. `-EAGAIN` and a zero-length write are retried after a short
+/// sleep so the relay task can drain; any other negative value is a real failure.
+/// The retry cap stops a dead terminal from hanging the app forever.
 fn write_all(fd: i32, mut buf: &[u8]) -> Result<(), TermError> {
+    const EAGAIN: isize = -11;
+    let mut stalls = 0u32;
     while !buf.is_empty() {
         let n = write(fd, buf);
-        if n <= 0 {
+        if n > 0 {
+            buf = &buf[n as usize..];
+            stalls = 0;
+        } else if n == EAGAIN || n == 0 {
+            stalls += 1;
+            if stalls > 4000 {
+                return Err(TermError);
+            }
+            sleep_ms(1);
+        } else {
             return Err(TermError);
         }
-        buf = &buf[n as usize..];
     }
     Ok(())
 }
@@ -93,6 +110,10 @@ struct AnsiBackend {
     cursor: Position,
     out: [u8; 512],
     out_len: usize,
+    /// Style last sent to the terminal, so an unchanged style costs no bytes.
+    fg: Color,
+    bg: Color,
+    modifier: Modifier,
 }
 
 impl AnsiBackend {
@@ -103,6 +124,9 @@ impl AnsiBackend {
             cursor: Position { x: 0, y: 0 },
             out: [0u8; 512],
             out_len: 0,
+            fg: Color::Reset,
+            bg: Color::Reset,
+            modifier: Modifier::empty(),
         }
     }
 
@@ -134,45 +158,58 @@ impl AnsiBackend {
         self.push(s.as_bytes())
     }
 
-    fn set_colour(&mut self, c: Color, bg: bool) -> Result<(), TermError> {
-        let base = if bg { 40 } else { 30 };
-        match colour_code(c, base) {
-            Some(code) => {
-                // One escape per attribute keeps the helper tiny; terminals do not
-                // care that SGR could have been combined.
-                let mut line = alloc::string::String::new();
-                line.push_str("\x1b[");
-                let _ = write!(line, "{code}");
-                line.push('m');
-                self.push_str(&line)
-            }
-            None => Ok(()),
+    /// Sends one combined SGR sequence when the cell's style differs from what the
+    /// terminal already has. Resetting and re-setting per cell is what made a
+    /// frame tens of kilobytes; this emits nothing when the style is unchanged.
+    fn apply_style(&mut self, fg: Color, bg: Color, modifier: Modifier) -> Result<(), TermError> {
+        if fg == self.fg && bg == self.bg && modifier == self.modifier {
+            return Ok(());
         }
-    }
-
-    fn set_modifier(&mut self, m: Modifier) -> Result<(), TermError> {
-        const CODES: [(Modifier, &str); 9] = [
-            (Modifier::BOLD, "\x1b[1m"),
-            (Modifier::DIM, "\x1b[2m"),
-            (Modifier::ITALIC, "\x1b[3m"),
-            (Modifier::UNDERLINED, "\x1b[4m"),
-            (Modifier::SLOW_BLINK, "\x1b[5m"),
-            (Modifier::RAPID_BLINK, "\x1b[6m"),
-            (Modifier::REVERSED, "\x1b[7m"),
-            (Modifier::HIDDEN, "\x1b[8m"),
-            (Modifier::CROSSED_OUT, "\x1b[9m"),
+        let mut seq = alloc::string::String::from("\x1b[0");
+        if let Some(c) = colour_code(fg, 30) {
+            seq.push(';');
+            seq.push_str(&c);
+        }
+        if let Some(c) = colour_code(bg, 40) {
+            seq.push(';');
+            seq.push_str(&c);
+        }
+        const CODES: [(Modifier, u16); 9] = [
+            (Modifier::BOLD, 1),
+            (Modifier::DIM, 2),
+            (Modifier::ITALIC, 3),
+            (Modifier::UNDERLINED, 4),
+            (Modifier::SLOW_BLINK, 5),
+            (Modifier::RAPID_BLINK, 6),
+            (Modifier::REVERSED, 7),
+            (Modifier::HIDDEN, 8),
+            (Modifier::CROSSED_OUT, 9),
         ];
-        for (bit, seq) in CODES {
-            if m.contains(bit) {
-                self.push_str(seq)?;
+        for (bit, code) in CODES {
+            if modifier.contains(bit) {
+                seq.push(';');
+                let _ = write!(seq, "{code}");
             }
         }
+        seq.push('m');
+        self.push_str(&seq)?;
+        self.fg = fg;
+        self.bg = bg;
+        self.modifier = modifier;
         Ok(())
     }
 
     fn move_to(&mut self, x: u16, y: u16) -> Result<(), TermError> {
-        let s = format!("\x1b[{};{}H", y + 1, x + 1);
-        self.push_str(&s)?;
+        // Relative moves for the common one-column/one-row steps cost a few bytes
+        // less than an absolute address; absolute is used otherwise.
+        if self.cursor.y == y && x == self.cursor.x + 1 {
+            self.push_str("\x1b[C")?;
+        } else if self.cursor.x == x && y == self.cursor.y + 1 {
+            self.push_str("\x1b[B")?;
+        } else if x != self.cursor.x || y != self.cursor.y {
+            let s = format!("\x1b[{};{}H", y + 1, x + 1);
+            self.push_str(&s)?;
+        }
         self.cursor = Position { x, y };
         Ok(())
     }
@@ -186,17 +223,15 @@ impl Backend for AnsiBackend {
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
         for (x, y, cell) in content {
-            self.move_to(x, y)?;
-            self.push_str("\x1b[0m")?;
-            if cell.fg != Color::Reset {
-                self.set_colour(cell.fg, false)?;
+            if self.cursor.x != x || self.cursor.y != y {
+                self.move_to(x, y)?;
             }
-            if cell.bg != Color::Reset {
-                self.set_colour(cell.bg, true)?;
-            }
-            self.set_modifier(cell.modifier)?;
+            self.apply_style(cell.fg, cell.bg, cell.modifier)?;
             let sym = cell.symbol();
             self.push_str(if sym.is_empty() { " " } else { sym })?;
+            // Every symbol this app writes is one cell wide; advancing here lets
+            // the next sequential cell skip its cursor sequence entirely.
+            self.cursor.x = self.cursor.x.saturating_add(1);
         }
         Ok(())
     }
@@ -219,7 +254,12 @@ impl Backend for AnsiBackend {
     }
 
     fn clear(&mut self) -> Result<(), TermError> {
-        self.push_str("\x1b[2J")
+        self.push_str("\x1b[0m\x1b[2J\x1b[H")?;
+        self.cursor = Position { x: 0, y: 0 };
+        self.fg = Color::Reset;
+        self.bg = Color::Reset;
+        self.modifier = Modifier::empty();
+        Ok(())
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> Result<(), TermError> {
@@ -282,8 +322,6 @@ fn ui(frame: &mut Frame, state: &State) {
     let buf: &mut Buffer = frame.buffer_mut();
     let w = area.width as usize;
     let h = area.height as usize;
-    let base = Style::default().fg(Color::White).bg(Color::Black);
-    buf.set_style(area, base);
     if w < 20 || h < 8 {
         buf.set_string(0, 0, "tui: terminal too small", Style::default().fg(Color::Red));
         return;
