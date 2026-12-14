@@ -118,6 +118,16 @@ fn send<C: Cmd>(conn: &mut BleConnector<'static>, cmd: C) -> KResult<()> {
 
 /// Asks for a scan. The first command goes out here; the rest follow in `poll`.
 pub fn start_scan() -> KResult<()> {
+    // A create is outstanding only until its Connection Complete arrives, and
+    // the step has to keep describing it while it is (see `issue_connect`).
+    // Overwriting the step here would lose the attempt, and the next scan could
+    // then issue a create the controller refuses with 0x0B, Connection Already
+    // Exists. The watch already avoids this by scanning only from `WatchWait` or
+    // `Idle`; this is the same rule for an explicit `ble scan`. Nothing is held
+    // across the write below -- no kernel Mutex may cover HCI I/O.
+    if *STEP.lock() == Step::Connecting {
+        return Err(KError::Busy);
+    }
     let mut conn = match take_connector() {
         Some(c) => c,
         None => return Err(KError::NotSupported),
@@ -353,13 +363,24 @@ pub fn poll() -> usize {
                 // never ran and the connect was never issued. A scan that stopped
                 // successfully and then nothing happened was the symptom.
                 SCANNING.store(false, Ordering::Release);
+                // Whether a create was already outstanding before this
+                // acknowledgement arrived decides what a refusal means: if one
+                // was, the state must stay `Connecting` and the live attempt
+                // owns its completion; if none was, a refusal leaves nothing to
+                // wait for and the watch has to be handed back.
+                let was_outstanding = *STEP.lock() == Step::Connecting;
+                let mut issued = false;
                 if let Some((addr, _)) = peer() {
                     // The connector held here is the one to use; taking another
                     // would fail because this one is out of the mutex.
-                    let _ = issue_connect(&mut conn, addr);
+                    issued = issue_connect(&mut conn, addr).is_ok();
                 }
-                if *STEP.lock() != Step::Connecting {
-                    *STEP.lock() = Step::Idle;
+                if !issued && !was_outstanding {
+                    *STEP.lock() = if WATCH_ON.load(Ordering::Acquire) {
+                        Step::WatchWait
+                    } else {
+                        Step::Idle
+                    };
                 }
             }
             _ => {}
@@ -435,6 +456,42 @@ pub fn poll() -> usize {
         crate::drivers::att::service(&mut conn, h);
     }
 
+    // A create that never completes would otherwise pin the machine in
+    // `Connecting` for the rest of the boot: the watch gate below refuses to act
+    // from there and `issue_connect` refuses a second command, so nothing would
+    // ever move again. The create is issued with a 4 s supervision timeout, so a
+    // completion this late was lost rather than still coming.
+    if *STEP.lock() == Step::Connecting {
+        let now = now_ms();
+        if handle().is_some() {
+            // The link came up and only the step behind it did not follow. That
+            // happens whenever Connection Complete arrives after the create's
+            // own command reply, which is the usual ordering. Repairing it here
+            // keeps this branch from mistaking a live link for a lost event.
+            *STEP.lock() = Step::Connected;
+        } else {
+            let since = CONNECT_SINCE_MS.load(Ordering::Acquire);
+            if since != 0 && now.wrapping_sub(since) > CONNECT_LOST_MS {
+                CREATE_FAILS.fetch_add(1, Ordering::Relaxed);
+                CREATE_LOST.fetch_add(1, Ordering::Relaxed);
+                *STEP.lock() = if WATCH_ON.load(Ordering::Acquire) {
+                    NEXT_ATTEMPT_MS.store(now.saturating_add(retry_gap(now)), Ordering::Release);
+                    Step::WatchWait
+                } else {
+                    Step::Idle
+                };
+                // The old attempt may still be running in the controller, which
+                // is why `issue_connect` would have been rejected with 0x0B. Say
+                // so rather than leaving the next attempt to look like a fresh
+                // fault.
+                esp_println::println!(
+                    "[ble] no Connection Complete {} ms after the create; dropping the attempt",
+                    CONNECT_LOST_MS
+                );
+            }
+        }
+    }
+
     // A watch that has found its device stops scanning and connects. Done after
     // the drain so the last reports of this pass are already accounted for.
     //
@@ -449,7 +506,18 @@ pub fn poll() -> usize {
     // and the ten-second boot window reported that no keyboard was present while
     // its own counters had just seen the match. What matters is whether a target
     // is known and a link is not up, not which scan phase we happen to be in.
-    if WATCH_ON.load(Ordering::Acquire) && handle().is_none() {
+    //
+    // It must not, however, act while a connection attempt already owns the
+    // controller. A match that arrives mid-attempt used to arm a second create,
+    // which the controller refused with 0x0B and which left the machine's state
+    // describing an attempt that had never been issued.
+    let step_now = *STEP.lock();
+    if WATCH_ON.load(Ordering::Acquire)
+        && handle().is_none()
+        && step_now != Step::Connecting
+        && step_now != Step::ConnectPending
+        && step_now != Step::Connected
+    {
         let target = *TARGET.lock();
         if let Some(addr) = target {
             // Consume the match: one connect per sighting, so a link that fails
@@ -695,7 +763,31 @@ fn note_event(ev: &bt_hci::event::Event<'_>) {
                 a[..n].copy_from_slice(&cc.peer_addr.raw()[..n]);
                 *PEER.lock() = Some((a, 0));
             } else {
+                // A create that ended without a link. The step has to leave
+                // `Connecting`, or the machine believes an attempt is still in
+                // flight: it refuses the next one and never retries, which is
+                // how one refused connection became a keyboard that stayed gone
+                // until the watch was reset. The retry is paced by the same gap
+                // a scan uses, so a peer that keeps saying no is not hammered
+                // once a poll.
+                let n = CREATE_FAILS.fetch_add(1, Ordering::Relaxed);
                 EVENTS_OTHER.fetch_add(1, Ordering::Relaxed);
+                let now = now_ms();
+                *STEP.lock() = if WATCH_ON.load(Ordering::Acquire) {
+                    NEXT_ATTEMPT_MS.store(now.saturating_add(retry_gap(now)), Ordering::Release);
+                    Step::WatchWait
+                } else {
+                    Step::Idle
+                };
+                // Entry 55 watched a keyboard refuse every create for a minute
+                // while its links dropped with 0x3E; one line per attempt there
+                // would have been a hundred. The first few are worth seeing.
+                if n < 5 {
+                    esp_println::println!(
+                        "[ble] connection attempt failed (status {:?}); retrying",
+                        cc.status
+                    );
+                }
             }
         }
         Event::DisconnectionComplete(dc) => {
@@ -726,6 +818,45 @@ fn note_event(ev: &bt_hci::event::Event<'_>) {
             LAST_ENC_STATUS.store(ec.status.into_inner() as u32, Ordering::Relaxed);
             let ok = ec.status == bt_hci::param::Status::SUCCESS && ec.enabled;
             crate::drivers::smp::note_encryption_change(ok, ec.status.into_inner());
+        }
+        Event::CommandStatus(cs)
+            if cs.cmd_opcode.to_raw()
+                == <bt_hci::cmd::le::LeCreateConn as Cmd>::OPCODE.to_raw() =>
+        {
+            // The authoritative answer to the create this driver just wrote.
+            //
+            // A second LE Create Connection issued while the first is still
+            // outstanding comes back as 0x0B, Connection Already Exists. That is
+            // not a failure of the new request -- it is the controller saying an
+            // attempt is already running -- so the state stays at `Connecting`
+            // and the completion that matters is still the older one's. Counting
+            // it as a failure here is what turned a duplicate create into a
+            // machine with no attempt on record.
+            if cs.status == bt_hci::param::Status::SUCCESS {
+                // Accepted; the completion follows as its own event.
+            } else if cs.status == bt_hci::param::Status::CONN_ALREADY_EXISTS {
+                CREATE_BUSY.fetch_add(1, Ordering::Relaxed);
+                let mut step = STEP.lock();
+                if *step == Step::ConnectPending || *step == Step::Connecting {
+                    *step = Step::Connecting;
+                }
+            } else {
+                let n = CREATE_FAILS.fetch_add(1, Ordering::Relaxed);
+                EVENTS_OTHER.fetch_add(1, Ordering::Relaxed);
+                let now = now_ms();
+                *STEP.lock() = if WATCH_ON.load(Ordering::Acquire) {
+                    NEXT_ATTEMPT_MS.store(now.saturating_add(retry_gap(now)), Ordering::Release);
+                    Step::WatchWait
+                } else {
+                    Step::Idle
+                };
+                if n < 5 {
+                    esp_println::println!(
+                        "[ble] controller refused the create (status {:?}); retrying",
+                        cs.status
+                    );
+                }
+            }
         }
         Event::CommandComplete(cc)
             if cc.cmd_opcode.to_raw()
@@ -816,6 +947,38 @@ static LINK_UP_MS: AtomicU32 = AtomicU32::new(0);
 /// Peer address type from LE Connection Complete (1 random, 0 public).
 static PEER_KIND: AtomicU32 = AtomicU32::new(1);
 static ATT_RESTARTS: AtomicU32 = AtomicU32::new(0);
+
+/// Connection attempts that ended without a link, and creates whose
+/// Connection Complete never came.
+///
+/// Kept apart because the remedies differ: a refusal means the controller or the
+/// peer said no and the attempt genuinely ended, while a missing completion
+/// means this driver lost the event and had to time the attempt out. The
+/// controller answers a second LE Create Connection with 0x0B, Connection
+/// Already Exists, whenever a first one is still outstanding, so this count is
+/// also the place to look if that reason ever appears again.
+static CREATE_FAILS: AtomicU32 = AtomicU32::new(0);
+static CREATE_LOST: AtomicU32 = AtomicU32::new(0);
+/// Creates the controller refused with 0x0B because an earlier one is still
+/// outstanding. Not a failure: it is the controller telling this driver that an
+/// attempt of its own is already running.
+static CREATE_BUSY: AtomicU32 = AtomicU32::new(0);
+
+/// Uptime at which the outstanding create was issued.
+static CONNECT_SINCE_MS: AtomicU32 = AtomicU32::new(0);
+
+/// How long a create may stay outstanding before its completion is presumed
+/// lost.
+///
+/// `issue_connect` asks for a 4 s supervision timeout, so a real attempt has
+/// long finished by then; the controller's own establish window is not stated in
+/// the vendored headers beyond `CONFIG_BLE_ESTABLISH_LINK_CONNECTION_TIMEOUT`,
+/// whose unit they do not give, so this is deliberately generous. It is a last
+/// resort for a dropped event rather than the normal end of an attempt: a real
+/// one ends with a Connection Complete, and if a create is ever refused with
+/// 0x0B because the older one is genuinely still running, `note_event` keeps the
+/// state at `Connecting` instead of treating it as a fresh failure.
+const CONNECT_LOST_MS: u32 = 12_000;
 
 /// How many times the handshake has been restarted. Diagnostics only.
 pub fn att_restarts() -> u32 {
@@ -1216,6 +1379,13 @@ pub fn step_number() -> usize {
 /// either refuses the command or keeps reporting advertisements that the state
 /// machine has to interleave with connection events, and neither is useful here.
 pub fn connect(addr: [u8; 6]) -> KResult<()> {
+    // Refuse before recording the peer. A create is outstanding only until its
+    // Connection Complete arrives, and overwriting `PEER` in that window would
+    // point the scan-disable acknowledgement in `poll` at a different address
+    // than the one the live attempt is using.
+    if *STEP.lock() == Step::Connecting {
+        return Err(KError::Busy);
+    }
     *PEER.lock() = Some((addr, 0));
 
     // Stop scanning first, and let the state machine issue the connection once
@@ -1241,6 +1411,15 @@ pub fn connect(addr: [u8; 6]) -> KResult<()> {
 /// holding one, so `take_connector` returned None and the connection was never
 /// issued -- the state fell back to idle and the keyboard saw nothing.
 fn issue_connect(conn: &mut BleConnector<'static>, addr: [u8; 6]) -> KResult<()> {
+    // One create at a time, enforced here because both callers come through
+    // this function: the scan-disable acknowledgement in `poll` and the
+    // explicit `connect`. A second LE Create Connection issued while the first
+    // is outstanding is refused by the controller with 0x0B, Connection Already
+    // Exists, and the rejected command used to leave the machine believing it
+    // had started an attempt that never existed.
+    if *STEP.lock() == Step::Connecting {
+        return Err(KError::Busy);
+    }
     let r = send(
         conn,
         LeCreateConn::new(
@@ -1260,6 +1439,7 @@ fn issue_connect(conn: &mut BleConnector<'static>, addr: [u8; 6]) -> KResult<()>
     );
 
     if r.is_ok() {
+        CONNECT_SINCE_MS.store(now_ms(), Ordering::Release);
         *STEP.lock() = Step::Connecting;
     }
     r
@@ -1488,6 +1668,12 @@ pub fn render() -> alloc::string::String {
         s.push_str("ble_last_addr: none\n");
     }
     s.push_str(&alloc::format!("ble_acl_to_smp: {}\n", ACL_TO_SMP.load(Ordering::Relaxed)));
+    s.push_str(&alloc::format!(
+        "ble_create_fails: {}\nble_create_lost: {}\nble_create_busy: {}\n",
+        CREATE_FAILS.load(Ordering::Relaxed),
+        CREATE_LOST.load(Ordering::Relaxed),
+        CREATE_BUSY.load(Ordering::Relaxed)
+    ));
     s.push_str(&crate::drivers::smp::render());
     s
 }

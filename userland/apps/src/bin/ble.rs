@@ -104,9 +104,13 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         }
         "step" => {
             let rc = ioctl(fd, BLE_SCAN_STEP, 0);
+            // The numbers are `ble_hci::step_number` in the kernel; 4 was a scan
+            // disable state that no longer exists, so it is named rather than
+            // left to fall through to "?".
             let name = match rc {
                 0 => "idle", 1 => "wait scan-params ack", 2 => "wait scan-enable ack",
-                3 => "scanning", 4 => "wait disable ack", _ => "?",
+                3 => "scanning", 4 => "unused", 5 => "wait connect-disable ack",
+                6 => "connecting", 7 => "connected", 8 => "watch wait", _ => "?",
             };
             println!("scan step: {} ({})", rc, name);
             0
@@ -164,8 +168,11 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         "conn" => {
             let rc = ioctl(fd, BLE_CONN_STATUS, 0);
             let step = ioctl(fd, BLE_SCAN_STEP, 0);
+            // These labels used to sit one number too low, so a connected link
+            // reported "idle": step 7 is `Connected` and step 6 is `Connecting`.
             let label = match step {
-                5 => "connecting", 6 => "connected", 3 => "scanning", _ => "idle",
+                5 => "connect requested", 6 => "connecting", 7 => "connected",
+                8 => "watching", 3 => "scanning", _ => "idle",
             };
             if rc < 0 || rc == usize::MAX as isize {
                 println!("link: none ({})", label);

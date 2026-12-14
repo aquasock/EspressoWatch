@@ -1859,3 +1859,34 @@ The foreign-stack line is characterised and needs no further chase unless a faul
 - User Test: PASS
 
 ---
+
+## 60 COMMIT Unreleased 2026-12-13T22:28:53-07:00
+
+#### Coming From:
+
+Unreleased e454bbb
+
+#### Purpose:
+
+Close the first of the open BLE items from entry 58's handoff -- the duplicate LE Create Connection that the controller refused with 0x0B, Connection Already Exists -- after establishing from the source exactly how the connect state machine could issue one.
+
+#### Outcome:
+
+The duplicate create was real, the state machine had a second and worse fault behind it, and both are fixed. Reading the path showed three ways a create could be issued while another was outstanding: the watch gate acted on a matching advertisement whenever a link was down, without excluding `Step::Connecting`, so a match during an attempt armed a second one; the `ConnectPending` arm fired on any command complete rather than the scan-disable it was waiting for, and called `issue_connect` again; and the explicit `connect` path wrote a create straight out with the same absence of a check. `issue_connect` now refuses while `Step::Connecting` is set, which is the single gate both callers pass through, and `connect` refuses before it overwrites `PEER` so a live attempt keeps the address it was issued with. `start_scan` refuses too, because it used to overwrite the step with a scan phase and lose the attempt entirely. The watcher's gate now excludes `Connecting`, `ConnectPending` and `Connected`. The worse fault was what a refused or failed create did to the state: a failed Connection Complete only incremented a counter and left the step at `Connecting`, and the refusal path left it there too, so the machine believed an attempt was in flight forever -- the next create would be refused by the new gate and by the controller, and the keyboard stayed gone until the watch was reset. A failed completion now returns the step to `WatchWait` with the retry paced by `retry_gap`, and a create whose completion never arrives is dropped after `CONNECT_LOST_MS`, which is 12 s against the 4 s supervision timeout the create asks for. The 0x0B reply is now read as what it is: `note_event` handles Command Status for `LeCreateConn` and, on `Status::CONN_ALREADY_EXISTS`, keeps the state at `Connecting` instead of counting a failure, because the controller is saying an attempt of its own is already running; only a genuinely refused create moves the step back. A successful create whose completion arrives after its own command reply, which is the usual ordering, is repaired from `Connecting` to `Connected` when a handle exists, so the new watchdog cannot mistake a live link for a lost event. Three counters were added -- `ble_create_fails`, `ble_create_lost` and `ble_create_busy` -- and exposed through `ble hci`, which is what will make a recurrence of 0x0B legible rather than a guess. On the way, `ble conn` and `ble step` were found to label the state one number too low, so a connected link printed `idle` and a connecting one printed `connected`: both maps were corrected against `ble_hci::step_number` and step 4, a scan-disable state that no longer exists, is named rather than falling through. Measured on the watch: nine hard-reset boots all reached the shell with the keyboard connected and subscribed in 2032 to 2083 ms, one scan, no panic, and the three create counters at zero; and a deliberate `ble disconnect` was followed by `link: none (watching)`, then `link: none (connecting)`, then `link: handle 0x0001 (connected)` at 42 s, with `ble_disconnects` at 1 and `ble_last_disc_reason` 0x16, the requested local termination, and the counters still zero. The duplicate-create path itself was not reproduced on the bench -- the keyboard is bonded and connects on the first attempt, so no second create was ever armed -- and that is stated rather than glossed: what is proven is that the state machine can no longer issue one, and the counter that would show it is in place. The build passed with no new warnings, the host suite is 626 of 626, and the image flashed last is 2633600 bytes with sha256 `609c1b0d7eb219e3e28e3095ddfe258a3c58121d14cd8ad678c6a39237dc83f8`, written at `0x20000` with a read-back that matched byte for byte. The operator then typed on the paired K06 over this image and reported the keyboard working, which is User Test PASS.
+
+#### Next Steps:
+
+Item 2 of the open list is next: a `ble forget` command, so a keyboard paired to another host can be dropped from the console instead of needing its pairing button. `smp::forget_bond` already exists and only the automatic 0x06 path calls it, so this is an ioctl and a subcommand. After that, items 3 to 7 stand as entry 59 left them: `ble status` reporting the link rather than advertising only, which now has the corrected step labels to build on, the once-a-second `[hci]` line, the stale ESP-IDF page in NVS sector 3, a Wi-Fi frame-loss measurement before shortening the 15 s scan pacing, and wiring `no_preempt_enter`/`no_preempt_exit` through the esp-wifi calls that nothing calls them from yet.
+
+#### Files Modified:
+
+- kernel/src/drivers/ble_hci.rs
+- userland/apps/src/bin/ble.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
