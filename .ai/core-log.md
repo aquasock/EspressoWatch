@@ -3006,3 +3006,55 @@ None.
 - User Test: PASS
 
 ---
+
+## 96 COMMIT Unreleased 2026-12-14T11:28:24-07:00
+
+#### Coming From:
+
+Unreleased f689a09
+
+#### Purpose:
+
+Render italic, dim, blink and wide-character cells on the panel console, and add a showcase demo of the available widgets and attributes.
+
+#### Outcome:
+
+The panel now renders the remaining common SGR attributes and wide cells. Upstream `vt100` 0.18.1 tracks bold, dim, italic, underline and inverse but has no blink attribute at all (SGR 5/6 fall through unhandled), so a locally patched copy was vendored at `vendor/vt100` (MIT licence retained, selected through `[patch.crates-io]` in the root `Cargo.toml`): it adds one `Attrs` mode bit with getter/setter, handles SGR 5/6 and 25 in `screen.rs`, and exposes `Cell::blink()`. `kernel/src/drivers/fb.rs` gained CELL_ITALIC, CELL_DIM, CELL_BLINK, CELL_WIDE and CELL_WIDE_CONT flags: italic shears the upper half of the glyph one pixel right, dim scales the colour channels by 10/16, hidden (including the blink-off phase) suppresses the glyph and underline, and wide cells draw the glyph stretched across two cell widths with the background spanning both cells while the continuation cell is skipped. `kernel/src/drivers/panelterm.rs` maps cell.italic(), cell.dim(), cell.blink() and the wide markers to flags, converts blink to HIDDEN during the off phase based on a 500 ms phase clock, tracks BLINK_ACTIVE, and wakes the panel task to flip the phase while any blinking cell is on screen; the row shadow already covers the flags so unchanged rows still skip. A new showcase app `userland/apps/src/bin/tuidemo.rs` (registered in `kernel/build.rs`; .text 46677 B, .rodata 33141 B, fits the 64 KB slots) displays bordered Block/Paragraph boxes, a line for each text attribute, 16-colour and 256/RGB swatches, box and block glyphs, wide characters, and an animated block-glyph bar; space pulses and q exits. Building it exposed and fixed a real backend bug in both `tui.rs` and `tuidemo.rs`: indexed and RGB colours were emitted with SGR 30/40 prefixes (`30;5;i`, `30;2;r;g;b`) instead of the correct extended forms `38;5;i` and `38;2;r;g;b` (and 48 for background), so colour swatches previously rendered as black plus blink; the backend now uses 38/48 for those forms. The build passed with no new warnings, the host suite is 634 of 634, and the image is 2889072 bytes at 68.88 percent of the slot with sha256 `ab36ee857e68c811d2c1a42c57bcd44004bf7753bb525093ce3deebf0e8b3b9d`, written at `0x20000` with esptool reporting a verified hash. Exercised over the serial console: `tuidemo` drew its alternate-screen first frame (3783 bytes) emitting SGR 2, 3, 4, 5, 7, 38;5;N and 38;2;r;g;b plus wide UTF-8, stayed interactive and restored the prompt on q; `tui` still entered and exited correctly. The panel glass itself has not yet been visually checked by the operator for the new attributes and wide cells, so User Test is NOT RUN. README, `THIRD_PARTY.md` and reference record DEV-009 were updated for the attributes, wide cells, vendored vt100 patch and demo. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as ninety-six of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator should run `tuidemo` on the panel (from the BLE keyboard) and confirm the italic/dim/blink lines, 16/256/RGB swatches, wide characters and animated bar render as expected, then run it over SSH and rnsh if desired; `tui` should be unaffected. Remaining open work elsewhere is unchanged from entry 95: the clock ladder edge parked by the operator, the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, and the README's untested-on-this-board items (coredumps, `passwd`/PBKDF2, `chroot`, `flock`, OTA slot switching, interactive `rnsh` on a pseudoterminal and job control over a pty). The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- Cargo.lock
+- Cargo.toml
+- THIRD_PARTY.md
+- kernel/build.rs
+- kernel/src/drivers/fb.rs
+- kernel/src/drivers/panelterm.rs
+- userland/apps/src/bin/tui.rs
+- userland/apps/src/bin/tuidemo.rs
+- vendor/vt100/Cargo.toml
+- vendor/vt100/LICENSE
+- vendor/vt100/README.md
+- vendor/vt100/src/attrs.rs
+- vendor/vt100/src/callbacks.rs
+- vendor/vt100/src/capture.rs
+- vendor/vt100/src/cell.rs
+- vendor/vt100/src/grid.rs
+- vendor/vt100/src/lib.rs
+- vendor/vt100/src/parser.rs
+- vendor/vt100/src/perform.rs
+- vendor/vt100/src/row.rs
+- vendor/vt100/src/screen.rs
+- vendor/vt100/src/term.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

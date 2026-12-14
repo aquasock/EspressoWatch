@@ -121,9 +121,10 @@ fn push_colour(buf: &mut [u8; 96], pos: &mut usize, c: Color, base: u16) {
         Color::LightCyan => base + 66,
         Color::White => base + 67,
         Color::Rgb(r, g, b) => {
+            let ext: u16 = if base >= 40 { 48 } else { 38 };
             buf[*pos] = b';';
             *pos += 1;
-            push_dec(buf, pos, base);
+            push_dec(buf, pos, ext);
             push_bytes(buf, pos, b";2;");
             push_dec(buf, pos, r as u16);
             buf[*pos] = b';';
@@ -135,9 +136,10 @@ fn push_colour(buf: &mut [u8; 96], pos: &mut usize, c: Color, base: u16) {
             return;
         }
         Color::Indexed(i) => {
+            let ext: u16 = if base >= 40 { 48 } else { 38 };
             buf[*pos] = b';';
             *pos += 1;
-            push_dec(buf, pos, base);
+            push_dec(buf, pos, ext);
             push_bytes(buf, pos, b";5;");
             push_dec(buf, pos, i as u16);
             return;

@@ -85,6 +85,9 @@ static PARSER: crate::arch::xtensa::sync::Mutex<Option<Parser>> =
 
 /// Set when the panel needs a redraw.
 static DIRTY: AtomicBool = AtomicBool::new(true);
+/// True while any visible cell has SGR blink, so the panel task wakes to flip
+/// the blink phase even when no output arrives.
+static BLINK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// Characters dropped because the input queue was full, so a lost keystroke is
 /// a number rather than a mystery.
@@ -202,6 +205,7 @@ fn panel_task(arg: usize) {
     redraw();
 
     let rx_len = 64usize;
+    let mut last_blink_phase = true;
     loop {
         let mut busy = false;
 
@@ -250,6 +254,14 @@ fn panel_task(arg: usize) {
                 KEYS_DROPPED.fetch_add((n - pushed) as u32, Ordering::Relaxed);
             }
             busy = true;
+        }
+
+        if BLINK_ACTIVE.load(Ordering::Relaxed) {
+            let phase = (crate::arch::xtensa::timer::uptime_ms() / 500) % 2 == 0;
+            if phase != last_blink_phase {
+                last_blink_phase = phase;
+                DIRTY.store(true, Ordering::Release);
+            }
         }
 
         if DIRTY.swap(false, Ordering::AcqRel) {
@@ -415,8 +427,8 @@ fn colour_for(c: vt100::Color, default: u16) -> u16 {
     }
 }
 
-/// Attribute flags for one cell: SGR inverse and underline become the
-/// framebuffer's per-cell flags; everything else is currently ignored.
+/// Attribute flags for one cell: SGR inverse, underline, italic, dim, blink and
+/// vt100's wide-character markers become the framebuffer's per-cell flags.
 fn cell_flags(cell: &vt100::Cell) -> u8 {
     let mut f = 0u8;
     if cell.inverse() {
@@ -424,6 +436,21 @@ fn cell_flags(cell: &vt100::Cell) -> u8 {
     }
     if cell.underline() {
         f |= fb::CELL_UNDERLINE;
+    }
+    if cell.italic() {
+        f |= fb::CELL_ITALIC;
+    }
+    if cell.dim() {
+        f |= fb::CELL_DIM;
+    }
+    if cell.blink() {
+        f |= fb::CELL_BLINK;
+    }
+    if cell.is_wide() {
+        f |= fb::CELL_WIDE;
+    }
+    if cell.is_wide_continuation() {
+        f |= fb::CELL_WIDE_CONT;
     }
     f
 }
@@ -441,6 +468,8 @@ fn redraw() {
     let mut first_changed: Option<usize> = None;
     let mut last_changed: Option<usize> = None;
     let mut drawn_rows: u32 = 0;
+    let blink_on = (crate::arch::xtensa::timer::uptime_ms() / 500) % 2 == 0;
+    let mut blink_active = false;
 
     for i in 0..TEXT_ROWS {
         let row = TEXT_FIRST_ROW + i;
@@ -468,6 +497,12 @@ fn redraw() {
                         colours[c] = cell_colour(cell);
                         bgs[c] = cell_bg(cell);
                         flags[c] = cell_flags(cell);
+                        if flags[c] & fb::CELL_BLINK != 0 {
+                            blink_active = true;
+                            if !blink_on {
+                                flags[c] |= fb::CELL_HIDDEN;
+                            }
+                        }
                     }
                 }
             }
@@ -516,6 +551,8 @@ fn redraw() {
         }
         last_changed = Some(row);
     }
+
+    BLINK_ACTIVE.store(blink_active, Ordering::Relaxed);
 
     // Present only the rows that changed, as one band. A full repaint (first
     // frame, or after another client wrote the framebuffer) naturally spans the

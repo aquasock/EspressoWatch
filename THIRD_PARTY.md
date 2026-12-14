@@ -96,7 +96,9 @@ demo avoids `Layout`, `Gauge`, `Vec`/multi-line text and UI-side `format!`.
 
 `vt100` 0.18.1 and its dependencies (`vte` 0.15, `itoa`, `unicode-width`,
 `arrayvec`) provide the standard terminal parser and screen model used by the
-panel console.
+panel console. A locally patched copy lives at `vendor/vt100` (MIT licence,
+`vendor/vt100/LICENSE`) and is selected with `[patch.crates-io]`; the only
+change adds an SGR blink mode bit (5/6 set, 25 clear) and `Cell::blink()`.
 
 - `vt100`: MIT (https://github.com/doy/vt100-rust)
 - `vte`: Apache-2.0 OR MIT (https://github.com/alacritty/vte)

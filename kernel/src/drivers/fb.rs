@@ -304,6 +304,19 @@ pub fn draw_text_page(lines: &[&str], fg: u16, bg: u16) -> usize {
 pub const CELL_UNDERLINE: u8 = 1;
 pub const CELL_INVERSE: u8 = 2;
 pub const CELL_HIDDEN: u8 = 4;
+pub const CELL_ITALIC: u8 = 8;
+pub const CELL_DIM: u8 = 16;
+pub const CELL_BLINK: u8 = 32;
+pub const CELL_WIDE: u8 = 64;
+pub const CELL_WIDE_CONT: u8 = 128;
+
+/// Halves a colour's channels for SGR dim (faint) text.
+fn dim565(c: u16) -> u16 {
+    let r = ((c >> 11) & 0x1f) * 10 / 16;
+    let g = ((c >> 5) & 0x3f) * 10 / 16;
+    let b = (c & 0x1f) * 10 / 16;
+    (r << 11) | (g << 5) | b
+}
 
 pub fn draw_text_row_cp(
     row: usize,
@@ -340,9 +353,9 @@ pub fn draw_text_row_cp_styled(
     let y0 = row * FONT_CELL_H;
 
     with_pixels(|p| {
-        // Background across the row first, so cells past the text grid (the
-        // 320-pixel width is not an exact multiple of a 7-pixel cell) and any
-        // cells without their own background use the row default.
+        // Fill the row with the default background first, so pixels past the
+        // text grid (the 320-pixel width is not an exact multiple of a 7-pixel
+        // cell) and any cell without its own background are cleared.
         let bgh = (bg_default >> 8) as u8;
         let bgl = bg_default as u8;
         for py in 0..FONT_CELL_H {
@@ -355,50 +368,88 @@ pub fn draw_text_row_cp_styled(
             }
         }
 
+        // Per-cell backgrounds in a first pass, so a wide glyph drawn in the
+        // next pass is not overwritten by its continuation cell's background.
+        let mut skip_bg = false;
+        for ci in 0..TEXT_COLS {
+            if skip_bg {
+                skip_bg = false;
+                continue;
+            }
+            let mut fg = fgs.and_then(|f| f.get(ci).copied()).unwrap_or(fg_default);
+            let mut bg = bgs.and_then(|b| b.get(ci).copied()).unwrap_or(bg_default);
+            let fl = flags.and_then(|f| f.get(ci).copied()).unwrap_or(0);
+            if fl & CELL_DIM != 0 {
+                fg = dim565(fg);
+            }
+            if fl & CELL_INVERSE != 0 {
+                core::mem::swap(&mut fg, &mut bg);
+            }
+            let _ = fg;
+            let bgh = (bg >> 8) as u8;
+            let bgl = bg as u8;
+            let width = if fl & CELL_WIDE != 0 {
+                skip_bg = true;
+                FONT_CELL_W * 2
+            } else {
+                FONT_CELL_W
+            };
+            let x0 = ci * FONT_CELL_W;
+            for py in 0..FONT_CELL_H {
+                let base = ((y0 + py) * FB_WIDTH + x0) * 2;
+                for px in 0..width {
+                    if x0 + px < FB_WIDTH {
+                        p[base + px * 2] = bgh;
+                        p[base + px * 2 + 1] = bgl;
+                    }
+                }
+            }
+        }
+
+        // Glyphs and underlines in a second pass.
         for ci in 0..TEXT_COLS {
             let cp = chars.get(ci).copied().unwrap_or(b' ' as u16);
             let mut fg = fgs.and_then(|f| f.get(ci).copied()).unwrap_or(fg_default);
             let mut bg = bgs.and_then(|b| b.get(ci).copied()).unwrap_or(bg_default);
             let fl = flags.and_then(|f| f.get(ci).copied()).unwrap_or(0);
 
+            if fl & CELL_DIM != 0 {
+                fg = dim565(fg);
+            }
             if fl & CELL_INVERSE != 0 {
                 core::mem::swap(&mut fg, &mut bg);
             }
-
-            let x0 = ci * FONT_CELL_W;
-            let bgh = (bg >> 8) as u8;
-            let bgl = bg as u8;
+            if fl & CELL_WIDE_CONT != 0 {
+                continue;
+            }
+            if fl & CELL_HIDDEN != 0 {
+                continue;
+            }
             let fgh = (fg >> 8) as u8;
             let fgl = fg as u8;
+            let x0 = ci * FONT_CELL_W;
+            let wide = fl & CELL_WIDE != 0;
+            let width = if wide { FONT_CELL_W * 2 } else { FONT_CELL_W };
+            let italic = fl & CELL_ITALIC != 0;
 
-            // Per-cell background, needed when a cell has its own colour or is
-            // inverted.
-            if fl != 0 || bgs.is_some() {
-                for py in 0..FONT_CELL_H {
-                    let base = ((y0 + py) * FB_WIDTH + x0) * 2;
-                    for px in 0..FONT_CELL_W {
-                        p[base + px * 2] = bgh;
-                        p[base + px * 2 + 1] = bgl;
-                    }
+            let glyph = crate::drivers::font::glyph(cp);
+            for py in 0..FONT_CELL_H {
+                let bits = glyph[py];
+                if bits == 0 {
+                    continue;
                 }
-            }
-
-            if fl & CELL_HIDDEN == 0 {
-                // Both tables, through the one lookup: Lumen for text and the box
-                // table for rules and corners. Consulting only Lumen here is what
-                // rendered the welcome banner's frame as rows of question marks.
-                let glyph = crate::drivers::font::glyph(cp);
-                for py in 0..FONT_CELL_H {
-                    let bits = glyph[py];
-                    if bits == 0 {
-                        continue;
-                    }
-                    let base = ((y0 + py) * FB_WIDTH + x0) * 2;
-                    for px in 0..FONT_CELL_W {
-                        // Bit 6 is the leftmost of the seven columns.
-                        if bits & (1 << (FONT_CELL_W - 1 - px)) != 0 {
-                            p[base + px * 2] = fgh;
-                            p[base + px * 2 + 1] = fgl;
+                // Italic slants the upper half of the glyph one pixel right;
+                // the cell is 7 columns with one column of side bearing, so the
+                // shift stays inside the cell for the Lumen glyphs.
+                let shift = if italic && py < FONT_CELL_H / 2 { 1usize } else { 0 };
+                let base = ((y0 + py) * FB_WIDTH + x0) * 2;
+                for sx in 0..width {
+                    let src = if wide { sx / 2 } else { sx };
+                    if bits & (1 << (FONT_CELL_W - 1 - src)) != 0 {
+                        let dx = sx + shift;
+                        if dx < width && x0 + dx < FB_WIDTH {
+                            p[base + dx * 2] = fgh;
+                            p[base + dx * 2 + 1] = fgl;
                         }
                     }
                 }
@@ -407,9 +458,11 @@ pub fn draw_text_row_cp_styled(
             if fl & CELL_UNDERLINE != 0 {
                 let py = FONT_CELL_H - 1;
                 let base = ((y0 + py) * FB_WIDTH + x0) * 2;
-                for px in 0..FONT_CELL_W {
-                    p[base + px * 2] = fgh;
-                    p[base + px * 2 + 1] = fgl;
+                for sx in 0..width {
+                    if x0 + sx < FB_WIDTH {
+                        p[base + sx * 2] = fgh;
+                        p[base + sx * 2 + 1] = fgl;
+                    }
                 }
             }
         }

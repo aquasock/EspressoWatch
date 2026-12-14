@@ -27,3 +27,8 @@ lto = "fat"
 codegen-units = 1
 debug = true
 overflow-checks = false
+
+# Local copy of vt100 0.18.1 with SGR blink (5/6/25) added; upstream does not
+# track blink on cells.
+[patch.crates-io]
+vt100 = { path = "vendor/vt100" }
