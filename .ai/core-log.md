@@ -2401,3 +2401,33 @@ Incremental redraw is measured and the stale-row case is guarded; the remaining 
 - User Test: NOT RUN
 
 ---
+
+## 77 COMMIT Unreleased 2026-12-14T09:04:11-07:00
+
+#### Coming From:
+
+Unreleased cf21499
+
+#### Purpose:
+
+Record the operator's hardware acceptance of the incremental panel redraw from entry 76, which that entry left as `User Test: NOT RUN`.
+
+#### Outcome:
+
+The operator confirmed the panel after the incremental redraw build: typing on the keyboard looks good on the glass, with the console rendering correctly and no stale or missing rows observed. That closes the visual acceptance for entry 76, whose timing evidence had been measured by the agent (2 to 3 ms keystroke redraws, 1 row drawn and 39 skipped per key) and whose guard had been exercised with `fbtest`. No code changed in this cycle and no image was flashed; the watch is running the entry 76 image with the incremental redraw active. Entry 76 is superseded only in its User Test value by this entry, which records the operator's reported pass. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as seventy-seven of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `None` for Files Modified since no engineering file changed, and allowed Status values.
+
+#### Next Steps:
+
+The incremental redraw item is closed; remaining display work is the longer-term items the README names: DMA on the present path and a shared mapping of the frame for animation, the CST9217 touch controller, and the unused edge strips of the glass. Remaining open work elsewhere is unchanged from entry 76: the clock ladder edge where GPS loses its fix long enough for SNTP to reclaim it (operator parked it), the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement the operator deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, and the README's untested-on-this-board items (coredumps, `passwd`/PBKDF2, `chroot`, `flock`, OTA slot switching, interactive `rnsh` on a pseudoterminal and job control over a pty). The watch is running the entry 76 image with Wi-Fi associated, GPS at a fix, Sideband's identity allowed (`allow_mode: list`) and the panel console rendering incrementally; the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
