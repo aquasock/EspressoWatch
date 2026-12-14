@@ -326,3 +326,33 @@ All three bottom-strip buttons now carry labels; the two side columns of labels 
 - User Test: PASS
 
 ---
+
+## 11 COMMIT Unreleased 2026-12-14T14:13:12-07:00
+
+#### Coming From:
+
+Unreleased 69e81e8
+
+#### Purpose:
+
+Raise the three bottom margin-button labels by a quarter of their height.
+
+#### Outcome:
+
+`label_origin` in `kernel/src/drivers/margins.rs` now subtracts `h / 4` from the vertical centring term, which at `BTN_LABEL_SCALE` 2 (label height 20 px) moves each label up 5 px from the centre of its button face; the horizontal centring and the gate on `COL_FILL` are unchanged. Release build passed with image 2,892,784 bytes, sha256 `c58381409f5dbbbbf51d23a5db0ad5e1291a1cbfb82b586fbd2a6e630b6b0468`, flashed at `0x20000` with the hash verified; the watch rebooted and answered over rnsh (`up 0:00:30`). The operator looked at the glass and reported the raised labels looked good and passed. Reference record DEV-011 (statement and verification revision) was updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry eleven of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The bottom-strip labels are raised and accepted; the two side columns of labels (sideways text in TinyDesk's style), touch hit-testing for the buttons and the top status strip remain in the margin design from TinyDesk's `display.c`, `edges.h` and `statusbar.c`. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running this image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/drivers/margins.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

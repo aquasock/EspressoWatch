@@ -238,7 +238,9 @@ fn label_origin(s: i32) -> (i32, i32) {
     let fy1 = BTN_Y1 - BTN_RADIUS;
     (
         fx0 + ((fx1 - fx0 + 1) - w) / 2,
-        fy0 + ((fy1 - fy0 + 1) - h) / 2,
+        // Centred, then raised by a quarter of the label's height so the text
+        // sits above the vertical middle of the face.
+        fy0 + ((fy1 - fy0 + 1) - h) / 2 - h / 4,
     )
 }
 
