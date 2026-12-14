@@ -518,7 +518,13 @@ fn main() -> ! {
         ) {
             Ok(()) => {
                 match drivers::co5300::bring_up() {
-                    Ok(()) => println!("[lcd] init sequence sent"),
+                    Ok(()) => {
+                        println!("[lcd] init sequence sent");
+                        match drivers::co5300::clear_panel() {
+                            Ok(()) => println!("[lcd] panel cleared to black"),
+                            Err(e) => println!("[lcd] panel clear failed: {:?}", e),
+                        }
+                    }
                     Err(e) => println!("[lcd] init failed: {:?}", e),
                 }
                 // The frame lives in PSRAM; a failure here leaves the panel up

@@ -534,6 +534,109 @@ pub fn present_band(buf: &mut [u8], y: usize, h: usize) -> Result<(), esp_hal::s
     }
 }
 
+/// Fills a rectangle of the controller's RAM with one RGB565 colour.
+///
+/// The payload is the same staging buffer sent over and over, so the whole
+/// rectangle streams as one transfer with the chip select held low, exactly as
+/// a framebuffer band does. `x` and `y` are in visible-glass coordinates and
+/// `set_window` adds the controller's column offset.
+fn fill_rect(x: u16, y: u16, w: u16, h: u16, colour: u16) -> Result<(), esp_hal::spi::Error> {
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let total = (w as usize) * (h as usize) * 2;
+    set_window(x, y, w, h)?;
+
+    // RGB565 is high byte first, matching what the controller expects.
+    let hi = (colour >> 8) as u8;
+    let lo = colour as u8;
+    unsafe {
+        let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
+        let mut i = 0usize;
+        while i < DMA_CHUNK {
+            *stage.add(i) = hi;
+            *stage.add(i + 1) = lo;
+            i += 2;
+        }
+    }
+
+    let mut guard = BUS.lock();
+    let mut bus = match guard.take() {
+        Some(b) => b,
+        None => return Ok(()),
+    };
+
+    let mut err: Option<esp_hal::spi::Error> = None;
+    cs_low();
+    match dma_half_duplex(
+        bus,
+        DataMode::Single,
+        Command::_8Bit(CMD_PIXELS, DataMode::Single),
+        Address::_24Bit(ADDR_RAMWR, DataMode::Single),
+        0,
+        0,
+        EmptyBuf,
+    ) {
+        Ok(b) => bus = b,
+        Err((e, b)) => {
+            bus = b;
+            err = Some(e);
+        }
+    }
+
+    if err.is_none() {
+        let mut sent = 0usize;
+        while sent < total {
+            let n = core::cmp::min(DMA_CHUNK, total - sent);
+            let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
+            match dma_tx_buf_raw(stage, n) {
+                Ok(tx) => match dma_half_duplex(
+                    bus,
+                    DataMode::Quad,
+                    Command::None,
+                    Address::None,
+                    0,
+                    n,
+                    tx,
+                ) {
+                    Ok(b) => bus = b,
+                    Err((e, b)) => {
+                        bus = b;
+                        err = Some(e);
+                        break;
+                    }
+                },
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+            sent += n;
+        }
+    }
+
+    cs_high();
+    *guard = Some(bus);
+    match err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Blacks the whole 410x502 glass, including the margins outside the 320x400
+/// framebuffer.
+///
+/// `present` only ever writes the 320x400 window at (45,45): the 45 columns
+/// either side, the 45 rows above and the 57 rows below are never touched by
+/// the console, and the controller keeps whatever an earlier firmware left in
+/// its RAM there. On this watch that was TinyDesk's green margin buttons, so
+/// the sides read green under every EspressoOS boot. Clearing the panel once
+/// at bring-up makes the unwritten glass the same black as the framebuffer
+/// until the margin status bars paint over it deliberately.
+pub fn clear_panel() -> Result<(), esp_hal::spi::Error> {
+    fill_rect(0, 0, PANEL_W, PANEL_H, 0x0000)
+}
+
 /// Whether the bus was claimed, which is what `present` needs to do anything.
 pub fn is_ready() -> bool {
     BUS.lock().is_some()

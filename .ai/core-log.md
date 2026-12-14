@@ -170,3 +170,35 @@ The intermittent BLE bring-up fault remains closed on the entry 4 evidence and t
 - User Test: N/A
 
 ---
+
+## 6 COMMIT Unreleased 2026-12-14T13:29:57-07:00
+
+#### Coming From:
+
+Unreleased 7e6a559
+
+#### Purpose:
+
+Replace the solid green left behind in the four panel margins by clearing the whole 410x502 glass to black once at bring-up, before any side status bars are drawn there.
+
+#### Outcome:
+
+The green in the margins was never drawn by EspressoOS: the console only writes the 320x400 framebuffer window at (45,45), and the CO5300's RAM outside that window still held TinyDesk's green margin buttons from the previous firmware. `co5300::fill_rect` now streams one RGB565 colour into a controller-coordinate rectangle using the same DRAM-staged DMA path as `present_band`, and `co5300::clear_panel` calls it for the full 410x502 panel with 0x0000; `main.rs` calls it immediately after `bring_up()` and logs `[lcd] panel cleared to black`. Release build passed with image 2,890,624 bytes, sha256 `66f451f2eca207e7a66bf480d195ffae71fc7d3d970e174dc8b833d4daf3a716`, flashed at `0x20000` with the hash verified. The watchdog reset the board after flashing and it came back responsive over rnsh (`up 0:00:23`). The operator looked at the watch and reported pass, with the four side margins now solid black matching the framebuffer. README's display bullet and reference record DEV-001's verification were revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry six of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The margins are black and ready for the side status bars that follow, which are the next piece of the four-bar margin design taken from TinyDesk's `display.c` and `statusbar.c`; the clear runs once per boot so those bars can paint over it deliberately. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running this image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300.rs
+- kernel/src/main.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
