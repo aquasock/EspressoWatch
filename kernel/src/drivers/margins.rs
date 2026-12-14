@@ -36,9 +36,13 @@ const BTN_SEP: i32 = 2;
 const COL_N: i32 = 5;
 const BTN_N: i32 = 3;
 
-/// The violet outline and the black face, in RGB565.
+/// The violet outline and the dark grey face, in RGB565.
+///
+/// `0x10A2` is TinyDesk's `COL_FILL_DEFAULT`: RGB565(2,5,2), about 8% grey.
+/// The gaps between buttons stay black, so the dark face reads as a button
+/// sitting in black margin rather than as one continuous band.
 const COL_EDGE: u16 = 0x58CB;
-const COL_FILL: u16 = 0x0000;
+const COL_FILL: u16 = 0x10A2;
 
 const FB_X0: i32 = 45;
 const FB_Y0: i32 = 45;

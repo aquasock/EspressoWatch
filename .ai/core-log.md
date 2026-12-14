@@ -236,3 +236,33 @@ The three margin groups now carry the button outlines; labels, touch hit-testing
 - User Test: PASS
 
 ---
+
+## 8 COMMIT Unreleased 2026-12-14T14:02:28-07:00
+
+#### Coming From:
+
+Unreleased a199405
+
+#### Purpose:
+
+Fill the interiors of the margin buttons with dark grey so the three groups read as controls rather than outlines.
+
+#### Outcome:
+
+`COL_FILL` in `kernel/src/drivers/margins.rs` changed from `0x0000` to `0x10A2`, TinyDesk's `COL_FILL_DEFAULT` (RGB565(2,5,2), about 8% grey), while the separators and the regions outside the button shapes remain black so the gaps between buttons still open toward the desktop. `button_pixel` already returned `COL_FILL` for the interior, so only the constant and its comment changed. Release build passed with image 2,892,576 bytes, sha256 `3881f5dabd002d54c38335988c7db1ffde9dfc57c82571b11ce0ff46aad4da6f`, flashed at `0x20000` with the hash verified; the watch rebooted and answered over rnsh (`up 0:00:29`). The operator looked at the glass and reported the fill looked good and passed. README's display bullet and reference record DEV-011 (statement, title and verification revision) were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry eight of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The three margin groups now carry the filled button chrome; labels, touch hit-testing for those buttons and the top status strip are the remaining pieces of the margin design taken from TinyDesk's `display.c`, `edges.h` and `statusbar.c`. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running this image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/drivers/margins.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
