@@ -247,39 +247,18 @@ pub fn poll() -> usize {
         }
     };
 
-    // Once a second, say what the read path is seeing.
+    // The once-a-second `[hci]` line lived here and is gone.
     //
-    // The delay being chased is fifty seconds in which no ATT notification
-    // arrives while the link is up. The counters that existed could not say
-    // whether that was because packets were not arriving or because they were
-    // arriving and not being read. These three numbers separate those: `HCI_READS`
-    // counts iterations where the controller reported data waiting, `HCI_EMPTY`
-    // where it reported none, and `NO_CONNECTOR` where this driver could not even
-    // get the connector to ask. Emitted only around boot, because after the
-    // keyboard types the question is answered.
-    {
-        static LAST_REPORT_MS: AtomicU32 = AtomicU32::new(0);
-        let now = now_ms();
-        let last = LAST_REPORT_MS.load(Ordering::Relaxed);
-        if now.saturating_sub(last) >= 1_000 && now < 90_000 {
-            LAST_REPORT_MS.store(now, Ordering::Release);
-            esp_println::println!(
-                "[hci] t={}ms reads={} empty={} noconn={} acl={} ntf={} step={} scans={} names={} match={} tgt={}",
-                now,
-                HCI_READS.load(Ordering::Relaxed),
-                HCI_EMPTY.load(Ordering::Relaxed),
-                NO_CONNECTOR.load(Ordering::Relaxed),
-                acl_to_att_count(),
-                crate::drivers::att::notification_count(),
-                *STEP.lock() as u8,
-                WATCH_SCANS.load(Ordering::Relaxed),
-                NAME_HITS.load(Ordering::Relaxed),
-                MATCH_HITS.load(Ordering::Relaxed),
-                if TARGET.lock().is_some() { 1 } else { 0 }
-            );
-        }
-    }
-
+    // It was added to answer one question -- whether the 45 s silence after
+    // link-up was packets not arriving or packets arriving and not being read --
+    // and it printed for the first 90 s of every boot thereafter, several hundred
+    // lines per boot, long after the answer was known. The counters it carried
+    // are kept and are now read on demand through `ble hci`, which is the right
+    // shape for a diagnostic: nothing prints unless someone asks.
+    //
+    // `HCI_READS` counts poll iterations where the controller reported data
+    // waiting, `HCI_EMPTY` where it reported none, and `NO_CONNECTOR` where the
+    // driver could not get the connector to ask at all.
     let mut consumed = 0usize;
     let mut command_complete = false;
     let mut buf = [0u8; HCI_BUF];
@@ -1869,6 +1848,18 @@ pub fn render() -> alloc::string::String {
         CREATE_LOST.load(Ordering::Relaxed),
         CREATE_BUSY.load(Ordering::Relaxed),
         SCAN_RECONCILES.load(Ordering::Relaxed)
+    ));
+    s.push_str(&alloc::format!(
+        "ble_hci_reads: {}\nble_hci_empty: {}\nble_hci_no_connector: {}\n",
+        HCI_READS.load(Ordering::Relaxed),
+        HCI_EMPTY.load(Ordering::Relaxed),
+        NO_CONNECTOR.load(Ordering::Relaxed)
+    ));
+    s.push_str(&alloc::format!(
+        "ble_watch_scans: {}\nble_name_hits: {}\nble_match_hits: {}\n",
+        WATCH_SCANS.load(Ordering::Relaxed),
+        NAME_HITS.load(Ordering::Relaxed),
+        MATCH_HITS.load(Ordering::Relaxed)
     ));
     s.push_str(&crate::drivers::smp::render());
     s

@@ -1958,3 +1958,33 @@ Item 4 of the open list is next: remove the once-a-second `[hci]` line that prin
 - User Test: PASS
 
 ---
+
+## 63 COMMIT Unreleased 2026-12-13T22:51:33-07:00
+
+#### Coming From:
+
+Unreleased d798e83
+
+#### Purpose:
+
+Remove the once-a-second `[hci]` diagnostic line that printed for the first 90 s of every boot, the fourth open item from entry 58, keeping the counters it existed to show.
+
+#### Outcome:
+
+The line is gone and nothing it measured was lost. It was added to answer one question -- whether the 45 s silence after link-up was packets not arriving or packets arriving and not being read -- and it printed once a second for the first 90 s of every boot long after that was settled, several hundred lines of console noise per boot on the same UART that carries the boot log and the shell. The three counters it separated (`HCI_READS`, `HCI_EMPTY`, `NO_CONNECTOR`) are still incremented where they were; they, and the watch counters that were only ever printed on that line (`WATCH_SCANS`, `NAME_HITS`, `MATCH_HITS`), are now six fields of `ble_hci::render`, so `ble hci` reports them on demand and nothing prints unless asked. That is the shape the other diagnostics already had, and it means the answer to that question is still recoverable from a running board rather than only from an archived log. Measured on the watch: a 40 s boot produced zero `[hci]` lines where the previous image produced roughly thirty, the keyboard still connected and subscribed in 2085 ms on one scan, no panic or fault appeared, and `ble hci` at 12 s reported `ble_hci_reads: 62`, `ble_hci_empty: 739`, `ble_hci_no_connector: 0`, `ble_watch_scans: 1`, `ble_name_hits: 9` and `ble_match_hits: 6` alongside the existing fields, which are the same numbers the line used to carry. The build passed with no new warnings, the host suite is 626 of 626, and the image flashed last is 2637040 bytes with sha256 `0cfd4375a09bc3e29a36418d2d6cbe4494ed77f3aa3f70822a1fb567f803442f`, written at `0x20000` with a read-back that matched byte for byte.
+
+#### Next Steps:
+
+Item 5 of the open list is next: the stale ESP-IDF NVS page in sector 3 at `0xc000`, which FLS-003 records as dead data left by the watch's previous firmware where the Reticulum allow list belongs. It is dead because esp-wifi's NVS hooks are `todo!()` stubs, and every writer erases its sector first, so either writing the allow list or erasing the region closes it; the decision to make first is which. After that: a Wi-Fi frame-loss measurement against the 15 s scan pacing before shortening it, and wiring `no_preempt_enter`/`no_preempt_exit` through the esp-wifi calls that nothing calls them from. If the 45 s question ever reopens, the numbers that answered it are now in `ble hci` rather than in a boot log.
+
+#### Files Modified:
+
+- kernel/src/drivers/ble_hci.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
