@@ -1379,7 +1379,7 @@ Two things are owed before this is a console somebody can use, and neither is la
 
 - Build: PASS
 - Deployment: PASS
-- User Test: NOT RUN
+- User Test: PASS
 
 ---
 
@@ -1413,6 +1413,36 @@ The console is correct as a display and still cannot be typed into, which remain
 
 - Build: PASS
 - Deployment: PASS
-- User Test: NOT RUN
+- User Test: PASS
+
+---
+
+## 46 COMMIT Unreleased 2026-12-13T17:54:56-07:00
+
+#### Coming From:
+
+Unreleased 24a496b
+
+#### Purpose:
+
+Close the two user acceptances standing open on the console work, now that both the console and its corrected banner have been confirmed on the glass.
+
+#### Outcome:
+
+Entries 44 and 45 both had `User Test: NOT RUN` and both now read PASS, because both were confirmed by looking at the watch rather than inferred: the console for drawing Lumen text into the framebuffer at 45x40, and the banner for drawing its frame with the box glyphs instead of question marks. Nothing else about either cycle changes, and no measurement is restated, because acceptance is about the picture and both pictures were already verified by pixel dumps in their own entries. The one thing worth recording is a mistake made in this entry and caught before it was committed. The first attempt to flip the status replaced every occurrence of `User Test: NOT RUN` in the file, which would have marked twenty-six entries as accepted -- including every entry from the port's earlier work where nothing was ever looked at on this board. The history in this log is the only account of what was and was not verified, so rewriting it to say a human accepted work they never saw would have destroyed the distinction the field exists to make. It was reverted from git and redone by index against the last two occurrences only, and the result is a two-line diff touching lines 1382 and 1416 and nothing else. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at forty-six of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values.
+
+#### Next Steps:
+
+The console displays correctly and cannot yet be typed into, which is the binding limitation and is hardware rather than code: panel input arrives through `att::read_char`, the BLE keyboard path, and no keyboard is paired. Either a keyboard gets paired or the CST9217 touch driver at `0x1a` gets written and an on-screen keyboard follows. The other queued item is partial redraw, since a redraw rebuilds forty rows and presents the whole frame for about 123 ms when a shell usually changes one line, and the present path already takes a window. The edge strips stay untouched and unspecified in this project; the design discussion settled on Lumen 1x at 45x40 inside the 320x400 window with those four strips left for a clock and touch buttons much later, and Escapement's measured geometry for them is available in its own records when that work starts.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
 
 ---
