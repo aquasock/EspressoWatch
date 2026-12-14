@@ -20,213 +20,69 @@
 //!
 //! Two jobs, both cheap:
 //!
-//! * Drain the session's output ring and draw it. The ring is filled by whatever
+//! * Drain the session's output ring and render it. The ring is filled by whatever
 //!   process owns the session's fds, so this is the display half of a terminal.
 //! * Move decoded keystrokes from `att` into the session's input queue, which is
 //!   the keyboard half.
 //!
-//! Nothing here parses or interprets output: it is a byte stream, and the escape
-//! sequences a shell might emit are drawn as characters rather than acted on.
-//! That is a deliberate limit -- a terminal emulator is a much larger thing than
-//! a display for a shell that prints plain text -- and it is stated here so the
-//! limit is visible rather than discovered.
+//! ## The screen model is vt100, not a ring of lines
+//!
+//! The output is a standard terminal byte stream: cursor addressing, erase
+//! display, SGR colours, alternate screen, scrolling regions. The `vt100` crate
+//! parses that stream into a real screen grid (rows by columns plus scrollback),
+//! and this module only renders that grid into the framebuffer. Keeping the
+//! escape parser out of the kernel was the point of moving to it: a full-screen
+//! terminal program (a TUI app, a pager, anything emitting `ESC[row;colH`) now
+//! renders on the glass as it does on any other terminal.
+//!
+//! The framebuffer work stays incremental: a redraw compares each visible row
+//! against the shadow of what was last composed into the grid, composes only the
+//! rows that changed, and presents that span as one windowed band through
+//! `fb::present_band`. A framebuffer generation counter detects another client
+//! writing `/dev/fb0` and forces a full repaint when that happens.
 
 use crate::drivers::fb;
-
-/// The text grid: whatever the framebuffer holds at one Lumen dot per pixel.
-///
-/// These used to come from `st7789`, the other board's panel -- 24 columns by a
-/// 30-row band between two bezel-clipped rows. Neither number applies here: this
-/// console draws into the 320x400 framebuffer through Lumen, so the grid is 45 by
-/// 40 and every row is fully visible. Taking the geometry from `fb` rather than
-/// restating it is what keeps the two from drifting apart.
-const GRID_COLS: usize = fb::TEXT_COLS;
-const GRID_ROWS: usize = fb::TEXT_ROWS;
-/// Every row is usable here, so the band is the whole grid. Kept as named
-/// constants because the drawing loops below read better against them, and
-/// because a future bezel-inset panel would only have to move these numbers.
-const TEXT_FIRST_ROW: usize = 0;
-const TEXT_LAST_ROW: usize = GRID_ROWS - 1;
-const TEXT_ROWS: usize = GRID_ROWS;
 use crate::prelude::*;
 use crate::session::{self, ChannelKind, SessionConsole};
 use crate::scheduler;
 use crate::println;
 use crate::PRIO_DEFAULT;
 use crate::vfs;
+use core::num::NonZeroU16;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use vt100::Parser;
 
-/// Rows of scrollback the panel keeps beyond the visible grid.
-///
-/// A screen that only ever shows the present is unreadable for anything that
-/// prints more than a page, so output scrolls through a ring and the visible
-/// rows are the tail of it. 64 rows is a little over two screens.
-const SCROLL_ROWS: usize = 64;
+/// The text grid: whatever the framebuffer holds at one Lumen dot per pixel.
+const GRID_COLS: usize = fb::TEXT_COLS;
+const GRID_ROWS: usize = fb::TEXT_ROWS;
+const TEXT_FIRST_ROW: usize = 0;
+const TEXT_LAST_ROW: usize = GRID_ROWS - 1;
+const TEXT_ROWS: usize = GRID_ROWS;
 
-/// One screen line, padded to the grid width.
-///
-/// A cell holds a codepoint rather than a byte. That widening is the cost of
-/// using real U+2500 characters: box drawing is three bytes in UTF-8, so the
-/// line buffer has to remember characters rather than bytes once the stream is
-/// decoded. `u16` covers the Basic Multilingual Plane, which is everything the
-/// panel's two glyph tables can address.
+/// Scrollback rows the terminal parser keeps beyond the visible grid.
+const SCROLLBACK_ROWS: usize = 64;
+
+/// One screen line as codepoints, padded to the grid width.
 type Line = [u16; GRID_COLS];
-
-/// A blank cell, as a codepoint.
 const SPACE: u16 = b' ' as u16;
-/// The colour of each cell on a line, as an index into `palette()`.
-///
-/// A parallel plane rather than a colour per line, because a prompt is green and
-/// the text typed after it is not, and those share a row. One byte per cell is
-/// the cheapest form that can express that.
-type LineFg = [u8; GRID_COLS];
 
-const FG_WHITE: u8 = 0;
-const FG_GREEN: u8 = 1;
-const FG_YELLOW: u8 = 2;
-const FG_RED: u8 = 3;
-const FG_CYAN: u8 = 4;
-const FG_BLUE: u8 = 5;
-const FG_MAGENTA: u8 = 6;
-
-/// RGB565. Green is a 6-bit field here, so a naive `0xF800`-style maximum per
-/// channel is wrong: full white is `0xFFFF` with green at 63, and a "white" built
-/// from 31,31,31 comes out pink (Escapement's LCD-008 hit exactly that).
 const C_BLACK: u16 = 0x0000;
 const C_WHITE: u16 = 0xFFFF;
 const C_YELLOW: u16 = 0xFFE0;
-const C_GREEN: u16 = 0x07E0;
-const C_RED: u16 = 0xF800;
 const C_BLUE: u16 = 0x001F;
-const C_CYAN: u16 = 0x07FF;
-const C_MAGENTA: u16 = 0xF81F;
 
-fn palette(i: u8) -> u16 {
-    match i {
-        FG_GREEN => C_GREEN,
-        FG_YELLOW => C_YELLOW,
-        FG_RED => C_RED,
-        FG_CYAN => C_CYAN,
-        FG_BLUE => C_BLUE,
-        FG_MAGENTA => C_MAGENTA,
-        _ => C_WHITE,
-    }
-}
+/// ANSI 16-colour palette as RGB565. Index 0 is black, 7 is white, and the
+/// bright half mirrors the base colours except for bright black (grey).
+const ANSI: [u16; 16] = [
+    0x0000, 0xF800, 0x07E0, 0xFFE0, 0x001F, 0xF81F, 0x07FF, 0xFFFF,
+    0x8410, 0xF800, 0x07E0, 0xFFE0, 0x001F, 0xF81F, 0x07FF, 0xFFFF,
+];
 
-static SCROLL: crate::arch::xtensa::sync::Mutex<[Line; SCROLL_ROWS]> =
-    crate::arch::xtensa::sync::Mutex::new([[SPACE; GRID_COLS]; SCROLL_ROWS]);
-static SCROLL_FG: crate::arch::xtensa::sync::Mutex<[LineFg; SCROLL_ROWS]> =
-    crate::arch::xtensa::sync::Mutex::new([[FG_WHITE; GRID_COLS]; SCROLL_ROWS]);
+/// The terminal screen model, shared between the panel task (feeds output,
+/// redraws) and `/proc/panel` (screen dump). `None` until the panel starts.
+static PARSER: crate::arch::xtensa::sync::Mutex<Option<Parser>> =
+    crate::arch::xtensa::sync::Mutex::new(None);
 
-/// Index of the next row to write, modulo `SCROLL_ROWS`.
-static HEAD: AtomicU32 = AtomicU32::new(0);
-/// The line being accumulated; commits on newline.
-static CUR: crate::arch::xtensa::sync::Mutex<Line> = crate::arch::xtensa::sync::Mutex::new([SPACE; GRID_COLS]);
-static CUR_FG: crate::arch::xtensa::sync::Mutex<LineFg> = crate::arch::xtensa::sync::Mutex::new([FG_WHITE; GRID_COLS]);
-static CUR_COL: AtomicU32 = AtomicU32::new(0);
-/// Physical rows the current logical line occupies, the one being written
-/// included.
-///
-/// A logical line is not a row. A command longer than the grid wraps, and the
-/// rows it wrapped through are already in the ring because that is where the
-/// wrap puts them -- but they are not *finished* lines. The shell redraws its
-/// input line by sending `\r` and the whole line again, and a carriage return
-/// is only allowed to come back to the first row of the logical line if the
-/// panel remembers how many rows that line has taken. Without this, each
-/// redraw started on the row below and the prompt marched down the glass
-/// (core-log entry 87).
-static SPAN: AtomicU32 = AtomicU32::new(1);
-/// Rows taken back off the ring by a cursor-up, since boot.
-///
-/// A cursor-up is a redraw asking to start higher, so this counts redraws of
-/// wrapped lines the way `panel_redraws` counts redraws of ordinary ones.
-static ROWS_UP: AtomicU32 = AtomicU32::new(0);
-/// The colour new glyphs are drawn in, set by SGR and surviving across feeds.
-static CUR_COLOUR: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(FG_WHITE);
-
-/// Escape-sequence parser state, kept across `feed()` calls.
-///
-/// Bytes arrive in whatever chunks the session ring hands over, so a sequence
-/// can be split anywhere. The state has to live in statics for that reason: a
-/// local would forget it saw ESC and then draw the rest of the sequence.
-const ESC_NONE: u8 = 0;
-const ESC_SEEN: u8 = 1;
-const ESC_CSI: u8 = 2;
-static ESC_STATE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(ESC_NONE);
-/// UTF-8 decode state, kept across `feed()` calls for the same reason as the
-/// escape state: a three-byte sequence can arrive split across chunks.
-///
-/// Box drawing is U+2500..U+2593, which is three bytes each, so this is on the
-/// hot path for exactly the characters this change exists to draw.
-static UTF8_BUF: crate::arch::xtensa::sync::Mutex<[u8; 4]> =
-    crate::arch::xtensa::sync::Mutex::new([0; 4]);
-static UTF8_LEN: AtomicU32 = AtomicU32::new(0);
-static UTF8_NEED: AtomicU32 = AtomicU32::new(0);
-
-/// Decodes one byte, returning a codepoint when a sequence completes.
-///
-/// Rejects rather than guesses: an invalid or truncated sequence yields `?` and
-/// resets, because a wrong character on screen is worse than an obvious one --
-/// the same argument the escape parser makes for dropping what it cannot parse.
-fn utf8_push(b: u8) -> Option<u16> {
-    let mut buf = UTF8_BUF.lock();
-    let len = UTF8_LEN.load(Ordering::Relaxed) as usize;
-
-    if len == 0 {
-        if b < 0x80 {
-            return Some(b as u16);
-        }
-        let need = if b & 0xE0 == 0xC0 {
-            2
-        } else if b & 0xF0 == 0xE0 {
-            3
-        } else if b & 0xF8 == 0xF0 {
-            4
-        } else {
-            return Some(b'?' as u16); // continuation byte with no lead
-        };
-        buf[0] = b;
-        UTF8_LEN.store(1, Ordering::Relaxed);
-        UTF8_NEED.store(need, Ordering::Relaxed);
-        return None;
-    }
-
-    if b & 0xC0 != 0x80 {
-        // A lead byte where a continuation belonged: the previous sequence is
-        // broken, so report it and let this byte start fresh on the next call.
-        UTF8_LEN.store(0, Ordering::Relaxed);
-        return Some(b'?' as u16);
-    }
-
-    buf[len] = b;
-    let n = len + 1;
-    UTF8_LEN.store(n as u32, Ordering::Relaxed);
-
-    let need = UTF8_NEED.load(Ordering::Relaxed) as usize;
-    if n < need {
-        return None;
-    }
-    UTF8_LEN.store(0, Ordering::Relaxed);
-
-    let cp = match need {
-        2 => ((buf[0] as u32 & 0x1F) << 6) | (buf[1] as u32 & 0x3F),
-        3 => ((buf[0] as u32 & 0x0F) << 12)
-            | ((buf[1] as u32 & 0x3F) << 6)
-            | (buf[2] as u32 & 0x3F),
-        _ => ((buf[0] as u32 & 0x07) << 18)
-            | ((buf[1] as u32 & 0x3F) << 12)
-            | ((buf[2] as u32 & 0x3F) << 6)
-            | (buf[3] as u32 & 0x3F),
-    };
-    if cp > 0xFFFF {
-        return Some(b'?' as u16); // outside the BMP, nothing can draw it
-    }
-    Some(cp as u16)
-}
-
-/// First numeric parameter of the sequence being consumed.
-static CSI_ARG: AtomicU32 = AtomicU32::new(0);
-static CSI_HAS_ARG: AtomicBool = AtomicBool::new(false);
 /// Set when the panel needs a redraw.
 static DIRTY: AtomicBool = AtomicBool::new(true);
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -234,32 +90,19 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 /// a number rather than a mystery.
 static KEYS_DROPPED: AtomicU32 = AtomicU32::new(0);
 static KEYS_TAKEN: AtomicU32 = AtomicU32::new(0);
-/// Bytes received from the session and fed into the line accumulator. If this
+/// Bytes received from the session and fed into the terminal parser. If this
 /// stays at zero the panel is drawing an empty buffer and the fault is upstream
 /// of the display entirely, which is the distinction that matters.
 static BYTES_FED: AtomicU32 = AtomicU32::new(0);
 static REDRAWS: AtomicU32 = AtomicU32::new(0);
-
-/// Duration of the most recent redraw, in milliseconds.
-///
-/// Kept after the row-skipping experiment was removed, because it is the number that
-/// says whether a redraw is fast enough for whatever is refreshing the display, and
-/// it costs two clock reads.
-///
-/// Row skipping is back now on a different foundation: what is on the glass is a
-/// whole framebuffer, so a row is skipped when the text and colour it would draw
-/// are identical to what was last composed into that framebuffer row, and the
-/// framebuffer's generation counter proves nobody else has overwritten the frame
-/// in the meantime. When the generation moved, the shadow is invalidated and every
-/// row is repainted.
 static LAST_REDRAW_MS: AtomicU32 = AtomicU32::new(0);
 
 /// What was last composed into each visible text row, so an unchanged row need not
 /// be composed or sent again.
 static SHADOW: crate::arch::xtensa::sync::Mutex<[Line; TEXT_ROWS]> =
     crate::arch::xtensa::sync::Mutex::new([[SPACE; GRID_COLS]; TEXT_ROWS]);
-static SHADOW_FG: crate::arch::xtensa::sync::Mutex<[LineFg; TEXT_ROWS]> =
-    crate::arch::xtensa::sync::Mutex::new([[FG_WHITE; GRID_COLS]; TEXT_ROWS]);
+static SHADOW_COLOURS: crate::arch::xtensa::sync::Mutex<[[u16; GRID_COLS]; TEXT_ROWS]> =
+    crate::arch::xtensa::sync::Mutex::new([[C_WHITE; GRID_COLS]; TEXT_ROWS]);
 /// True once the shadow describes the whole visible grid.
 static SHADOW_VALID: AtomicBool = AtomicBool::new(false);
 /// Framebuffer generation observed right after the last present this shadow matches.
@@ -270,29 +113,23 @@ static ROWS_SKIPPED: AtomicU32 = AtomicU32::new(0);
 /// Number of present calls made by the panel since boot.
 static PRESENT_BANDS: AtomicU32 = AtomicU32::new(0);
 
-/// The welcome banner, drawn into the scroll ring before the shell starts.
+/// The welcome banner, drawn into the terminal before the shell starts.
 ///
 /// It goes through `feed()` rather than onto the glass directly, so it becomes
-/// ordinary scrollback: the shell's prompt lands beneath it and output scrolls
-/// it away naturally. A banner painted straight onto the grid would be
-/// overwritten by the first line the shell printed.
-///
-/// Every line is exactly 24 cells, which is the grid width. That is not a
-/// coincidence and not a constraint worth working around -- a frame that is
-/// narrower leaves a ragged right edge, and one that is wider wraps and breaks.
-/// The box glyphs are full bleed, so the rules join across cell boundaries;
-/// building the same frame from `-` and `|` would leave a two-dot gap at every
-/// join, which is the whole reason the second table exists.
+/// ordinary terminal output: the shell's prompt lands beneath it and output
+/// scrolls it away naturally. Every line is exactly 24 cells wide, which is the
+/// grid width of the original frame; the box glyphs are full bleed so the rules
+/// join across cell boundaries.
 const WELCOME: &str = "\
-\u{250C}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2510}\n\
-\u{2502}                      \u{2502}\n\
-\u{2502}   ESPRESSO NODE      \u{2502}\n\
-\u{2502}   ready              \u{2502}\n\
-\u{2502}                      \u{2502}\n\
-\u{251C}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2524}\n\
-\u{2502}  ble  wifi  ssh      \u{2502}\n\
-\u{2502}  seat0  8M pram      \u{2502}\n\
-\u{2514}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2518}\n";
+\u{250C}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2510}\r\n\
+\u{2502}                      \u{2502}\r\n\
+\u{2502}   ESPRESSO NODE      \u{2502}\r\n\
+\u{2502}   ready              \u{2502}\r\n\
+\u{2502}                      \u{2502}\r\n\
+\u{251C}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2524}\r\n\
+\u{2502}  ble  wifi  ssh      \u{2502}\r\n\
+\u{2502}  seat0  8M pram      \u{2502}\r\n\
+\u{2514}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2518}\r\n";
 
 /// Starts the panel session and returns its id, or an error if the scheduler
 /// refuses.
@@ -343,6 +180,15 @@ fn panel_task(arg: usize) {
     // The panel has no backlight GPIO on this board: brightness is a controller
     // command. Fully on for now, because nothing dims the panel yet.
     let _ = crate::drivers::co5300::set_brightness(0xFF);
+
+    // The terminal screen model: 45x40 visible grid from the framebuffer geometry,
+    // plus scrollback. Allocated once, before any output is fed.
+    {
+        let mut p = PARSER.lock();
+        *p = NonZeroU16::new(GRID_ROWS as u16)
+            .zip(NonZeroU16::new(GRID_COLS as u16))
+            .map(|(rows, cols)| Parser::new(rows, cols, SCROLLBACK_ROWS));
+    }
 
     // The shell is started on this session in a child task so this one can keep
     // drawing. `sh` blocks on read, and if it ran here the display would freeze
@@ -468,312 +314,91 @@ fn shell_entry(arg: usize) {
     }
 }
 
-/// Moves the cursor up `n` rows, un-committing the rows it passes.
+/// Feeds output bytes into the terminal parser.
 ///
-/// This is `ESC [ A`, and it replaces the inference that stood here until now: the
-/// panel used to guess that a carriage return on a wrapped line meant a redraw, and
-/// rewind the line on the strength of the guess. It guessed correctly for one line
-/// editor and would have been wrong for any program that ended a wrapped line with
-/// `\r\n`. With the shell now counting its own rows and asking explicitly, the
-/// guess is gone and the panel treats `\r` the way a terminal does -- column zero of
-/// the current physical row.
-///
-/// There is no pixel cursor here, so "up" has a concrete meaning: the last row this
-/// logical line pushed into the ring becomes the line in progress again. Popping it
-/// back into `CUR` and stepping `HEAD` down one is display-neutral -- the active
-/// row moves up with the shrinking committed tail, so a redraw does not flicker on
-/// its way to rewriting itself.
-///
-/// Bounded by `SPAN`: up past the first row of the logical line does nothing at all.
-/// That bound is what stops a stray `ESC [ A` from eating scrollback the user wanted
-/// to keep, and it means a program that asks for more rows than it owns gets the
-/// rows it owns rather than an error.
-fn cursor_up(n: usize, cur: &mut Line, curfg: &mut LineFg) {
-    for i in 0..n {
-        if HEAD.load(Ordering::Relaxed) == 0 {
-            break;
-        }
-        // Two reasons a step can be refused, and they are different questions.
-        //
-        // Inside the logical line, `SPAN` is the bound: up past its first row would
-        // be leaving the line, and the count is what stops a stray escape from
-        // eating scrollback.
-        //
-        // Once `SPAN` has reached 1, the step is leaving the line for a row that is
-        // already committed. That stays refused while the current line holds text,
-        // because it is then indistinguishable from the stray escape above. It is
-        // allowed when the line is empty, because then it is a program repositioning
-        // to repaint rows it wrote earlier -- the only way a terminal has to go back
-        // up, and therefore the only way a refreshing display can exist without
-        // owning the screen.
-        //
-        // `i == 0` is what keeps this to one decision: after the first step into the
-        // committed rows the cursor is on one, and every further step is the same
-        // operation, so the blank-line test would be asking about a line that is no
-        // longer the concern.
-        let span = SPAN.load(Ordering::Relaxed);
-        if span <= 1 && i == 0 && CUR_COL.load(Ordering::Relaxed) != 0 {
-            break;
-        }
-
-        let h = HEAD.load(Ordering::Relaxed) as usize;
-        let idx = (h - 1) % SCROLL_ROWS;
-        {
-            let s = SCROLL.lock();
-            *cur = s[idx];
-        }
-        {
-            let s = SCROLL_FG.lock();
-            *curfg = s[idx];
-        }
-        HEAD.store((h - 1) as u32, Ordering::Relaxed);
-        if span > 1 {
-            SPAN.fetch_sub(1, Ordering::Relaxed);
-        }
-        // The restored row is full, and a terminal would leave the cursor at its
-        // end: a `\r` then takes it to column zero, and text with no `\r` wraps
-        // again, which is what writing past the end of a full row does anywhere.
-        CUR_COL.store(GRID_COLS as u32, Ordering::Relaxed);
-        ROWS_UP.fetch_add(1, Ordering::Relaxed);
-        DIRTY.store(true, Ordering::Release);
-    }
-}
-
-/// Places one codepoint at the cursor, wrapping to a new line when full.
-///
-/// Shared by the ASCII path and the UTF-8 decoder so the two cannot disagree
-/// about where a character goes or what happens at the right edge.
-fn put_cp(cp: u16, cur: &mut Line, curfg: &mut LineFg) {
-    let col = CUR_COL.load(Ordering::Relaxed) as usize;
-    if col < GRID_COLS {
-        cur[col] = cp;
-        curfg[col] = CUR_COLOUR.load(Ordering::Relaxed);
-        CUR_COL.store(col as u32 + 1, Ordering::Relaxed);
-    } else {
-        // A line too long for the grid wraps rather than being cut, so long
-        // output stays readable. The row goes into the ring, but the span grows
-        // with it: that row is the tail of a line still being written, not one
-        // that ended, and `rewind()` is the only thing entitled to take it back.
-        commit(cur, curfg);
-        SPAN.fetch_add(1, Ordering::Relaxed);
-        cur[0] = cp;
-        curfg[0] = CUR_COLOUR.load(Ordering::Relaxed);
-        CUR_COL.store(1, Ordering::Relaxed);
-    }
-}
-
-/// Appends bytes to the accumulating line, committing on newline.
-///
-/// Control characters are handled minimally: `\r` is ignored because the session
-/// already produces `\r\n`, `\n` commits a line, and backspace erases one cell.
-/// Anything else below 0x20 is dropped rather than drawn, because a control code
-/// rendered as a glyph is a lie about what the program sent.
+/// The parser holds partial escape and UTF-8 state internally, so a sequence
+/// split across calls is handled the way any terminal handles it.
 fn feed(bytes: &[u8]) {
-    let mut cur = CUR.lock();
-    let mut curfg = CUR_FG.lock();
-    for &b in bytes {
-        // Escape sequences are consumed before anything else looks at the byte.
-        // This is not decoration: the userland shell redraws its input line with
-        // `\r` + prompt + text + `ESC[K` on every keystroke, and the previous
-        // version dropped the ESC while drawing `[K` as two glyphs, so the glass
-        // showed literal `[K` after every character typed.
-        match ESC_STATE.load(Ordering::Relaxed) {
-            ESC_SEEN => {
-                if b == b'[' {
-                    ESC_STATE.store(ESC_CSI, Ordering::Relaxed);
-                } else {
-                    ESC_STATE.store(ESC_NONE, Ordering::Relaxed);
-                }
-                CSI_ARG.store(0, Ordering::Relaxed);
-                CSI_HAS_ARG.store(false, Ordering::Relaxed);
-                continue;
-            }
-            ESC_CSI => {
-                match b {
-                    b'0'..=b'9' => {
-                        let v = CSI_ARG.load(Ordering::Relaxed);
-                        CSI_ARG.store(v.saturating_mul(10).saturating_add((b - b'0') as u32), Ordering::Relaxed);
-                        CSI_HAS_ARG.store(true, Ordering::Relaxed);
-                    }
-                    b';' => {
-                        // Second and later parameters are not needed by anything
-                        // this draws, so the run is simply restarted.
-                        CSI_ARG.store(0, Ordering::Relaxed);
-                        CSI_HAS_ARG.store(false, Ordering::Relaxed);
-                    }
-                    b'm' => {
-                        if CSI_HAS_ARG.load(Ordering::Relaxed) {
-                            apply_sgr(CSI_ARG.load(Ordering::Relaxed) as u8);
-                        } else {
-                            apply_sgr(0);
-                        }
-                        ESC_STATE.store(ESC_NONE, Ordering::Relaxed);
-                    }
-                    b'K' => {
-                        // Erase to end of line: blank the rest of this row. This
-                        // is what makes the shell's redraw erase rather than leave
-                        // the tail of a longer previous line behind.
-                        let col = CUR_COL.load(Ordering::Relaxed) as usize;
-                        let mut c = col;
-                        while c < GRID_COLS {
-                            cur[c] = SPACE;
-                            curfg[c] = CUR_COLOUR.load(Ordering::Relaxed);
-                            c += 1;
-                        }
-                        ESC_STATE.store(ESC_NONE, Ordering::Relaxed);
-                    }
-                    b'A' => {
-                        // Cursor up by N, which a line editor emits before redrawing
-                        // a line that has wrapped. See `cursor_up()`.
-                        let n = if CSI_HAS_ARG.load(Ordering::Relaxed) {
-                            core::cmp::max(1, CSI_ARG.load(Ordering::Relaxed)) as usize
-                        } else {
-                            1
-                        };
-                        cursor_up(n, &mut cur, &mut curfg);
-                        ESC_STATE.store(ESC_NONE, Ordering::Relaxed);
-                    }
-                    b'D' => {
-                        // Cursor left by N, used to position after an echo.
-                        let n = if CSI_HAS_ARG.load(Ordering::Relaxed) {
-                            core::cmp::max(1, CSI_ARG.load(Ordering::Relaxed)) as usize
-                        } else {
-                            1
-                        };
-                        let col = CUR_COL.load(Ordering::Relaxed) as usize;
-                        CUR_COL.store(col.saturating_sub(n) as u32, Ordering::Relaxed);
-                        ESC_STATE.store(ESC_NONE, Ordering::Relaxed);
-                    }
-                    b'C' => {
-                        let n = if CSI_HAS_ARG.load(Ordering::Relaxed) {
-                            core::cmp::max(1, CSI_ARG.load(Ordering::Relaxed)) as usize
-                        } else {
-                            1
-                        };
-                        let col = CUR_COL.load(Ordering::Relaxed) as usize;
-                        CUR_COL.store(core::cmp::min(GRID_COLS, col + n) as u32, Ordering::Relaxed);
-                        ESC_STATE.store(ESC_NONE, Ordering::Relaxed);
-                    }
-                    // `?`, `>` and `=` begin private or DA sequences. Their
-                    // parameters are not needed, so they are consumed and dropped.
-                    b'?' | b' ' | b'>' | b'=' => {}
-                    _ => ESC_STATE.store(ESC_NONE, Ordering::Relaxed),
-                }
-                continue;
-            }
-            _ => {}
+    {
+        let mut guard = PARSER.lock();
+        if let Some(p) = guard.as_mut() {
+            p.process(bytes);
         }
+    }
+    DIRTY.store(true, Ordering::Release);
+}
 
-        if b == 0x1b {
-            ESC_STATE.store(ESC_SEEN, Ordering::Relaxed);
-            continue;
-        }
+/// Converts a vt100 colour into the RGB565 the framebuffer draws.
+fn from_rgb8(r: u8, g: u8, b: u8) -> u16 {
+    let r5 = (r as u16 * 31 + 127) / 255;
+    let g6 = (g as u16 * 63 + 127) / 255;
+    let b5 = (b as u16 * 31 + 127) / 255;
+    (r5 << 11) | (g6 << 5) | b5
+}
 
-        match b {
-            b'\r' => {
-                // Carriage return moves to column zero rather than being dropped.
-                // Dropping it turned every line-editor redraw into another append,
-                // so the row grew instead of being rewritten.
-                //
-                // Column zero of the current physical row, which is what a
-                // terminal does with `\r` and is no longer inferred to mean
-                // anything more: a program that wants to redraw a line that has
-                // wrapped says so with `ESC [ A`. Guessing here was the previous
-                // design and it would have been wrong for anything that ended a
-                // wrapped line with `\r\n`.
-                CUR_COL.store(0, Ordering::Relaxed);
-            }
-            b'\n' => {
-                // A newline ends the logical line whatever its span was, so the
-                // rows a wrapped line already pushed stay where they are and the
-                // final row is committed beneath them.
-                commit(&mut cur, &mut curfg);
-                SPAN.store(1, Ordering::Relaxed);
-            }
-            0x08 => {
-                let col = CUR_COL.load(Ordering::Relaxed) as usize;
-                if col > 0 {
-                    let nc = col - 1;
-                    cur[nc] = SPACE;
-                    curfg[nc] = CUR_COLOUR.load(Ordering::Relaxed);
-                    CUR_COL.store(nc as u32, Ordering::Relaxed);
-                }
-            }
-            b if b < 0x20 => {}
-            b if b == 0x7f => {}
-            b => {
-                // ASCII reaches here directly; anything above goes through the
-                // decoder, which may hold the byte until its sequence completes.
-                let cp = if b < 0x80 {
-                    Some(b as u16)
-                } else {
-                    utf8_push(b)
+fn colour_rgb565(c: vt100::Color) -> u16 {
+    match c {
+        vt100::Color::Default => C_WHITE,
+        vt100::Color::Idx(i) => {
+            if (i as usize) < ANSI.len() {
+                ANSI[i as usize]
+            } else if i < 232 {
+                // 6x6x6 colour cube, indices 16..231.
+                let n = i as u16 - 16;
+                let r = (n / 36) % 6;
+                let g = (n / 6) % 6;
+                let b = n % 6;
+                let c8 = |v: u16| -> u8 {
+                    let x = if v == 0 { 0 } else { 55 + v * 40 };
+                    core::cmp::min(x, 255) as u8
                 };
-                if let Some(cp) = cp {
-                    put_cp(cp, &mut cur, &mut curfg);
-                }
+                from_rgb8(c8(r), c8(g), c8(b))
+            } else {
+                // Grayscale ramp, indices 232..255.
+                let v = 8u16 + (i as u16 - 232) * 10;
+                let v = core::cmp::min(v, 255) as u8;
+                from_rgb8(v, v, v)
+            }
+        }
+        vt100::Color::Rgb(r, g, b) => from_rgb8(r, g, b),
+    }
+}
+
+/// The glyph codepoint for one cell, or a space when the cell is blank or the
+/// trailing half of a wide character.
+fn cell_cp(cell: &vt100::Cell) -> u16 {
+    if cell.is_wide_continuation() {
+        return SPACE;
+    }
+    match cell.contents().chars().next() {
+        Some(ch) => {
+            let v = ch as u32;
+            if v <= 0xFFFF {
+                v as u16
+            } else {
+                b'?' as u16
+            }
+        }
+        None => SPACE,
+    }
+}
+
+/// The foreground colour for one cell, with SGR bold mapped onto the bright
+/// half of the 16-colour palette.
+fn cell_colour(cell: &vt100::Cell) -> u16 {
+    let fg = cell.fgcolor();
+    if cell.bold() {
+        if let vt100::Color::Idx(i) = fg {
+            if i < 8 {
+                return ANSI[(i + 8) as usize];
             }
         }
     }
-    DIRTY.store(true, Ordering::Release);
+    colour_rgb565(fg)
 }
 
-/// Applies one SGR parameter, which is the subset of colour a shell prompt uses.
-///
-/// Codes only ever set the drawing colour; nothing here clears the screen or
-/// moves the cursor, because the shell does not ask for either and a half
-/// understood control code is worse than an ignored one.
-fn apply_sgr(code: u8) {
-    let fg = match code {
-        0 | 39 => FG_WHITE,
-        1 => FG_WHITE, // bold: nothing bolder to draw with
-        30 => FG_WHITE,
-        31 => FG_RED,
-        32 => FG_GREEN,
-        33 => FG_YELLOW,
-        34 => FG_BLUE,
-        35 => FG_MAGENTA,
-        36 => FG_CYAN,
-        37 => FG_WHITE,
-        90 => FG_WHITE,
-        92 => FG_GREEN,
-        93 => FG_YELLOW,
-        94 => FG_BLUE,
-        96 => FG_CYAN,
-        _ => CUR_COLOUR.load(Ordering::Relaxed),
-    };
-    CUR_COLOUR.store(fg, Ordering::Relaxed);
-}
-
-/// Moves a finished line into the scroll ring and clears it for the next one.
-///
-/// Takes the line by mutable reference and does **not** lock `CUR`: the caller
-/// already holds that lock, and an earlier version re-locked it here, which the
-/// kernel's own deadlock detector caught as "core 0 re-entered Mutex". The
-/// detector earning its keep is worth recording -- a self-deadlock inside a
-/// driver looks exactly like a hang with no output at all.
-fn commit(line: &mut Line, fg: &mut LineFg) {
-    let h = HEAD.load(Ordering::Relaxed) as usize;
-    {
-        let mut s = SCROLL.lock();
-        s[h % SCROLL_ROWS] = *line;
-    }
-    {
-        let mut s = SCROLL_FG.lock();
-        s[h % SCROLL_ROWS] = *fg;
-    }
-    HEAD.store((h + 1) as u32, Ordering::Relaxed);
-    *line = [SPACE; GRID_COLS];
-    *fg = [FG_WHITE; GRID_COLS];
-    CUR_COL.store(0, Ordering::Relaxed);
-    DIRTY.store(true, Ordering::Release);
-}
-
-/// Draws the visible tail of the scroll ring into the grid.
+/// Draws the terminal screen into the grid, composing only rows that changed.
 fn redraw() {
-    // Timed, because "the panel feels slow" is not a number and the cost has to be
-    // attributable before it can be fixed. The figure reported is the last redraw's
-    // duration in milliseconds, which is what a refresh rate is actually limited by.
     let started = crate::arch::xtensa::timer::uptime_ms();
     REDRAWS.fetch_add(1, Ordering::Relaxed);
     let gen_before = fb::generation();
@@ -782,42 +407,36 @@ fn redraw() {
     if !valid {
         SHADOW_VALID.store(false, Ordering::Release);
     }
-    let h = HEAD.load(Ordering::Relaxed) as usize;
-    let visible = core::cmp::min(TEXT_ROWS, SCROLL_ROWS);
     let mut first_changed: Option<usize> = None;
     let mut last_changed: Option<usize> = None;
     let mut drawn_rows: u32 = 0;
 
-    for i in 0..visible {
+    for i in 0..TEXT_ROWS {
         let row = TEXT_FIRST_ROW + i;
         if row > TEXT_LAST_ROW {
             break;
         }
+        if row >= GRID_ROWS {
+            break;
+        }
 
-        // Copy one row out under the locks, then release them before touching the
-        // bus. This is the whole point of the loop's shape.
-        //
-        // `Mutex::lock` calls `interrupts::disable` and holds them off until the
-        // guard drops, so the previous version -- which kept all four locks alive
-        // across the entire thirty-row draw -- stopped the timer tick for the length
-        // of a full screen push. With ticks stopped nothing is preempted, so the
-        // shell task never ran, so a `^C` typed at the panel was never delivered: the
-        // board looked wedged for as long as the draw took and the signal arrived
-        // only if it happened to finish. One row at a time bounds the window to a
-        // single row push, which is what lets the scheduler run between rows.
-        //
-        // Lock order is `CUR` before `SCROLL`, the same order `feed()` takes them.
-        let (line, fg) = {
-            let cur = CUR.lock();
-            let curfg = CUR_FG.lock();
-            let s = SCROLL.lock();
-            let sfg = SCROLL_FG.lock();
-            match row_kind(h, visible, i) {
-                RowKind::Current => (*cur, *curfg),
-                RowKind::Ring(idx) => (s[idx], sfg[idx]),
-                RowKind::Blank => (BLANK_LINE, BLANK_FG),
+        // Copy one row's cells out of the parser under its lock, then release
+        // before touching the framebuffer. `Mutex::lock` masks interrupts, so the
+        // lock is held for one row of cell reads only, never across a push.
+        let mut line = [SPACE; GRID_COLS];
+        let mut colours = [C_WHITE; GRID_COLS];
+        {
+            let guard = PARSER.lock();
+            if let Some(p) = guard.as_ref() {
+                let screen = p.screen();
+                for c in 0..GRID_COLS {
+                    if let Some(cell) = screen.cell(row as u16, c as u16) {
+                        line[c] = cell_cp(cell);
+                        colours[c] = cell_colour(cell);
+                    }
+                }
             }
-        };
+        }
 
         // Skip a row identical to what the shadow says is already in the
         // framebuffer. Only trusted when the framebuffer generation still matches
@@ -825,8 +444,8 @@ fn redraw() {
         if valid {
             let same = {
                 let sh = SHADOW.lock();
-                let shfg = SHADOW_FG.lock();
-                sh[i] == line && shfg[i] == fg
+                let shc = SHADOW_COLOURS.lock();
+                sh[i] == line && shc[i] == colours
             };
             if same {
                 ROWS_SKIPPED.fetch_add(1, Ordering::Relaxed);
@@ -834,24 +453,12 @@ fn redraw() {
             }
         }
 
-        // Resolved from palette indices to panel colours here, so the ring stays one
-        // byte per cell and the driver keeps owning the colour values.
-        let mut colours = [C_WHITE; GRID_COLS];
-        for c in 0..GRID_COLS {
-            colours[c] = palette(fg[c]);
-        }
-        let _ = fb::draw_text_row_cp(
-            row,
-            &line,
-            Some(&colours),
-            C_WHITE,
-            C_BLACK,
-        );
+        let _ = fb::draw_text_row_cp(row, &line, Some(&colours), C_WHITE, C_BLACK);
         {
             let mut sh = SHADOW.lock();
-            let mut shfg = SHADOW_FG.lock();
+            let mut shc = SHADOW_COLOURS.lock();
             sh[i] = line;
-            shfg[i] = fg;
+            shc[i] = colours;
         }
         ROWS_DRAWN.fetch_add(1, Ordering::Relaxed);
         drawn_rows = drawn_rows.wrapping_add(1);
@@ -877,8 +484,6 @@ fn redraw() {
         let ok = fb::present_band(y_px, h_px).is_ok();
         PRESENT_BANDS.fetch_add(1, Ordering::Relaxed);
         if ok && fb::generation() == expected_gen {
-            // The shadow describes the frame only once the frame was actually
-            // pushed; if the transfer failed, force a full repaint next time.
             SHADOW_VALID.store(true, Ordering::Release);
             SHADOW_GEN.store(expected_gen, Ordering::Release);
         } else {
@@ -895,142 +500,83 @@ fn redraw() {
 /// They are the rows that tolerate clipping, and a label that is half behind the
 /// bezel is still the right place for something a person only glances at.
 pub fn draw_status() {
-    let _ = fb::draw_text_line(
-        0,
-        "seat0  panel+kbd",
-        C_YELLOW,
-        C_BLACK,
-    );
-    let _ = fb::draw_text_line(
-        GRID_ROWS - 1,
-        "serial tty0  ssh pts",
-        C_BLUE,
-        C_BLACK,
-    );
-}
-
-/// Appends one codepoint to a string as UTF-8.
-///
-/// Only the three ranges the two glyph tables can produce are handled. Anything
-/// else becomes `?`, which is also what the display would draw, so the text
-/// reported here and the pixels on the glass never disagree about whether a
-/// character was understood.
-fn push_utf8(out: &mut alloc::string::String, cp: u16) {
-    if cp < 0x80 {
-        out.push(cp as u8 as char);
-    } else if (0x80..0x800).contains(&cp) {
-        let b = [0xC0 | (cp >> 6) as u8, 0x80 | (cp & 0x3F) as u8];
-        if let Ok(s) = core::str::from_utf8(&b) {
-            out.push_str(s);
-        }
-    } else {
-        let b = [
-            0xE0 | (cp >> 12) as u8,
-            0x80 | ((cp >> 6) & 0x3F) as u8,
-            0x80 | (cp & 0x3F) as u8,
-        ];
-        if let Ok(s) = core::str::from_utf8(&b) {
-            out.push_str(s);
-        }
-    }
-}
-
-/// A blank line and its colour plane, used for rows below the active line
-/// before the screen has filled.
-const BLANK_LINE: Line = [SPACE; GRID_COLS];
-const BLANK_FG: LineFg = [FG_WHITE; GRID_COLS];
-
-/// What a visible grid row shows.
-enum RowKind {
-    /// A committed line from the scroll ring, by ring index.
-    Ring(usize),
-    /// The line currently being typed.
-    Current,
-    /// An empty row below the active line while the console is still short.
-    Blank,
-}
-
-/// What visible row `i` shows, given `h` committed lines and `visible` rows.
-///
-/// A terminal grows downward from the top and only starts scrolling once the
-/// screen is full. So while the committed lines plus the active line fit
-/// (`h + 1 < visible`), row 0..h-1 are the committed lines in order, row `h` is
-/// the active line directly beneath them, and the rest are blank. Once the
-/// screen is full, the active line is pinned to the last row and the committed
-/// rows above it are the tail of the ring, which is scrollback.
-fn row_kind(h: usize, visible: usize, i: usize) -> RowKind {
-    if h + 1 < visible {
-        if i < h {
-            RowKind::Ring(i % SCROLL_ROWS)
-        } else if i == h {
-            RowKind::Current
-        } else {
-            RowKind::Blank
-        }
-    } else if i == visible - 1 {
-        RowKind::Current
-    } else {
-        RowKind::Ring((h + 1 - visible + i) % SCROLL_ROWS)
-    }
-}
-
-/// The visible screen as text, for the serial diagnostic.
-///
-/// Without this the panel is write-only from outside: its state was reported as
-/// counters, and every question about what was actually drawn had to be answered
-/// by a person looking at the glass. That is a poor feedback loop for debugging a
-/// display and it is the reason this exists.
-fn ring_lines(n: usize) -> alloc::string::String {
-    let h = HEAD.load(Ordering::Relaxed) as usize;
-    let visible = core::cmp::min(n, SCROLL_ROWS);
-    // `CUR` before `SCROLL`, for the reason given in `redraw()`.
-    let cur = CUR.lock();
-    let s = SCROLL.lock();
-    let cur_col = CUR_COL.load(Ordering::Relaxed) as usize;
-    let mut out = alloc::string::String::new();
-    for i in 0..visible {
-        match row_kind(h, visible, i) {
-            RowKind::Current => {
-                let end = cur_col.min(GRID_COLS);
-                for c in 0..end {
-                    push_utf8(&mut out, cur[c]);
-                }
-            }
-            RowKind::Ring(idx) => {
-                let line = s[idx];
-                // Trailing blanks are padding, not content; trimming keeps the
-                // report readable and makes a short line visibly short.
-                let mut end = GRID_COLS;
-                while end > 0 && line[end - 1] == SPACE {
-                    end -= 1;
-                }
-                for c in 0..end {
-                    push_utf8(&mut out, line[c]);
-                }
-            }
-            RowKind::Blank => {}
-        }
-        out.push('\n');
-    }
-    out
+    let _ = fb::draw_text_line(0, "seat0  panel+kbd", C_YELLOW, C_BLACK);
+    let _ = fb::draw_text_line(GRID_ROWS - 1, "serial tty0  ssh pts", C_BLUE, C_BLACK);
 }
 
 pub fn render() -> alloc::string::String {
+    let (cur_row, cur_col, scrollback, alt_screen, screen_text) = {
+        let guard = PARSER.lock();
+        match guard.as_ref() {
+            Some(p) => {
+                let scr = p.screen();
+                let (r, c) = scr.cursor_position();
+                let mut text = alloc::string::String::new();
+                for row in 0..TEXT_ROWS {
+                    let mut line = alloc::string::String::new();
+                    for col in 0..GRID_COLS {
+                        let cp = scr
+                            .cell(row as u16, col as u16)
+                            .map(cell_cp)
+                            .unwrap_or(SPACE);
+                        if cp == SPACE {
+                            line.push(' ');
+                        } else if cp < 0x80 {
+                            line.push(cp as u8 as char);
+                        } else if (0x80..0x800).contains(&cp) {
+                            let b = [0xC0 | (cp >> 6) as u8, 0x80 | (cp & 0x3F) as u8];
+                            if let Ok(s) = core::str::from_utf8(&b) {
+                                line.push_str(s);
+                            } else {
+                                line.push('?');
+                            }
+                        } else {
+                            let b = [
+                                0xE0 | (cp >> 12) as u8,
+                                0x80 | ((cp >> 6) & 0x3F) as u8,
+                                0x80 | (cp & 0x3F) as u8,
+                            ];
+                            if let Ok(s) = core::str::from_utf8(&b) {
+                                line.push_str(s);
+                            } else {
+                                line.push('?');
+                            }
+                        }
+                    }
+                    while line.ends_with(' ') {
+                        line.pop();
+                    }
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+                (
+                    r,
+                    c,
+                    scr.scrollback_len(),
+                    if scr.alternate_screen() { "yes" } else { "no" },
+                    text,
+                )
+            }
+            None => (0, 0, 0, "no", alloc::string::String::new()),
+        }
+    };
+
     let mut out = alloc::format!(
-        "panel_running: {}\npanel_session: {}\npanel_head: {}\npanel_bytes_fed: {}\npanel_redraws: {}\npanel_keys_taken: {}\npanel_keys_dropped: {}\npanel_line_span: {}\npanel_rows_up: {}\npanel_redraw_ms: {}\npanel_rows_drawn: {}\npanel_rows_skipped: {}\npanel_present_bands: {}\n",
+        "panel_running: {}\npanel_session: {}\npanel_bytes_fed: {}\npanel_redraws: {}\npanel_keys_taken: {}\npanel_keys_dropped: {}\npanel_redraw_ms: {}\npanel_rows_drawn: {}\npanel_rows_skipped: {}\npanel_present_bands: {}\npanel_cursor_row: {}\npanel_cursor_col: {}\npanel_scrollback: {}\npanel_alt_screen: {}\n",
         RUNNING.load(Ordering::Acquire),
         session::PANEL_SESSION,
-        HEAD.load(Ordering::Relaxed),
         BYTES_FED.load(Ordering::Relaxed),
         REDRAWS.load(Ordering::Relaxed),
         KEYS_TAKEN.load(Ordering::Relaxed),
         KEYS_DROPPED.load(Ordering::Relaxed),
-        SPAN.load(Ordering::Relaxed),
-        ROWS_UP.load(Ordering::Relaxed),
         LAST_REDRAW_MS.load(Ordering::Relaxed),
         ROWS_DRAWN.load(Ordering::Relaxed),
         ROWS_SKIPPED.load(Ordering::Relaxed),
         PRESENT_BANDS.load(Ordering::Relaxed),
+        cur_row,
+        cur_col,
+        scrollback,
+        alt_screen,
     );
     // A pixel count is the only thing that can distinguish "the console drew
     // nothing" from "the console drew into the wrong place". Both look identical
@@ -1089,6 +635,6 @@ pub fn render() -> alloc::string::String {
         pending
     ));
     out.push_str("--- panel screen ---\n");
-    out.push_str(&ring_lines(TEXT_ROWS));
+    out.push_str(&screen_text);
     out
 }

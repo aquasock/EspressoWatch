@@ -2649,3 +2649,38 @@ None.
 - User Test: PASS
 
 ---
+
+## 85 COMMIT Unreleased 2026-12-14T10:22:47-07:00
+
+#### Coming From:
+
+Unreleased a938b94
+
+#### Purpose:
+
+Replace the panel console's hand-written line ring and CSI subset with the vt100 terminal parser and screen model, so full-screen terminal programs render on the panel, and report the panel's real 45x40 geometry through TC_WINSIZE.
+
+#### Outcome:
+
+The panel console is now a real terminal emulator backed by the `vt100` 0.18.1 crate (no_std with alloc, default-features disabled). `kernel/src/drivers/panelterm.rs` was rewritten around `vt100::Parser` sized 45x40 with 64 rows of scrollback: `feed()` passes session output bytes to `Parser::process`, `redraw()` reads the visible screen grid cell by cell (`contents`, `fgcolor`, `bold`), converts codepoints and foreground colours (ANSI 16-colour, 6x6x6 cube, grayscale and RGB mapped to RGB565; bold brightens the base eight; wide continuation cells become spaces) and keeps the existing shadow-row skip and windowed band present with the framebuffer generation guard. The old line ring, SPAN/cursor-up logic, hand-written escape state machine, UTF-8 decoder and palette constants were removed; the welcome banner now ends lines with CRLF so vt100 advances the cursor correctly. `kernel/src/session.rs` was corrected so the Panel arm of `winsize()` reports `fb::TEXT_COLS` x `fb::TEXT_ROWS` (45x40) instead of st7789's stale 24x30. `kernel/Cargo.toml` and `Cargo.lock` gained `vt100` and its dependencies (`vte`, `itoa`, `unicode-width`, `arrayvec`), and `THIRD_PARTY.md` records their MIT/Apache-2.0 notices. `/proc/panel` now reports `panel_cursor_row`, `panel_cursor_col`, `panel_scrollback` and `panel_alt_screen` in place of the obsolete ring counters, alongside the existing frame/input counters and the screen dump. The build passed with no new warnings, the host suite is 634 of 634 with one skipped, and the image is 2723408 bytes at 64.93 percent of the slot with sha256 `1495d333987a96f3e1950623b2920e974a8abb43017b0ff6b52ea36c823be56f`, written at `0x20000` with esptool reporting a verified hash. After flashing, the watch booted to shell with `MemTotal: 6422528`, `MemUsed: 721788` (about 65 KB more than before, as expected for the screen model and scrollback), and its `/proc/panel` screen dump showed the full nine-line banner followed by `--- EspressoOS Shell (Userland) ---` and `esp32s3:~$` with `panel_cursor_row: 10`, `panel_cursor_col: 11`, `panel_scrollback: 0` and `panel_alt_screen: no`; rnsh and `date -u` answered normally. The operator has not yet typed on the keyboard or run a full-screen program on this build, so User Test is NOT RUN; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as eighty-five of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator should confirm the panel still renders and types correctly on the vt100 build, including colours and line editing, and can try a full-screen/escape-heavy command on the panel (for example `clear` or an alternate-screen program) to exercise cursor addressing and erase-display. The next planned step in the TUI plan is the userland side: a small `GlobalAlloc` for userland, a custom ratatui `Backend` emitting ANSI to stdout, raw mode/winsize/input handling, and a first TUI demo that runs over SSH and rnsh and now also renders on the panel; background colour, inverse video and underline are not rendered by the panel driver yet and are the next gap if a TUI needs them. Remaining open work elsewhere is unchanged from entry 84: the clock ladder edge parked by the operator, the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path that failed in entry 69, the `ERAL` allow-list persistence check, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, and the README's untested-on-this-board items. The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- Cargo.lock
+- THIRD_PARTY.md
+- kernel/Cargo.toml
+- kernel/src/drivers/panelterm.rs
+- kernel/src/session.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

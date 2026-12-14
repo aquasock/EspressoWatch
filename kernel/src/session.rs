@@ -428,8 +428,8 @@ impl SessionChannel {
         }
         match self.kind {
             ChannelKind::Panel => (
-                crate::drivers::st7789::GRID_COLS as u16,
-                crate::drivers::st7789::TEXT_ROWS as u16,
+                crate::drivers::fb::TEXT_COLS as u16,
+                crate::drivers::fb::TEXT_ROWS as u16,
             ),
             _ => (0, 0),
         }

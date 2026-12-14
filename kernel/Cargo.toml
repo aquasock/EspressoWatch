@@ -129,6 +129,12 @@ smoltcp = { version = "0.12.0", default-features = false, features = [
     "socket-icmp",
 ] }
 
+# Terminal emulator for the panel console (panelterm.rs): pure no_std + alloc
+# terminal parser and screen model. Default-features=false drops its optional
+# std dependency.
+vt100 = { version = "0.18.1", default-features = false }
+
+
 # --- Criptografía para SSH (drivers::ssh, Fase 7+): crates AUDITADAS no_std --
 # ACTIVAS desde el PASO 1 (de-riesgo): las ejercita `ssh::crypto_smoke::smoke()`
 # para forzar el enlazado y confirmar compat no_std/xtensa (esp-hal 0.23, target

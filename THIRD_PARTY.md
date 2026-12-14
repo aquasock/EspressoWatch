@@ -75,6 +75,16 @@ modified by this project.
 The TCP/IP stack is `smoltcp`, dual-licensed `0BSD` / `MIT` / `Apache-2.0` at the
 maintainer's option. `0BSD` and `MIT` are GPL-compatible.
 
+## Terminal emulator
+
+`vt100` 0.18.1 and its dependencies (`vte` 0.15, `itoa`, `unicode-width`,
+`arrayvec`) provide the standard terminal parser and screen model used by the
+panel console.
+
+- `vt100`: MIT (https://github.com/doy/vt100-rust)
+- `vte`: Apache-2.0 OR MIT (https://github.com/alacritty/vte)
+- `itoa`, `unicode-width`, `arrayvec`: MIT OR Apache-2.0
+
 ## Lumen typeface (SIL OFL 1.1)
 
 The panel font in `kernel/src/drivers/font_lumen.rs` is a bitmap table derived
