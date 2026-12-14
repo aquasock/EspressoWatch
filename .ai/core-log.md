@@ -1633,3 +1633,66 @@ The keyboard is usable, and the next step on this path is to find the start dela
 - User Test: NOT RUN
 
 ---
+
+## 53 COMMIT Unreleased 2026-12-13T20:08:43-07:00
+
+#### Coming From:
+
+Unreleased 758b091
+
+#### Purpose:
+
+Establish what does and does not cause the delay between boot and the first keystroke, and fix any handshake defect found on the way.
+
+#### Outcome:
+
+Wi-Fi was ruled out as the cause by removing it rather than arguing about it: the net task was given a compile-time flag that never starts the station at all, so nothing associates and no DHCP, NTP or SSH traffic touches the radio, and the app image fell from 2608 KB to 2040 KB because the whole unreachable stack was eliminated. The symptom was identical with the station never started -- link up, handshake runs, zero notifications -- so coexistence arbitration is not the cause and the `coex` feature enabled in the previous cycle is neither blamed nor credited here. Two genuine defects were found while measuring. `service()` had no `MtuSent` arm at all, so the two-second stall watchdog fired, set the step, and the match dropped into no arm and sent nothing, leaving the handshake parked at `att_step` 1 for twelve consecutive seconds. Separately, `0x0A` Attribute Not Found was treated as fatal, but during a CCCD descriptor scan that status is how the scan ends, so the error reset discovery to Idle and restarted it from the MTU exchange, looping for as long as the link lived and finding then discarding eight CCCDs on every pass. `ble_peer` was added to expose the address from Connection Complete, because `ble_last_addr` reports the last advertiser seen and was mistaken for the connected peer during this session -- a different device entirely -- and that misread was recorded rather than quietly dropped. Neither fix explained the delay: `att_mtu` stayed 23, meaning the MTU exchange never completed, and notifications stayed at zero. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at fifty-three of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values.
+
+#### Next Steps:
+
+The remaining contradiction was that the state machine advanced through services and characteristics while the MTU exchange appeared never to complete, which should not be possible, so the next step was to instrument the peer side rather than the parser: log the first dozen names seen after boot, count reports that carry a name at all against reports that match, and expose whether a match is sitting in `TARGET` unconsumed. That instrumentation is what the following entry used, and it is the reason the cause was found at all; it should be kept until the fix is confirmed on hardware, then reduced to the counters that answer the delay question directly.
+
+#### Files Modified:
+
+- kernel/src/drivers/att.rs
+- kernel/src/drivers/ble_hci.rs
+- kernel/src/drivers/wifi.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---
+
+## 54 COMMIT Unreleased 2026-12-13T20:08:43-07:00
+
+#### Coming From:
+
+Unreleased 6bc34d8
+
+#### Purpose:
+
+Fix the delay between boot and the first keystroke after the instrumentation showed the keyboard was never matched during the boot window.
+
+#### Outcome:
+
+The delay is explained and the fix is in, with one verification gap that is stated below rather than papered over. Two independent defects were responsible and neither was the link. The scan was passive, and a BLE HID keyboard carries its name in the scan response, which only an active scan requests, so `name_matches("K06")` could never succeed during the ten-second boot window no matter how long it ran; the instrumentation made this unambiguous, reporting 274 named reports in the window with zero matches while the keyboard sat in pairing mode nearby. Separately the connect was gated on `STEP == Scanning`, so a match that arrived while the machine was in `ScanParamsPending` or `ScanEnablePending` was stored in `TARGET` and then cleared by the next attempt -- silently discarded. Attempts are one second long and each one begins with SetScanParams, so the machine is outside `Scanning` for a good part of every attempt, and ten attempts discarded the match ten times. A found target now connects regardless of scan phase and is consumed on use, so a failed link does not re-issue the command on every poll. On hardware with a power-cycled keyboard, so that it was actually advertising, the keyboard connected and subscribed in 7384 ms on scan 6, inside the boot window, and 53 subsequent keystrokes were taken with none dropped; the operator's own typing produced `panel_keys_taken` 2 with `panel_bytes_fed` growing 57 to 59. The cadence was left exactly as specified -- ten seconds of continuous scanning at boot, then one scan per fifteen seconds to protect the shared radio -- and only the scan kind changed, which uses the same interval and window and therefore the same duty cycle. Two measurement traps were closed because they had already produced a wrong reading: `FIRST_KEY_MS` and the notification counter are zeroed by `begin()` on every re-handshake, so both read 0 on a keyboard that had delivered 53 keys, and `first_key_ever_ms` is now per boot and never cleared. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at fifty-four of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values.
+
+#### Next Steps:
+
+One confirmation run remains and it is blocked by the keyboard rather than by the code. The last attempt at it recorded `names=336, match=0` over forty-five seconds and `ble seen` did not list the K06 at any signal strength, so the keyboard was not advertising and no timing measurement from that run means anything; a BLE keyboard stops advertising entirely while it holds a link to another host, which also explains the operator's observation that it takes more than ten seconds to drop a stale link after the watch reboots. The run must be repeated with the keyboard power-cycled and not connected to any other host, and the acceptance criterion is the `[ble] keyboard connected and subscribed in ...` line landing inside the ten-second boot window followed by keystrokes on the glass. If that line still lands after the boot window, the next instrument is a log of the connect command and the Connection Complete event with timestamps, since the remaining suspect is the controller's own connection establishment rather than discovery.
+
+#### Files Modified:
+
+- kernel/src/drivers/att.rs
+- kernel/src/drivers/ble_hci.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
