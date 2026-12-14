@@ -296,3 +296,33 @@ The bottom-right button now carries the first label; the other two bottom-strip 
 - User Test: PASS
 
 ---
+
+## 10 COMMIT Unreleased 2026-12-14T14:10:18-07:00
+
+#### Coming From:
+
+Unreleased 503b796
+
+#### Purpose:
+
+Label the remaining two bottom-strip buttons "Next" and "Enter" and relabel the right one from "Ctrl+C" to "Quit", all at 2x bright green.
+
+#### Outcome:
+
+`kernel/src/drivers/margins.rs` now holds `BTN_LABELS: [&str; 3] = ["Next", "Enter", "Quit"]` instead of the single \"Ctrl+C\" constant, and `label_origin(slot)` and `label_pixel(slot, x, y)` take the slot index so each of the three bottom-strip buttons composes its own centred 2x Lumen text over its dark grey face, still gated on `COL_FILL` so ink never overlaps the violet border. Widths at 2x are 56 px for Next, 70 px for Enter and 56 px for Quit, all inside the 106/107-pixel button faces. Release build passed with image 2,892,784 bytes, sha256 `8191bd358b2dbb91e426b9807954a1a3da2d19b76ee7b73e953fae115e26666e`, flashed at `0x20000` with the hash verified; the watch rebooted and answered over rnsh (`up 0:00:30`). The operator looked at the glass and reported the labels looked good and passed. README's display bullet and reference record DEV-011 (title, statement and verification revision) were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry ten of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+All three bottom-strip buttons now carry labels; the two side columns of labels (sideways text in TinyDesk's style), touch hit-testing for the buttons and the top status strip remain in the margin design from TinyDesk's `display.c`, `edges.h` and `statusbar.c`. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running this image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/drivers/margins.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
