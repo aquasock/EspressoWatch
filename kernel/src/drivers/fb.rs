@@ -99,7 +99,7 @@ pub fn init() -> KResult<()> {
         return Ok(());
     }
 
-    let layout = core::alloc::Layout::from_size_align(FB_BYTES, 4)
+    let layout = core::alloc::Layout::from_size_align(FB_BYTES, 64)
         .map_err(|_| KError::InvalidArgument)?;
     // Zeroed, so the first frame is black rather than whatever was there.
     let base = unsafe { alloc::alloc::alloc_zeroed(layout) };
@@ -367,19 +367,16 @@ pub const TEXT_ROWS: usize = FB_HEIGHT / crate::drivers::font_lumen::FONT_CELL_H
 
 /// Sends the frame to the panel. No-op if there is no frame or no panel.
 pub fn present() -> KResult<()> {
-    let sent = with_pixels_ref(|p| crate::drivers::co5300::present(p));
-    match sent {
-        Some(Ok(())) => {
-            PRESENTS.fetch_add(1, Ordering::Relaxed);
-            Ok(())
-        }
-        Some(Err(_)) => Err(KError::IoError),
-        None => Err(KError::NotSupported),
-    }
+    present_band(0, FB_HEIGHT)
 }
 
+/// Sends `h_px` rows starting at pixel row `y_px` to the panel.
+///
+/// The controller window is set to just that band, so a change to a few text
+/// rows costs a fraction of a full-frame push. This is what lets the console
+/// present only the rows whose content changed.
 pub fn present_band(y_px: usize, h_px: usize) -> KResult<()> {
-    let sent = with_pixels_ref(|p| crate::drivers::co5300::present_band(p, y_px, h_px));
+    let sent = with_pixels(|p| crate::drivers::co5300::present_band(p, y_px, h_px));
     match sent {
         Some(Ok(())) => {
             PRESENTS.fetch_add(1, Ordering::Relaxed);

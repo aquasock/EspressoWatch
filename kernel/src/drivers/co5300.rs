@@ -30,9 +30,10 @@
 
 use esp_println::println;
 use esp_hal::delay::Delay;
+use esp_hal::dma::{DmaDescriptor, DmaError, DmaTxBuf, DmaTxBuffer, EmptyBuf};
 use esp_hal::gpio::Output;
 use esp_hal::peripherals::SPI3;
-use esp_hal::spi::master::{Address, Command, Config, Spi};
+use esp_hal::spi::master::{Address, Command, Config, Spi, SpiDma};
 use esp_hal::spi::DataMode;
 use esp_hal::time::RateExtU32;
 use esp_hal::Blocking;
@@ -69,18 +70,69 @@ const CMD_PIXELS: u16 = 0x32;
 const CMD_RAMWR: u16 = 0x2C;
 const ADDR_RAMWR: u32 = 0x002C_00;
 
-/// Bytes handed to the peripheral in one transfer.
+/// Bytes handed to the peripheral in one DMA transfer.
 ///
-/// This is the hardware FIFO width on the ESP32-S3; `half_duplex_write` returns
-/// `FifoSizeExeeded` above it. A frame is therefore 4,000 transfers of 64 bytes,
-/// which is why the whole stream is kept inside a single chip-select window: the
-/// controller continues writing at its current position while select stays low,
-/// and re-issuing the pixel opcode would restart it at the window origin.
-const CHUNK: usize = 64;
+/// The maximum single GDMA transfer is 32736 bytes, and the engine reads each
+/// chunk after it has been staged into DRAM (internal SRAM): a direct DMA from
+/// the PSRAM framebuffer hangs on this board. 16000 bytes makes a full 320x400
+/// frame 16 transfers where the old FIFO path took 4,000.
+const DMA_CHUNK: usize = 16_000;
 
-static BUS: Mutex<Option<Spi<'static, Blocking>>> = Mutex::new(None);
+/// Enough descriptors for one `DMA_CHUNK` buffer. A descriptor covers at most
+/// 4095 bytes for a transmit buffer, so 16000 bytes need 4; the rest is margin.
+const DMA_TX_DESCS_LEN: usize = 10;
+
+/// Descriptor storage for the transmit DMA buffer, in internal DRAM as GDMA
+/// requires.
+static mut DMA_TX_DESCS: [DmaDescriptor; DMA_TX_DESCS_LEN] =
+    [DmaDescriptor::EMPTY; DMA_TX_DESCS_LEN];
+
+/// Scratch for register payloads, which live in flash or on the stack and so
+/// cannot be pointed at a DMA engine.
+const REG_BUF_LEN: usize = 64;
+static mut REG_BUF: [u8; REG_BUF_LEN] = [0; REG_BUF_LEN];
+
+/// DRAM staging buffer for pixel chunks: GDMA reads this directly.
+static mut PIXEL_STAGE: [u8; DMA_CHUNK] = [0; DMA_CHUNK];
+
+static BUS: Mutex<Option<SpiDma<'static, Blocking>>> = Mutex::new(None);
 static CS: Mutex<Option<Output<'static>>> = Mutex::new(None);
 static RST: Mutex<Option<Output<'static>>> = Mutex::new(None);
+
+/// Builds a DMA transmit buffer over `len` bytes at `ptr`.
+///
+/// The descriptor array is a single static block reused under the BUS lock:
+/// only one transfer is ever in flight, and `DmaTxBuf::new` reinitialises the
+/// descriptors each time.
+fn dma_tx_buf_raw(ptr: *mut u8, len: usize) -> Result<DmaTxBuf, esp_hal::spi::Error> {
+    unsafe {
+        let descs = core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(DMA_TX_DESCS) as *mut DmaDescriptor,
+            DMA_TX_DESCS_LEN,
+        );
+        let buf = core::slice::from_raw_parts_mut(ptr, len);
+        DmaTxBuf::new(descs, buf).map_err(|e| esp_hal::spi::Error::from(DmaError::from(e)))
+    }
+}
+
+/// Runs one DMA half-duplex transfer and hands the bus back.
+fn dma_half_duplex(
+    bus: SpiDma<'static, Blocking>,
+    data_mode: DataMode,
+    cmd: Command,
+    addr: Address,
+    dummy: u8,
+    len: usize,
+    tx: impl DmaTxBuffer,
+) -> Result<SpiDma<'static, Blocking>, (esp_hal::spi::Error, SpiDma<'static, Blocking>)> {
+    match bus.half_duplex_write(data_mode, cmd, addr, dummy, len, tx) {
+        Ok(transfer) => {
+            let (bus, _buf) = transfer.wait();
+            Ok(bus)
+        }
+        Err((e, bus, _buf)) => Err((e, bus)),
+    }
+}
 
 /// Builds the bus and claims the pins. Does not touch the controller.
 pub fn init<SCK, D0, D1, D2, D3, CSP, RSTP>(
@@ -92,6 +144,7 @@ pub fn init<SCK, D0, D1, D2, D3, CSP, RSTP>(
     d3: D3,
     cs: CSP,
     rst: RSTP,
+    dma: esp_hal::dma::DmaChannel0,
 ) -> Result<(), esp_hal::spi::master::ConfigError>
 where
     SCK: esp_hal::peripheral::Peripheral + 'static,
@@ -124,7 +177,8 @@ where
         // produces nothing at all, and the controller reports nothing either.
         .with_sio1(d1)
         .with_sio2(d2)
-        .with_sio3(d3);
+        .with_sio3(d3)
+        .with_dma(dma);
 
     *CS.lock() = Some(Output::new(cs, esp_hal::gpio::Level::High));
     *RST.lock() = Some(Output::new(rst, esp_hal::gpio::Level::High));
@@ -162,15 +216,39 @@ fn cs_low() {
 fn reg_write(reg: u8, data: &[u8]) -> Result<(), esp_hal::spi::Error> {
     let cmd = Command::_8Bit(CMD_WRITE, DataMode::Single);
     let addr = Address::_24Bit((reg as u32) << 8, DataMode::Single);
+
     let mut guard = BUS.lock();
-    let bus = match guard.as_mut() {
+    let mut bus = match guard.take() {
         Some(b) => b,
         None => return Ok(()),
     };
+
+    // Register payloads come from flash or the stack, which DMA cannot read; copy
+    // them into a static DRAM scratch buffer first.
+    let len = core::cmp::min(data.len(), REG_BUF_LEN);
+    let ptr = core::ptr::addr_of_mut!(REG_BUF) as *mut u8;
+    for (i, &b) in data.iter().take(len).enumerate() {
+        unsafe { *ptr.add(i) = b };
+    }
+
+    let mut err: Option<esp_hal::spi::Error> = None;
     cs_low();
-    let r = bus.half_duplex_write(DataMode::Single, cmd, addr, 0, data);
+    match dma_tx_buf_raw(ptr, len) {
+        Ok(tx) => match dma_half_duplex(bus, DataMode::Single, cmd, addr, 0, len, tx) {
+            Ok(b) => bus = b,
+            Err((e, b)) => {
+                bus = b;
+                err = Some(e);
+            }
+        },
+        Err(e) => err = Some(e),
+    }
     cs_high();
-    r
+    *guard = Some(bus);
+    match err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// Drives the reset pulse the controller expects.
@@ -267,14 +345,23 @@ fn ramwr_enter() -> Result<(), esp_hal::spi::Error> {
     // of the pixel path at once.
     let cmd = Command::_8Bit(CMD_RAMWR, DataMode::Single);
     let mut guard = BUS.lock();
-    let bus = match guard.as_mut() {
+    let bus = match guard.take() {
         Some(b) => b,
         None => return Ok(()),
     };
     cs_low();
-    let r = bus.half_duplex_write(DataMode::Single, cmd, Address::None, 0, &[]);
+    let r = dma_half_duplex(bus, DataMode::Single, cmd, Address::None, 0, 0, EmptyBuf);
     cs_high();
-    r
+    match r {
+        Ok(bus) => {
+            *guard = Some(bus);
+            Ok(())
+        }
+        Err((e, bus)) => {
+            *guard = Some(bus);
+            Err(e)
+        }
+    }
 }
 
 /// Dumps the SPI3 peripheral and the panel pins' routing, because "every write
@@ -348,7 +435,7 @@ pub fn dump_routing() {
 /// The payload is given to the peripheral as plain RGB565 bytes and the
 /// peripheral splits each one into its two nibbles across the four lanes, which
 /// is the same transformation `quad_byte` does by hand.
-pub fn present(buf: &[u8]) -> Result<(), esp_hal::spi::Error> {
+pub fn present(buf: &mut [u8]) -> Result<(), esp_hal::spi::Error> {
     present_band(buf, 0, DRAW_H as usize)
 }
 
@@ -358,7 +445,14 @@ pub fn present(buf: &[u8]) -> Result<(), esp_hal::spi::Error> {
 /// rows cross the bus. The caller passes the whole framebuffer; the offset
 /// arithmetic lives here because this is where the row layout and the window
 /// geometry belong.
-pub fn present_band(buf: &[u8], y: usize, h: usize) -> Result<(), esp_hal::spi::Error> {
+///
+/// The payload is copied a chunk at a time into a DRAM staging buffer and sent
+/// by DMA, in chunks of `DMA_CHUNK`. The controller sees one continuous pixel
+/// stream because the chip-select stays low across the whole band. Staging is
+/// deliberate: a `DmaTxBuf` pointing straight at the PSRAM framebuffer hangs on
+/// this board (measured during DMA bring-up), while the same engine driving
+/// DRAM completes reliably.
+pub fn present_band(buf: &mut [u8], y: usize, h: usize) -> Result<(), esp_hal::spi::Error> {
     let row_bytes = (DRAW_W as usize) * 2;
     let full = row_bytes * (DRAW_H as usize);
     if buf.len() < full {
@@ -374,46 +468,70 @@ pub fn present_band(buf: &[u8], y: usize, h: usize) -> Result<(), esp_hal::spi::
     set_window(ORIGIN_X, ORIGIN_Y + y as u16, DRAW_W, h as u16)?;
 
     let mut guard = BUS.lock();
-    let bus = match guard.as_mut() {
+    let mut bus = match guard.take() {
         Some(b) => b,
         None => return Ok(()),
     };
 
-    // One chip-select window for the opcode and every byte of pixel data. A
-    // select edge is end-of-burst to this controller.
+    let mut err: Option<esp_hal::spi::Error> = None;
     cs_low();
 
-    let open = bus.half_duplex_write(
+    match dma_half_duplex(
+        bus,
         DataMode::Single,
         Command::_8Bit(CMD_PIXELS, DataMode::Single),
         Address::_24Bit(ADDR_RAMWR, DataMode::Single),
         0,
-        &[],
-    );
-    if let Err(e) = open {
-        cs_high();
-        return Err(e);
+        0,
+        EmptyBuf,
+    ) {
+        Ok(b) => bus = b,
+        Err((e, b)) => {
+            bus = b;
+            err = Some(e);
+        }
     }
 
-    let mut sent = 0usize;
-    while sent < want {
-        let n = core::cmp::min(CHUNK, want - sent);
-        let r = bus.half_duplex_write(
-            DataMode::Quad,
-            Command::None,
-            Address::None,
-            0,
-            &buf[start + sent..start + sent + n],
-        );
-        if let Err(e) = r {
-            cs_high();
-            return Err(e);
+    if err.is_none() {
+        let mut sent = 0usize;
+        while sent < want {
+            let n = core::cmp::min(DMA_CHUNK, want - sent);
+            let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
+            unsafe {
+                core::ptr::copy_nonoverlapping(buf.as_ptr().add(start + sent), stage, n);
+            }
+            match dma_tx_buf_raw(stage, n) {
+                Ok(tx) => match dma_half_duplex(
+                    bus,
+                    DataMode::Quad,
+                    Command::None,
+                    Address::None,
+                    0,
+                    n,
+                    tx,
+                ) {
+                    Ok(b) => bus = b,
+                    Err((e, b)) => {
+                        bus = b;
+                        err = Some(e);
+                        break;
+                    }
+                },
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+            sent += n;
         }
-        sent += n;
     }
 
     cs_high();
-    Ok(())
+    *guard = Some(bus);
+    match err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// Whether the bus was claimed, which is what `present` needs to do anything.

@@ -514,6 +514,7 @@ fn main() -> ! {
             peripherals.GPIO45,
             peripherals.GPIO41,
             peripherals.GPIO37,
+            peripherals.DMA_CH0,
         ) {
             Ok(()) => {
                 match drivers::co5300::bring_up() {

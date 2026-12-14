@@ -2431,3 +2431,36 @@ None.
 - User Test: PASS
 
 ---
+
+## 78 COMMIT Unreleased 2026-12-14T09:34:44-07:00
+
+#### Coming From:
+
+Unreleased 39ee735
+
+#### Purpose:
+
+Put the panel's pixel present path on DMA, the first step of the display speed-up plan before a shared framebuffer mapping.
+
+#### Outcome:
+
+The CO5300 pixel path now transfers by DMA and a full-frame present dropped from 43 to 44 ms to 32 to 33 ms on the watch. `kernel/src/drivers/co5300.rs` was converted from blocking `Spi<'static, Blocking>` to `SpiDma<'static, Blocking>` on GDMA channel 0 (passed from `kernel/src/main.rs` as `peripherals.DMA_CH0`), with register writes and pixel payloads using `DmaTxBuf` over a static descriptor array and a single `dma_half_duplex` helper that hands the bus back on every path. `kernel/src/drivers/fb.rs` now allocates the framebuffer 64-byte aligned and calls `co5300::present` and `present_band` through `with_pixels` mutable access. Direct DMA from the PSRAM framebuffer was tried first and hung on this board inside the first DMA completion wait, even for a single-descriptor 4000-byte chunk and with 64-byte external burst config and alignment; the diagnostic prints showed `txbuf ok` then no chunk completion, while the same engine driving a DRAM buffer completed every transfer. The implementation therefore copies each 16 KB chunk from PSRAM into a static DRAM staging buffer (`PIXEL_STAGE`) and DMAs from that, 16 chunks for a full 320x400 frame instead of the old 4,000 64-byte FIFO writes. Boot logs over serial after the change showed the panel initialising, the console redrawing through the new path and the shell prompt appearing; rnsh over Wi-Fi answered; fbtest reported 400 rows drawn in 54 to 56 ms and presented in 32 to 33 ms (previously presented in 43 to 44 ms), and `/proc/panel` showed the console rendering with 42 rows drawn and 2 present bands at boot. The build passed with no new warnings, the host suite is 634 of 634 with one skipped, and the image is 2683808 bytes at 63.99 percent of the slot with sha256 `2e198b4c85ccc417dbe6e15c6ed569c52da47bca2caf18f7368e941a79062c6f`, written at `0x20000` with esptool reporting a verified hash. The operator has not yet looked at the glass or typed on the keyboard with this build, so User Test is NOT RUN; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as seventy-eight of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The next display step is the shared framebuffer mapping for userland (Phase 2): expose the framebuffer to a process and add a band-present ioctl so an animator can draw directly and push only dirty regions, with the framebuffer generation guard still protecting the console's shadow. Direct PSRAM DMA is recorded as hanging on this board, so any later attempt to remove the DRAM staging copy should start from that observation rather than repeating it. Remaining open work elsewhere is unchanged from entry 77: the clock ladder edge where GPS loses its fix long enough for SNTP to reclaim it (operator parked it), the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, the CST9217 touch controller, the unused edge strips of the glass, and the README's untested-on-this-board items. The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix, Sideband's identity allowed (`allow_mode: list`) and the DMA present path active; the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- kernel/src/drivers/co5300.rs
+- kernel/src/drivers/fb.rs
+- kernel/src/main.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
