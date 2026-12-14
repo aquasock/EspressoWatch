@@ -125,7 +125,23 @@ pub fn start_scan() -> KResult<()> {
     let r = send(
         &mut conn,
         LeSetScanParams::new(
-            LeScanKind::Passive,
+            // Active, not passive. A BLE HID keyboard puts its flags in the
+            // advertising packet and its name -- "K06 BLE Keyboard" -- in the scan
+            // response, which only an active scan asks for. Under passive scanning
+            // `name_matches` therefore never matched, the ten attempts of the boot
+            // window all came back empty, and the watch dropped to its
+            // fifteen-second pacing: that is the minute-long delay between boot and
+            // the first keystroke reaching the console. The link was never the
+            // problem.
+            //
+            // This is the scan kind, not the cadence. The interval and window below
+            // are unchanged, so the duty cycle -- and with it the airtime argument
+            // in `WATCH_RETRY_MS` -- is exactly as it was. Active only asks the
+            // advertiser to send its scan response during the window already open.
+            // It is applied to every scan rather than just the boot window, because
+            // a passive retry would fail for the same reason a passive boot scan
+            // failed, and the keyboard would only ever be found by luck.
+            LeScanKind::Active,
             Duration::<10_000>::from_u16(0x0010), // 10 ms interval, 625 us units
             Duration::<10_000>::from_u16(0x0010), // 10 ms window: continuous
             AddrKind::PUBLIC,
@@ -231,14 +247,18 @@ pub fn poll() -> usize {
         if now.saturating_sub(last) >= 1_000 && now < 90_000 {
             LAST_REPORT_MS.store(now, Ordering::Release);
             esp_println::println!(
-                "[hci] t={}ms reads={} empty={} noconn={} acl={} ntf={} step={}",
+                "[hci] t={}ms reads={} empty={} noconn={} acl={} ntf={} step={} scans={} names={} match={} tgt={}",
                 now,
                 HCI_READS.load(Ordering::Relaxed),
                 HCI_EMPTY.load(Ordering::Relaxed),
                 NO_CONNECTOR.load(Ordering::Relaxed),
                 acl_to_att_count(),
                 crate::drivers::att::notification_count(),
-                *STEP.lock() as u8
+                *STEP.lock() as u8,
+                WATCH_SCANS.load(Ordering::Relaxed),
+                NAME_HITS.load(Ordering::Relaxed),
+                MATCH_HITS.load(Ordering::Relaxed),
+                if TARGET.lock().is_some() { 1 } else { 0 }
             );
         }
     }
@@ -376,9 +396,24 @@ pub fn poll() -> usize {
 
     // A watch that has found its device stops scanning and connects. Done after
     // the drain so the last reports of this pass are already accounted for.
-    if WATCH_ON.load(Ordering::Acquire) && *STEP.lock() == Step::Scanning {
+    //
+    // The gate here used to be `STEP == Scanning`, which quietly discarded most
+    // matches. Attempts are one second long and each one begins by issuing
+    // SetScanParams, so the machine spends a good part of every attempt in
+    // `ScanParamsPending` and `ScanEnablePending` rather than in `Scanning`. An
+    // advertising report that matched during that round trip set `TARGET`, the
+    // block below never ran because the step was not `Scanning`, and the next
+    // attempt cleared `TARGET` at `begin_watch_attempt` -- so the match was
+    // thrown away and the keyboard stayed unfound. Ten attempts, ten discards,
+    // and the ten-second boot window reported that no keyboard was present while
+    // its own counters had just seen the match. What matters is whether a target
+    // is known and a link is not up, not which scan phase we happen to be in.
+    if WATCH_ON.load(Ordering::Acquire) && handle().is_none() {
         let target = *TARGET.lock();
         if let Some(addr) = target {
+            // Consume the match: one connect per sighting, so a link that fails
+            // to establish does not re-issue the command on every poll.
+            *TARGET.lock() = None;
             WATCH_CONNECTS.fetch_add(1, Ordering::Relaxed);
             *PEER.lock() = Some((addr, 0));
             // The disable goes out on the connector already held -- calling
@@ -391,6 +426,9 @@ pub fn poll() -> usize {
             put_connector(conn);
             return consumed;
         }
+    }
+
+    if WATCH_ON.load(Ordering::Acquire) && *STEP.lock() == Step::Scanning {
 
         // The attempt's window is over and nothing matched. Nothing used to end
         // it, so the first watch after boot scanned until a keyboard appeared --
@@ -440,10 +478,14 @@ fn note_event(ev: &bt_hci::event::Event<'_>) {
                     // A matching advertisement during a watch becomes the
                     // connection target, so the scan can be stopped as soon as
                     // the right device is seen rather than running its term.
-                    if WATCH_ON.load(Ordering::Acquire) && TARGET.lock().is_none() {
+                    if WATCH_ON.load(Ordering::Acquire) {
                         if let Some(nm) = adv_name(rep.data) {
+                            NAME_HITS.fetch_add(1, Ordering::Relaxed);
                             if name_matches(nm) {
-                                *TARGET.lock() = Some(a);
+                                MATCH_HITS.fetch_add(1, Ordering::Relaxed);
+                                if TARGET.lock().is_none() {
+                                    *TARGET.lock() = Some(a);
+                                }
                             }
                         }
                     }
@@ -633,6 +675,18 @@ static NEXT_ATTEMPT_MS: AtomicU32 = AtomicU32::new(0);
 static WATCH_SCANS: AtomicU32 = AtomicU32::new(0);
 static WATCH_CONNECTS: AtomicU32 = AtomicU32::new(0);
 
+/// Advertising reports that carried a name at all (AD type 0x08 or 0x09).
+///
+/// The boot window failed ten times in a row while the operator watched the
+/// keyboard sit in pairing mode six feet away, and there was no way to tell
+/// "the name never arrived" from "the name arrived and matched badly". Active
+/// scanning was added for the first of those; this counts it.
+static NAME_HITS: AtomicU32 = AtomicU32::new(0);
+
+/// Reports whose name satisfied `name_matches`. Should equal `WATCH_CONNECTS`
+/// for a watch that is working.
+static MATCH_HITS: AtomicU32 = AtomicU32::new(0);
+
 /// How long one watch attempt scans, and how long it then stays off the air.
 ///
 /// These are airtime figures, not politeness. Wi-Fi and BLE share this chip's
@@ -787,6 +841,20 @@ fn note_peer(addr: [u8; 6], rssi: i8, data: &[u8]) {
         if let Some(n) = adv_name(data) {
             name_len = core::cmp::min(n.len(), name.len());
             name[..name_len].copy_from_slice(&n[..name_len]);
+        }
+        // Print the first handful of distinct names seen after boot, so the boot
+        // window can be asked directly whether the keyboard was advertising at
+        // all rather than inferred from a match count of zero.
+        {
+            static NAMES_PRINTED: AtomicU32 = AtomicU32::new(0);
+            if name_len != 0 && now_ms() < 15_000 && NAMES_PRINTED.load(Ordering::Relaxed) < 12 {
+                NAMES_PRINTED.fetch_add(1, Ordering::Relaxed);
+                esp_println::println!(
+                    "[scan] name t={}ms {:02X}:{:02X}.. {}",
+                    now_ms(), addr[5], addr[4],
+                    core::str::from_utf8(&name[..name_len]).unwrap_or("<non-utf8>")
+                );
+            }
         }
         seen[i] = Some(Seen { addr, rssi, name, name_len });
         SEEN_COUNT.fetch_add(1, Ordering::Relaxed);

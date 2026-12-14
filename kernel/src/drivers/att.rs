@@ -189,6 +189,10 @@ pub fn render() -> alloc::string::String {
     // The key ring, which had no line here at all: a full ring dropped
     // keystrokes and nothing anywhere said so.
     out.push_str(&alloc::format!(
+        "first_key_ever_ms: {}\n",
+        first_key_ever_ms()
+    ));
+    out.push_str(&alloc::format!(
         "hid_keys_pending: {}\nhid_keys_taken: {}\nhid_keys_dropped: {}\nhid_key_ring: {}\nhid_keys_escaped: {}\nhid_keys_control: {}\n",
         keys_pending(),
         keys_taken(),
@@ -772,9 +776,29 @@ fn note_report(payload: &[u8]) {
 /// delay is here, in the radio or the peer.
 static FIRST_KEY_MS: AtomicU32 = AtomicU32::new(0);
 
+/// Uptime of the first key since boot, never cleared.
+///
+/// `FIRST_KEY_MS` above is per-handshake: `begin()` resets it, because the
+/// question it answers is "how long after this subscription did the first
+/// character arrive". That made it useless for the question actually being asked
+/// during the delay investigation -- "how long after boot did typing start
+/// working" -- since a mid-session re-handshake zeroed it. It was read as 0 on a
+/// keyboard that had already delivered 53 keystrokes, which would have been
+/// reported as "no keys arriving" if the keystroke counter had not contradicted
+/// it. This one is set once and never written again.
+static FIRST_KEY_EVER_MS: AtomicU32 = AtomicU32::new(0);
+
 fn push_char(c: u8) {
+    let now = crate::arch::xtensa::timer::uptime_ms() as u32;
+    if FIRST_KEY_EVER_MS.load(Ordering::Relaxed) == 0 {
+        if FIRST_KEY_EVER_MS
+            .compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            esp_println::println!("[ble] FIRST KEY SINCE BOOT at uptime {} ms", now);
+        }
+    }
     if FIRST_KEY_MS.load(Ordering::Relaxed) == 0 {
-        let now = crate::arch::xtensa::timer::uptime_ms() as u32;
         if FIRST_KEY_MS
             .compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Relaxed)
             .is_ok()
@@ -788,6 +812,11 @@ fn push_char(c: u8) {
 /// Uptime of the first key, or 0 if none has arrived.
 pub fn first_key_ms() -> u32 {
     FIRST_KEY_MS.load(Ordering::Relaxed)
+}
+
+/// Uptime of the first key since boot, or 0 if none has arrived. Never reset.
+pub fn first_key_ever_ms() -> u32 {
+    FIRST_KEY_EVER_MS.load(Ordering::Relaxed)
 }
 
 /// Pushes several bytes as one unit.
