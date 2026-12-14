@@ -3119,3 +3119,33 @@ The operator can confirm the watch still boots with `/mnt/lfs` mounted and parti
 - User Test: NOT RUN
 
 ---
+
+## 99 COMMIT Unreleased 2026-12-14T11:42:10-07:00
+
+#### Coming From:
+
+Unreleased 679f62c
+
+#### Purpose:
+
+Record the operator's hardware acceptance of the LittleFS partition declaration from entry 98, which that entry left as `User Test: NOT RUN`.
+
+#### Outcome:
+
+The operator confirmed the watch looks and works the same with the regenerated partition table containing the `littlefs` row, which closes the acceptance for entry 98. No code changed in this cycle and no image was flashed; the watch is running the entry 96 app image with the regenerated partition table at `0x8000` declaring `littlefs` at `0x11000`/`0xf000` between `otadata` and `factory`. Entry 98 is superseded only in its User Test value by this entry, which records the operator's reported pass. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as ninety-nine of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `None` for Files Modified since no engineering file changed, and allowed Status values. The active log is now one entry short of the hundred-entry cap; the next cycle that writes an entry will first archive the log under `archived_logs`, clear the active log and add the handoff entry as number 1 per `.ai/core-syntax.md`.
+
+#### Next Steps:
+
+The LittleFS partition item is closed. The next cycle to write an entry must roll over the active log (archive under `archived_logs`, clear, handoff as entry 1) because entry 99 is the hundredth permitted. Remaining open work is unchanged from entries 97 and 98: the clock ladder edge parked by the operator, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, the upstream EspressoOS issue 21 follow-up awaiting the author's reply on the 4 MB pool and PID 1 reaping, and the README's untested-on-this-board items (coredumps, `passwd`/PBKDF2, `chroot`, `flock`, OTA slot switching, interactive `rnsh` on a pseudoterminal and job control over a pty). The watch is running the entry 96 image with the regenerated partition table, the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
