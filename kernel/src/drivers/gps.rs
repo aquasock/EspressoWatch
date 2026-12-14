@@ -369,22 +369,3 @@ pub fn last_fix() -> Option<(f64, f64)> {
     }
 }
 
-/// State for `/proc/net/rns`.
-pub fn render() -> String {
-    match *LAST.lock() {
-        Some(r) => {
-            let pos = match (r.latitude, r.longitude) {
-                (Some(a), Some(b)) => alloc::format!("{:.6},{:.6}", a, b),
-                _ => String::from("-"),
-            };
-            alloc::format!(
-                "gnss_fix: {}\ngnss_time: {}\ngnss_position: {}\ngnss_stale: {}\n",
-                if r.fix { "yes" } else { "no" },
-                r.unix_secs,
-                pos,
-                STALE.load(Ordering::Relaxed)
-            )
-        }
-        None => String::from("gnss_fix: unknown\ngnss_time: -\n"),
-    }
-}

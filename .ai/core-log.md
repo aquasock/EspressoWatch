@@ -2208,3 +2208,35 @@ The time system is complete and measured; what remains is small. First, `drivers
 - User Test: N/A
 
 ---
+
+## 71 COMMIT Unreleased 2026-12-14T07:42:36-07:00
+
+#### Coming From:
+
+Unreleased eede997
+
+#### Purpose:
+
+Retire the stale `drivers::gps` block from `/proc/net/rns`, which printed `gnss_fix: unknown` and `gnss_time: -` from the abandoned I2C-at-`0x10` path beside the working UART receiver, and verify the result on the watch.
+
+#### Outcome:
+
+`/proc/net/rns` now carries one GNSS state block, the one from `drivers::gnss`, and nothing from the retired I2C reader. `crate::drivers::gps::render()` was removed from the render chain in `kernel/src/drivers/rns/mod.rs` and the function itself was deleted from `kernel/src/drivers/gps.rs`; that module remains in the tree because `drivers::gnss` reuses its `checksum_ok` and `parse_rmc` and telemetry still calls its `last_fix`, though `last_fix` reads a cache only the uncalled `submit_time` populates. The README known-limits bullet was amended so it says the older I2C reader is retired and no longer prints a block rather than claiming it still shows `unknown` beside the real receiver. The build passed with no new warnings, the host suite is 626 of 626, and the image is 2669664 bytes, 63.65 percent of the 4 MB slot, with sha256 `2e35add5f30e99edd28cc7e79646573d93993e7685b84a54c5287016a463764a`, written at `0x20000` with esptool reporting a verified hash. The operator directed the agent to run the test on hardware rather than reporting it personally: the USB port enumerated as `/dev/ttyACM0` again, the board was already running the flashed image, and the console read back `cat /proc/net/rns` showing a single consecutive `gnss_*` block from `drivers::gnss` with `gnss_rail: 3.3V`, `gnss_port: 38400 8N1`, `gnss_bytes: 40871`, `gnss_sentences: 713`, `gnss_bad: 1`, `gnss_rx_errors: 0`, `gnss_time: 1797259343`, `gnss_age: 0s`, `gnss_fix: yes`, `gnss_sats: 12`, `gnss_submits: 38`, `gnss_refused: 0`, `gnss_stale: 0`, `gnss_overflow: 0`, `gnss_rmcs: 39`, `gnss_dropped: 0`, `gnss_no_time_yet: 0`, `gnss_peak_drain: 128` and `gnss_fifo_full: 0`; `gnss_fix` and `gnss_time` appeared once each and no `gnss_position` line appeared at all, which is the change under test. The clock was on `clock_source: gps_fix` at `clock_rank: 4` with `clock_now: 1797259342`, the RTC reported `rtc_present: yes`, `rtc_time: 1797259304`, `rtc_writes: 1`, SNTP reported `refused by clock (better source)`, and `date -u` read `Mon Dec 14 14:42:25 UTC 2026`; one `[sched] foreign stack` deferral line naming task `gnss` was also printed, which is the deferred-tick behavior the README documents rather than a new fault. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry: seventy-one of a permitted hundred entries, a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, only eligible source files under Files Modified, and allowed Status values with `User Test: NOT RUN` because the device check was run by the agent and the syntax reserves `PASS` for an operator's reported acceptance.
+
+#### Next Steps:
+
+The time system and its `/proc/net/rns` presentation are now clean, and the small adjacent gap is named rather than fixed: `drivers::rns::lxmf::telemetry_map` still obtains its position from `drivers::gps::last_fix`, whose cache the retired path never fills, so `SID_LOCATION` stays absent even with a live fix and should either move to the UART receiver's state or be dropped. Still open and untested is the ladder edge where GPS loses its fix long enough for SNTP to reclaim the clock, which cannot be forced on the bench without a sky-view schedule or a way to force a source down. The older gaps remain as README lists them: the CST9217 touch controller, the unused edge strips of the glass, and the Wi-Fi frame-loss measurement against the 15 s BLE scan pacing the operator decided to leave alone on 2026-12-13. The watch is running the image from this cycle with Wi-Fi up and the GNSS receiver at a fix; the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it intends to read because the USB-Serial-JTAG endpoint re-enumerates on resets.
+
+#### Files Modified:
+
+- kernel/src/drivers/gps.rs
+- kernel/src/drivers/rns/mod.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
