@@ -172,10 +172,11 @@ pub fn notification_count() -> u32 {
 
 pub fn render() -> alloc::string::String {
     let mut out = alloc::format!(
-        "att_step: {}\natt_mtu: {}\natt_notifications: {}\natt_unhandled: {}\natt_attributes: {}\natt_errors: {}\natt_last_error: 0x{:02x}\nhid_svc: 0x{:04x}..0x{:04x}\nhid_cccd_count: {}\nhid_cccd_first: 0x{:04x}\n",
+        "att_step: {}\natt_mtu: {}\natt_notifications: {}\nfirst_key_ms: {}\natt_unhandled: {}\natt_attributes: {}\natt_errors: {}\natt_last_error: 0x{:02x}\nhid_svc: 0x{:04x}..0x{:04x}\nhid_cccd_count: {}\nhid_cccd_first: 0x{:04x}\n",
         step_number(),
         mtu(),
         notification_count(),
+        first_key_ms(),
         UNHANDLED.load(Ordering::Relaxed),
         ATTRS.load(Ordering::Relaxed),
         ERRS.load(Ordering::Relaxed),
@@ -266,6 +267,7 @@ pub fn begin(conn: &mut esp_wifi::ble::controller::BleConnector<'static>, handle
 
 /// Abandons discovery. The link itself is left alone.
 pub fn reset() {
+    FIRST_KEY_MS.store(0, Ordering::Relaxed);
     *STEP.lock() = Step::Idle;
 }
 
@@ -634,8 +636,32 @@ fn note_report(payload: &[u8]) {
     prev.copy_from_slice(keys);
 }
 
+/// Uptime of the first character this driver ever delivered, or 0.
+///
+/// The link coming up, the ATT subscription completing and the first character
+/// arriving are three separate moments, and every mistaken diagnosis in this area
+/// has come from treating one as another. Reporting the third makes the chain
+/// measurable: close to the subscription timestamp means the keyboard is
+/// delivering and any delay is downstream in the console; much later means the
+/// delay is here, in the radio or the peer.
+static FIRST_KEY_MS: AtomicU32 = AtomicU32::new(0);
+
 fn push_char(c: u8) {
+    if FIRST_KEY_MS.load(Ordering::Relaxed) == 0 {
+        let now = crate::arch::xtensa::timer::uptime_ms() as u32;
+        if FIRST_KEY_MS
+            .compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            esp_println::println!("[ble] first key delivered at uptime {} ms", now);
+        }
+    }
     push_bytes(&[c]);
+}
+
+/// Uptime of the first key, or 0 if none has arrived.
+pub fn first_key_ms() -> u32 {
+    FIRST_KEY_MS.load(Ordering::Relaxed)
 }
 
 /// Pushes several bytes as one unit.

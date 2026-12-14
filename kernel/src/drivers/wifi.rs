@@ -691,6 +691,7 @@ pub fn net_task(_arg: usize) {
     // the duration and resume when this loop exits.
     crate::drivers::ble_hci::set_scan_suppressed(true);
 
+    let assoc_start = uptime_ms();
     let mut next_retry = uptime_ms().saturating_add(3_000);
     loop {
         let mut wcmds = Vec::new();
@@ -705,6 +706,14 @@ pub fn net_task(_arg: usize) {
         let _ = crate::drivers::ble_hci::poll();
 
         if matches!(controller.is_connected(), Ok(true)) {
+            // Association is the longest unexplained wait in the boot, and it
+            // runs before the console is useful. Timed here so a slow one can be
+            // named instead of inferred.
+            println!(
+                "[net] associated at uptime {} ms after {} ms of waiting",
+                uptime_ms(),
+                uptime_ms().saturating_sub(assoc_start)
+            );
             break;
         }
         if uptime_ms() >= next_retry {
