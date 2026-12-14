@@ -510,3 +510,34 @@ The arrow glyphs resolve through the shared lookup; entry 17 places them on the 
 - User Test: NOT RUN
 
 ---
+
+## 17 COMMIT Unreleased 2026-12-14T14:37:26-07:00
+
+#### Coming From:
+
+Unreleased f6b8524
+
+#### Purpose:
+
+Label the right-column margin buttons with the arrow keys -- blank, left, right, up, down from top to bottom -- drawn upright at 2x.
+
+#### Outcome:
+
+`kernel/src/drivers/margins.rs` replaced `RIGHT_LABELS` with `RIGHT_ARROWS: [Option<u16>; 5]` holding none, 0x2190, 0x2192, 0x2191 and 0x2193, and added `column_arrow_pixel` for the right column: the glyph resolves through `drivers::font::glyph` (landing in the custom `font_symbol` table), is drawn upright at 2x -- never rotated, since rotating an arrow changes which way it points -- centred horizontally in the face inset by the radius and raised a quarter of its height, the same raise the bottom labels get. The left column keeps its rotated clockwise ABCD labels; the shared lookup and face gating on `COL_FILL` are unchanged. Release build passed with image 2,893,408 bytes, sha256 `59cf5fce091c69c1be34f33d5d29eb882373edf286be5d7d1c2f3b31e12b92bb`, flashed at `0x20000` with the hash verified; the watch rebooted and answered over rnsh (`up 0:00:30`). The operator looked at the glass and reported the arrows looked good and passed. README's display bullet and reference records DEV-011 (statement, verification and quick-index entry) and DEV-012 (new record for the three glyph tables and the custom arrows, plus routing and quick-index entries) were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seventeen of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+All three margin groups now carry their intended labels -- Next/Enter/Quit on the bottom, rotated ABCD on the left, upright arrow keys on the right; touch hit-testing for the buttons and the top status strip remain in the margin design from TinyDesk's `display.c`, `edges.h` and `statusbar.c`. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running this image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/drivers/margins.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
