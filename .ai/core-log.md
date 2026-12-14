@@ -2528,3 +2528,33 @@ The operator should run `fbanim` and confirm the moving block renders correctly 
 - User Test: NOT RUN
 
 ---
+
+## 81 COMMIT Unreleased 2026-12-14T09:42:25-07:00
+
+#### Coming From:
+
+Unreleased 6b6956d
+
+#### Purpose:
+
+Record the operator's hardware acceptance of the shared framebuffer and band-present animation from entry 80, which that entry left as `User Test: NOT RUN`, and re-run the animation demo on request.
+
+#### Outcome:
+
+The operator confirmed the shared framebuffer build on the watch: the moving block rendered on the glass, and a keyboard key cleared the animation frame back to the console through the framebuffer generation guard, which closes the visual acceptance for entry 80. On request the demo was run again over rnsh with `fbanim 120`, which reported `mapped=true addr=0x3c4b0b00 320x400` and 120 frames in 188 ms (~638 fps), consistent with the 60-frame and 300-frame runs from entry 80. No code changed in this cycle and no image was flashed; the watch is running the entry 80 image with the shared framebuffer map, the band-present ioctl and DMA present path active. Entry 80 is superseded only in its User Test value by this entry, which records the operator's reported pass. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as eighty-one of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `None` for Files Modified since no engineering file changed, and allowed Status values.
+
+#### Next Steps:
+
+Phase 2 of the display plan (shared framebuffer mapping plus band-present animation) is accepted. Remaining display work is double-buffering only if tear-free animation is needed and the older items the README lists: the CST9217 touch controller and the unused edge strips of the glass. Remaining open work elsewhere is unchanged from entry 80: the clock ladder edge where GPS loses its fix long enough for SNTP to reclaim it (operator parked it), the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, and the README's untested-on-this-board items (coredumps, `passwd`/PBKDF2, `chroot`, `flock`, OTA slot switching, interactive `rnsh` on a pseudoterminal and job control over a pty). The watch is running the entry 80 image with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`), and the panel currently showing the last `fbanim` frame until the next keystroke repaints the console; the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
