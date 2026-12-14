@@ -2178,3 +2178,33 @@ None.
 - User Test: PASS
 
 ---
+
+## 70 COMMIT Unreleased 2026-12-14T00:48:06-07:00
+
+#### Coming From:
+
+Unreleased 335ea5e
+
+#### Purpose:
+
+Take a full flash backup of the watch as it now stands and bring the documents up to what entries 66 to 69 actually established, so the next agent starts from a correct record rather than one describing an undriven receiver.
+
+#### Outcome:
+
+The watch is backed up and the documents describe the time system as it now is. A full 16 MiB read of the flash took 184 s and is stored outside the repository as `~/twatch-backup/espressowatch-2026-12-13T2345-time-system-ladder.bin`, 16777216 bytes with sha256 `d8b0ffd2242158f11d5b743a17bcc176bb214dbcd9fd217dd070dc74dadd2181` in the `.sha256` file beside it; it holds the NVS secrets, so under TOL-005 it must never be committed or published, and `backups/` is already in `.gitignore` with the comment saying why. The dump was checked against the records rather than merely hashed: size exactly `0x1000000`, the bootloader magic `0xE9` at 0, the partition-table magic `0xAA50` at `0x8000`, an app magic at `0x20000`, and the six NVS sector magics `EWC1`, `ESHK`, `ERNS`, `0xFFFFFFFF` at the erased sector 3, `ERPK` and `ESET` -- which matches FLS-003 exactly, including the erase from entry 64. The app region is byte-identical to the image flashed in entry 68, sha256 `77eb3c608b2d33154feb2de1978119edd6dd15c1eb4b3eba80c39e0dcb7355b2`, so the backup is a copy of what is actually running and not of a stale write. The README was corrected in four places that entries 66 to 69 had made false: the hardware table gained the GNSS row it never had (MIA-M10Q, UART1 38400 8N1, TX 43 / RX 44 / PPS 13, BLDO1 at 3.3 V), the status bullet now describes a four-rank clock ladder instead of SNTP alone, the known-limits bullet that said the receiver is not driven now says it is driven and that the antenna is the limit, and the changelog-style item 6 no longer calls either time part undriven. In the reference library RNS-013 was revised in place: its statement now describes all four ranks and both drivers, its index row was rewritten to match, and its verification gained the measured no-network case -- an RTC seed at 2783 ms, `gps_fix` at rank 4 by 12 s, and `clock_sntp_attempts` at 0. The record set still parses as YAML at 86 records with unique ids, and the host suite is 626 of 626. No code changed in this cycle and no image was flashed.
+
+#### Next Steps:
+
+The time system is complete and measured; what remains is small. First, `drivers::gps::render` still prints `gnss_fix: unknown` and `gnss_time: -` from the retired I2C-at-`0x10` path beside the working receiver in `/proc/net/rns`, and should be dropped now that `drivers::gnss` reports the real thing. Second, one ordering edge is untested and cannot be forced on the bench: GPS losing its fix for long enough that SNTP should reclaim the clock. Third, the GNSS counters `gnss_fifo_full` and `gnss_peak_drain` should be kept, because they are what turned a 3% corruption rate into a one-run diagnosis, and the same is true of the `ble_create_*` and `ble_scan_reconciles` counters added earlier. Beyond the time system the open work is what the README lists as untested here and the older gaps: the CST9217 touch controller, the unused edge strips of the glass, and the Wi-Fi frame-loss measurement against the 15 s BLE scan pacing, which the operator decided to leave alone on 2026-12-13. The state handed over: `main` at this commit, the watch running the entry 68 image with Wi-Fi associated to `yogurt` at 10.10.0.18 and the K06 bonded at `D1:13:38:F6:3A:FF`; build with TOL-001 and TOL-002, flash the app only at `0x20000` per TOL-006, and note that the USB-Serial-JTAG endpoint re-enumerates on every reset, so a reset should be pulsed through the same handle that will read the console rather than issued by a separate tool first.
+
+#### Files Modified:
+
+- README.md
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
