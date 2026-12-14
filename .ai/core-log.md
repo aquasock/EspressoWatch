@@ -2338,3 +2338,33 @@ The operator can re-check any GPIO 37 diagnostic or the panel reset path; the re
 - User Test: NOT RUN
 
 ---
+
+## 75 COMMIT Unreleased 2026-12-14T08:15:37-07:00
+
+#### Coming From:
+
+Unreleased 68b3166
+
+#### Purpose:
+
+Record the operator's hardware acceptance of the GPIO 37 readback fix from entry 74, which entry 74 had left as `User Test: NOT RUN`.
+
+#### Outcome:
+
+The operator confirmed the fix over rnsh on the watch: `gpio mode 37 out` printed the pin configured, `gpio write 37 1` followed by `gpio read 37` returned `1`, and `gpio write 37 0` followed by `gpio read 37` returned `0`, where before the fix a tight drive-then-read read a stuck high level. The same command line also carried `echo 'probe 37' > /dev/gpio`, whose kernel output goes to the serial console rather than the rnsh session stdout, so the probe lines did not appear in the operator's rnsh capture; the userland `gpio read` results alone are the acceptance evidence. No code changed in this cycle and no image was flashed; the watch is running the entry 74 image. Entry 74 is superseded only in its User Test value by this entry, which records the operator's reported pass. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as seventy-five of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `None` for Files Modified since no engineering file changed, and allowed Status values.
+
+#### Next Steps:
+
+The GPIO 37 readback item is closed; remaining open work is unchanged from entry 74: the clock ladder edge where GPS loses its fix long enough for SNTP to reclaim it, the display redraw cost (dirty-row tracking and partial present, then DMA and a shared framebuffer mapping), the CST9217 touch controller, the unused edge strips of the glass, the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, and the README's untested-on-this-board items. The watch is running the entry 74 image with Wi-Fi associated, GPS at a fix, Sideband's identity allowed (`allow_mode: list`), and GPIO 37 left as an output driven low after the operator's test; the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
