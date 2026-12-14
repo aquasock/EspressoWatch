@@ -852,7 +852,7 @@ Flash layout defined in `kernel/src/prelude.rs` and `partitions.csv`:
 0x00008000 - 0x00008FFF : Partition table (4 KB, this project's partitions.bin)
 0x00009000 - 0x0000EFFF : nvs          (24 KB)  one record per sector: EWC1 Wi-Fi, ESHK host key
                                                  seed, ERNS Reticulum identity, ERAL allow list
-                                                 (a stale ESP-IDF page on this watch), ERPK peer
+                                                 (sector blank), ERPK peer
                                                  keys, ESET settings incl. the BLE bond
 0x0000F000 - 0x00010FFF : otadata      ( 8 KB)
 0x00011000 - 0x0001FFFF : littlefs     (60 KB)  mounted at /mnt/lfs — an unallocated gap,

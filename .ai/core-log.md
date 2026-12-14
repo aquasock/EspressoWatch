@@ -1988,3 +1988,33 @@ Item 5 of the open list is next: the stale ESP-IDF NVS page in sector 3 at `0xc0
 - User Test: NOT RUN
 
 ---
+
+## 64 COMMIT Unreleased 2026-12-13T22:54:04-07:00
+
+#### Coming From:
+
+Unreleased 2a0e5cc
+
+#### Purpose:
+
+Close the fifth open item from entry 58 -- the stale ESP-IDF NVS page in sector 3 at `0xc000` -- by erasing it, the option chosen by the operator, after FLS-003 recorded it as dead data where the Reticulum allow list belongs.
+
+#### Outcome:
+
+Sector 3 is blank and nothing else in the NVS partition moved. The header was read before touching anything and matched the recorded state word exactly: `fc ff ff ff 65 00 00 00 fe ff ff ff ff ff ff ff` at `0xc000`, which is FLS-003's 0xFFFFFFFC plus an NVS sequence number, so the page was confirmed to be the artifact the record names rather than assumed from it. Only the 32-byte header was read before the erase; no record body was ever dumped, in keeping with TOL-005, although the page belonged to the previous firmware and not to this one. `espflash erase-region` erased `0xc000` for 4096 bytes and a full-sector read back found 4096 bytes of 0xFF with no non-0xFF byte anywhere. The blast radius was checked rather than trusted: sector 5 at `0xe000`, which holds the settings record with the BLE bond and is a secret, read 4096 bytes with the `ESET` magic and version 1 both before and after and was byte-identical across the erase, and sectors 0, 1, 2 and 4 still began `EWC1`, `ESHK`, `ERNS` and `ERPK`, so the Wi-Fi credentials, the SSH host key seed, the Reticulum identity and the peer keys were all untouched. The board was then booted on the image from entry 63 and behaved as before: the remembered keyboard was found and encrypted with the stored key at 4249 ms, subscribed in 2034 ms on one scan, Wi-Fi associated at 7273 ms after 1366 ms and took 10.10.0.18 by DHCP, the SSH host key loaded with the same fingerprint, and there was no panic, no Guru Meditation and no `[hci]` line -- which is the evidence that nothing in this kernel depended on the stale page, as FLS-003 predicted from esp-wifi's `todo!()` NVS stubs. FLS-003 was revised in place: its statement now says the sector was erased and reads as 0xFF, its consequence says the allow list now has a blank sector instead of one it first has to destroy, and its verification records the header, the erase, the read-back and the neighbour check. The README's partition map now says `(sector blank)` instead of `(a stale ESP-IDF page on this watch)`. No code changed and no image was flashed for this cycle; the erase was a flash operation on the watch and the boot above ran the entry 63 image.
+
+#### Next Steps:
+
+Two items remain from entry 58's list. First, a measurement of Wi-Fi frame loss and latency at the current 1 s in 15 s BLE scan pacing before shortening it, since the 15 s was chosen from entry 79's 50 to 75 percent loss under continuous scanning and shortening it without a number would trade the network for reconnect speed on a guess. Second, wiring `no_preempt_enter`/`no_preempt_exit` through the esp-wifi poll and control calls, which nothing calls them from today, so the guard in `preempt_switch` is still the only protection on that path. The Reticulum allow list now has a blank sector to be written into whenever it is implemented; nothing reads or writes it yet.
+
+#### Files Modified:
+
+- README.md
+
+#### Status:
+
+- Build: N/A
+- Deployment: PASS
+- User Test: PASS
+
+---
