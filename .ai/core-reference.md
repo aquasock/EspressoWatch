@@ -144,6 +144,7 @@ rules:
 | How do I read the real ARP and route tables | `API-007` |
 | Where must a socket wait for data | `API-008` |
 | How does a program draw on the display | `DEV-007` |
+| Why is drawing a full screen slow when the bus is fast | `DEV-008` |
 | Is the systimer tick frozen, and why does the CPU never idle | `API-014` |
 | Why does a program that sleeps still burn CPU | `API-015` |
 | How does one task wait for another to finish | `API-016` |
@@ -196,6 +197,7 @@ DEV-003: "The panel pads on GPIO 38, 39, 40, 42, 45, 41 and 37 have no IO_MUX SP
 DEV-004: "An SD card initialises at 3.3 V and only drops to 1.8 V after both sides agree, so a card whose supply is held at 1.8 V from reset never answers; this board comes up with ALDO1 enabled at code 0x0D, which is 1.8 V, and the enable bit reading set makes the rail look healthy while the card stays dark"
 DEV-005: "The card fitted on this bench is SDHC with 15601664 sectors of 512 bytes, 7618 MiB, holding one FAT32 partition of type 0x0c at LBA 2048 with 512-byte sectors, 8 sectors per cluster so 4096 bytes per cluster, 1946140 clusters and the label ESPWATCH"
 DEV-007: "The display primitive is a 320x400 RGB565 framebuffer in PSRAM exposed as /dev/fb0: a client writes pixels at a byte offset and calls FBIO_PRESENT, which pushes the frame over SPI3 in 43 to 44 ms. One buffer, no shared mapping, and never refreshed on a timer, so an idle board stays idle with a frame already on the glass"
+DEV-008: "The drawing layer is embedded-graphics 0.8 over /dev/fb0, no_std and allocator-free, with bulk fills written as rows and draw_iter coalescing pixels into runs. Measured: ~22 us per write syscall and ~95 us for a 640-byte write, so the copy into the frame runs at ~8.6 MB/s and dominates a 49 ms full-screen clear, while presenting the whole frame over SPI takes 43 ms -- so a shared mapping beats DMA as the next optimisation"
 FS-001: "A FAT32 BPB carries the sector size, sectors per cluster, reserved sector count, FAT count, root cluster and FAT size, and every cluster number is read against those rather than assumed"
 FS-002: "Each long-filename entry holds 13 UCS-2 code units, is sequence-numbered, and the entries are stored in reverse order immediately before the 8.3 entry they belong to"
 FS-003: "A FAT entry's next cluster is the low 28 bits of the 32-bit word, with the top four bits reserved, and the end of a chain is any value at or above 0x0FFFFFF8"
@@ -238,6 +240,7 @@ RNS-001: "reticulum-rs-core 0.17.0 is the only Rust Reticulum crate that links i
 RNS-002: "A Reticulum identity hash is SHA-256 of the 64-byte public key truncated to 16 bytes; a name hash is SHA-256 of the dotted app name and aspects truncated to 10; and the destination hash is SHA-256 of name hash followed by identity hash truncated to 16, so the destination is not the identity and the two must never be reported under one label"
 RNS-003: "A Reticulum single-destination announce is 167 bytes: a 2-byte header of flags and hops, the 16-byte destination hash, a 1-byte context, and a 148-byte payload of the 64-byte public key, 10-byte name hash, 10-byte random blob and 64-byte signature; the signature covers destination followed by public key, name hash and random blob, and the random blob's last five bytes are a big-endian unix timestamp that orders announce freshness"
 TOL-006: "kernel/build.rs shells out to `cargo` for each userland binary, so the esp toolchain's own cargo must come first on PATH; if the rustup shim resolves instead the nested build fails to load the pruned rust-src and reports a missing rust-src manifest for std, which reads as a dependency problem rather than a PATH one"
+TOL-008: "A userland binary exists only if its name is in the APPS array in kernel/build.rs, and it links only through the kernel build, which supplies -T.slots/espresso.x: a bare cargo build in userland/ fails with a missing linkall.x because the root .cargo/config.toml carries the kernel's flags"
 RNS-004: "A path request is addressed to the PLAIN destination rnstransport.path.request, whose address is the full hash of the name hash with no identity hash appended, so it differs from every single destination in this project; a client payload is the wanted hash then a 16-octet tag, and a transport node inserts its own identity hash between them"
 API-012: "This kernel's Mutex is not reentrant: locking it while a guard is alive panics with 'Kernel Mutex deadlock detected', and with the RTC watchdog armed that panic reboots the board, so an expression that names the same lock twice -- `L.lock().f = L.lock().f + 1` -- is a reset rather than a compile error"
 RNS-005: "A Reticulum link begins with a LINKREQUEST carrying the initiator's ephemeral X25519 and Ed25519 public keys and three signalling octets encoding MTU and mode; the link id is the truncated hash of the packet's hashable part with those signalling octets stripped, both sides derive a 64-octet key by HKDF-SHA256 salted with the link id, and the responder proves the destination identity with an Ed25519 signature over the link id, its own ephemeral public key, its signing public key and the signalling octets, returned in a PROOF packet whose LRPROOF context addresses the link id rather than the destination hash"
@@ -1411,6 +1414,21 @@ Records are grouped in the order of the topic catalog, and numbered within each 
   verification: "Confirmed on hardware in three separate behaviours. The receiver's clock set the time at boot with no network, logged as `stepped ... forward from gps_rtc`, and SNTP then took ownership and reported `clock_source: ntp` at rank 2. A roughly six-second disagreement from SNTP stepped forward, and a later one of 1.1 seconds slewed over sixty seconds, logged as `slewing 1111330 us over 60000 ms from ntp` and `slewing 1082542 us`, so both correction paths are exercised rather than assumed. tools/tests/rns_tests.py mirrors the ranking, the step threshold and the deadbands so a policy change shows up in a test diff. Revised 2026-12-11 (core-log entry 48): the GpsFix branch is exercised rather than reasoned. With the antenna connected the receiver reports status A and /proc/net/rns reads `clock_source: gps_fix`, `clock_rank: 3`, `gnss_fix: yes`, with `clock_now` equal to `gnss_time` and the board one second from the host clock. That first run exposed two defects, both fixed: the poll read a fixed 128 octets and so drained less than the receiver produced, making each reading staler than the last and oscillating the measured error between roughly two and five seconds; and a reading was offered on every net-loop iteration, restarting the slew against a moving target. The poll now drains until the receiver is empty and takes the newest sentence, each second is offered once, and the deadband absorbs the rest."
 
 
+- record_id: TOL-008
+  kind: TOOLCHAIN
+  topic_id: TOL
+  title: "Userland binaries are an explicit list, and they only link through the kernel build"
+  status: VERIFIED
+  verified_date: 2026-12-13
+  statement: "kernel/build.rs holds `const APPS` as a literal array of binary names; a source file added to userland/apps/src/bin does not get built or installed unless its name is also added there. It then invokes cargo once per name with its own RUSTFLAGS: `-C link-arg=-nostartfiles -C force-frame-pointers -C link-arg=-T.slots/espresso.x -C link-arg=-Wl,--emit-relocs`. Building userland directly with `cargo build --bin <name>` from userland/ fails at link with `cannot open linker script file linkall.x`, because the repository-root .cargo/config.toml supplies the kernel's `-Tlinkall.x` and the kernel build overrides rustflags rather than inheriting them."
+  consequence: "Two different failure modes, both of which present as something other than what they are. A binary that is not in APPS simply never appears on the board while its source sits in the tree looking complete, which is indistinguishable from a stale flash until /bin is checked. And a direct cargo invocation reports a missing linker script, which reads as a broken toolchain rather than as the wrong build entry point. A new crate needs a third step: a path dependency in userland/apps/Cargo.toml and membership in userland/Cargo.toml. Adding libfb needed all three, and the build is the only thing that checks any of them."
+  sources:
+    - "kernel/build.rs: the APPS array, the per-binary cargo invocation and its RUSTFLAGS"
+    - ".cargo/config.toml: the target rustflags carrying -Tlinkall.x"
+    - "userland/Cargo.toml and userland/apps/Cargo.toml: workspace members and the libfb dependency"
+    - "Measurement on this bench 2026-12-13 (core-log entry 42)"
+  verification: "Both failure modes were hit while adding libfb and fbdraw. Building userland on its own failed with `ld: cannot open linker script file linkall.x: No such file or directory` and succeeded unchanged once the kernel build was used instead. fbdraw was absent from the installed /bin until its name was added to APPS, after which the build log reported `userland fbdraw: 34224 -> 22356 B (95 fixups)` and the binary ran on the board."
+
 - record_id: API-013
   kind: EXTERNAL
   topic_id: API
@@ -1508,6 +1526,22 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "userland/apps/src/bin/fbtest.rs: a client that queries, draws 400 rows and presents"
     - "Measurement on this bench 2026-12-13 (core-log entry 41)"
   verification: "Measured on the watch. The boot log reports the frame presented from the framebuffer, 320x400 and 250 KiB, in 43 ms, and the same path driven from userland by fbtest reports 400 rows drawn in 50 ms and presented in 44 ms. The buffer's contents were checked by reading it back through /dev/fb0 at the centre of each of the six bands: f800, 07e0, 001f, ffff, 0000 and 8410, in that order, which is the intended red, green, blue, white, black and grey. Presenting is on demand, so idling is unaffected: with the panel up and a frame already on it the board still sits at 96.5% of ticks on the idle task with sched_repaired at 0."
+
+- record_id: DEV-008
+  kind: DEVICE
+  topic_id: DEV
+  title: "The drawing layer is embedded-graphics over /dev/fb0, and the copy into the frame costs more than the bus"
+  status: VERIFIED
+  verified_date: 2026-12-13
+  statement: "userland/libfb turns /dev/fb0 into an embedded-graphics DrawTarget, so programs draw with rectangles, lines, circles, arcs, triangles, polylines and monospace fonts without implementing any of them or knowing the panel exists. embedded-graphics 0.8 with default-features = false is no_std and needs no allocator; it builds and links for xtensa-esp32s3-none-elf and adds about 2 KB to a binary that uses it. Bulk operations are written as row writes and draw_iter coalesces pixels into horizontal runs of up to 320 -- one row -- so scanline-ordered primitives cost one write per run rather than one per pixel."
+  consequence: "Measured rather than reasoned, and the result overturns the obvious optimisation order. A full-screen clear is 400 row writes and takes 49 ms. Splitting that cost with a bench gives ~22 us per write syscall at any size and ~95 us for a 640-byte write, so the copy into the framebuffer runs at roughly 8.6 MB/s and is the dominant term, not the SPI transfer. Presenting the whole 250 KiB frame costs 43 ms; DMA would cut that to about 15 ms but improve a full redraw by only a fifth. The large win is a shared mapping of the frame into a process, which removes both the per-call overhead and the copy, and is what animation and an emulator need. Two smaller facts follow from the same numbers. A client should never clear a full screen it is about to paint over. And the seek elision in libfb matters only once the tracked offset is updated from the return of write: recording None after each write made the fast path unreachable and left a full-screen fill at two syscalls per row."
+  sources:
+    - "userland/libfb/src/lib.rs: the DrawTarget impl, RUN_PX, position and the two write helpers"
+    - "userland/apps/src/bin/fbdraw.rs: the scene and the bench subcommand"
+    - "userland/Cargo.toml and userland/apps/Cargo.toml: the dependency, with default-features off"
+    - "kernel/build.rs: libfb and fbdraw registered, since userland binaries are listed explicitly"
+    - "Measurement on this bench 2026-12-13 (core-log entry 42)"
+  verification: "Established on the glass and in the numbers. Pixels were read back at five chosen points and matched the scene exactly: the background band read 0841, the thin rectangle's stroke ffff, its empty interior 0000, the filled rectangle's body 001f, and a cyan line 07ff; a glyph row showed ffff strokes on the 0841 band, so text renders through draw_iter coalescing. fbdraw reports 105 ms to draw (clear 49, shapes 33, text 23) and 43 ms to present. The bench reports 400 x 640-byte writes at 38 ms and 400 x 8-byte writes at 9 ms. The host suite stayed at 619 passing."
 
 ```
 

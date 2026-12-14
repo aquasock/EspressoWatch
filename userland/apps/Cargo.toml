@@ -6,3 +6,5 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 libc = { path = "../libc" }
+libfb = { path = "../libfb" }
+embedded-graphics = { version = "0.8", default-features = false }

@@ -1,0 +1,12 @@
+[package]
+name = "libfb"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+libc = { path = "../libc" }
+# no_std and no allocator: this crate draws into the kernel's framebuffer through
+# /dev/fb0, so it needs none of embedded-graphics' buffering features. The default
+# feature set pulls in std for the simulator-style usage, which cannot link here.
+embedded-graphics = { version = "0.8", default-features = false }

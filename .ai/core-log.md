@@ -1283,3 +1283,39 @@ The screen now has one buffer and no drawing primitives above it, and the next c
 - User Test: NOT RUN
 
 ---
+
+## 42 COMMIT Unreleased 2026-12-13T17:05:26-07:00
+
+#### Coming From:
+
+Unreleased 4ff3e2d
+
+#### Purpose:
+
+Give userland a real drawing layer on top of the framebuffer, so a watch face or an emulator can draw shapes and text without implementing 2D graphics, and find out what that layer costs on this board.
+
+#### Outcome:
+
+Drawing works end to end and the measurement that came with it changed the plan. `embedded-graphics` 0.8 with default features off builds and links for this board, is `no_std` and needs no allocator, and adds about 2 KB to a binary that uses it. `userland/libfb` turns `/dev/fb0` into a `DrawTarget` over it, so programs get rectangles, lines, circles, arcs, triangles, polylines, clipping and monospace fonts without writing any of them and without knowing the panel exists; that is roughly 350 lines, against the whole 2D stack the alternative would have cost, and it is the same layer the console and a later emulator both need. `fbdraw` is the reference client: a scene of filled and stroked rectangles, a circle, a triangle, eight lines and three strings, drawn with the standard API and presented in one call. It renders correctly, which was checked by reading pixels back at five chosen points rather than by looking at it: the background band reads 0841, the thin rectangle's stroke ffff, its empty interior 0000, the filled rectangle's body 001f and a cyan line 07ff, and a glyph row showed ffff strokes on the 0841 band so text goes through the same coalescing path. The numbers are the useful part and they are not what the earlier plan assumed. The scene draws in 105 ms and presents in 43 ms, and the breakdown says the clear alone is 49 ms of that: 400 row writes, so about 120 microseconds each. A bench that separates the two halves of a write gives about 22 microseconds per syscall at any size and about 95 microseconds for 640 bytes, which puts the copy into the framebuffer at roughly 8.6 MB/s. The copy dominates, not the bus. Presenting the whole 250 KiB frame costs 43 ms and DMA would take it to about 15, so the DMA work proposed last cycle would improve a full redraw by a fifth; a shared mapping of the frame into a process would remove both the per-call overhead and the copy, which is a much larger win and is what animation actually needs. That revision is recorded rather than quietly dropped, because the recommendation it replaces was made before there were numbers. Three things were fixed on the way that are worth naming. The first version of the seek elision recorded the descriptor offset as unknown after every write, which made the fast path unreachable and left a full-screen fill at two syscalls per row; the offset has to be taken from what `write` returned. `fill_contiguous` was first written with a counting pass that computed nothing and was discarded, which is exactly the kind of code that survives review by looking plausible, so it was rewritten around the distinction that actually matters -- the source rectangle sizes the colour iterator, the visible rectangle sizes the writes, and conflating them shears an image that hangs off the screen edge. And the build needed a record of its own: a userland binary exists only if its name is in the `APPS` array in `kernel/build.rs`, and it links only through the kernel build, because a direct `cargo build` in userland/ inherits the root config's `-Tlinkall.x` and fails on a missing linker script that reads like a broken toolchain. Both modes were hit here and are recorded as `TOL-008`. The `APPS` list gained `fbdraw`, the workspace gained `libfb`, and the host suite stayed at 619 passing. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at forty-two of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values. `DEV-008` and `TOL-008` were added with their index and routing entries, and the set still parses as YAML at 84 records with no duplicate ids.
+
+#### Next Steps:
+
+The drawing layer is done and the measured bottleneck is the copy, so the next graphics work is a shared mapping of the framebuffer into a process rather than anything in the driver. The shape that fits this kernel is a syscall that returns the frame's physical pages mapped into the caller's address space, after which a program draws by writing memory and one present call replaces a thousand writes; the per-task region check in the address validation is where it has to be told about, and the appending of a syscall needs the same care as `Sleep` took. Until then the cheap wins are behavioural rather than structural: a client should not clear a screen it is about to paint over, and presenting a region rather than a whole frame would cut the 43 ms present to match what changed. The console is now unblocked and is the more valuable client: `panelterm` already keeps a scroll ring, decodes ANSI and drives a text grid, and only draws through `st7789`, which is the other board's panel, so redirecting it onto `libfb` turns seat0 into a working terminal on the glass. On the same path, chip command `0x51` is still set once at boot to full brightness, and nothing dims the panel when the board is idle, which is now the largest remaining power draw.
+
+#### Files Modified:
+
+- kernel/build.rs
+- userland/Cargo.lock
+- userland/Cargo.toml
+- userland/apps/Cargo.toml
+- userland/apps/src/bin/fbdraw.rs
+- userland/libfb/Cargo.toml
+- userland/libfb/src/lib.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
