@@ -308,6 +308,39 @@ fn apply_levels(pins: &[u8], levels: &[bool]) -> KResult<()> {
     Ok(())
 }
 
+/// Diagnostic: drives one pin and reports how quickly read() reflects the new level.
+pub fn probe(pin: u8) -> KResult<()> {
+    check_pin(pin)?;
+    configure(pin, PinMode::Output)?;
+    for &(level, name) in &[
+        (true, "high"),
+        (false, "low"),
+        (true, "high"),
+        (false, "low"),
+    ] {
+        write(pin, level)?;
+        let mut bits = 0u32;
+        for i in 0..16 {
+            if read(pin)? {
+                bits |= 1 << i;
+            }
+        }
+        let mut spins = 0u32;
+        while read(pin)? != level && spins < 1_000_000 {
+            spins += 1;
+        }
+        crate::println!(
+            "[gpio] probe {} {}: imm={:#06x} spins={} final={}",
+            pin,
+            name,
+            bits,
+            spins,
+            read(pin)? as u8,
+        );
+    }
+    Ok(())
+}
+
 /// Prints every register that decides whether a pad drives, so two pins can be
 /// compared field by field instead of inferred from their voltage.
 pub fn dump(pin: u8) -> KResult<()> {
@@ -378,13 +411,39 @@ pub fn write(pin: u8, high: bool) -> KResult<()> {
     Ok(())
 }
 
-pub fn read(pin: u8) -> KResult<bool> {
-    check_pin(pin)?;
-    let level = if pin < 32 {
+/// How many reads to wait for a driven pad to follow its latch.
+///
+/// GPIO 37 is the panel's reset line and has an RC load: measured on this board,
+/// its pad takes about 90 to 130 consecutive reads to move after the output latch
+/// changes, while pins 38 and 40 follow immediately. The bound is wide enough for
+/// that load and short enough that a genuinely stuck pad still reports stuck
+/// quickly rather than blocking a read forever.
+const OUTPUT_SETTLE_READS: u32 = 1024;
+
+fn read_input(pin: u8) -> bool {
+    if pin < 32 {
         (unsafe { reg_read(GPIO_IN_REG) } & (1u32 << pin)) != 0
     } else {
         (unsafe { reg_read(GPIO_IN1_REG) } & (1u32 << (pin - 32))) != 0
-    };
+    }
+}
+
+pub fn read(pin: u8) -> KResult<bool> {
+    check_pin(pin)?;
+    let mut level = read_input(pin);
+    // A pin driven as an output can lag its latch while the line's capacitance
+    // settles, so a read immediately after a write would otherwise return the old
+    // level. Wait a bounded time for the pad to follow the latch, but still return
+    // the real pad state if it never does: a stuck or externally forced pad must
+    // stay visible to a self-test rather than being reported as driven.
+    if is_output(pin) {
+        let driven = read_output_latch(pin);
+        let mut waited = 0u32;
+        while level != driven && waited < OUTPUT_SETTLE_READS {
+            level = read_input(pin);
+            waited += 1;
+        }
+    }
     Ok(level)
 }
 
@@ -482,6 +541,12 @@ impl crate::vfs::devfs::Device for GpioDevice {
                     return Err(KError::InvalidArgument);
                 }
                 dump(pins[0])?;
+            }
+            "probe" => {
+                if n != 1 {
+                    return Err(KError::InvalidArgument);
+                }
+                probe(pins[0])?;
             }
             _ => return Err(KError::InvalidArgument),
         }

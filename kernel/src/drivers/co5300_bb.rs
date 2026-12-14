@@ -181,17 +181,10 @@ pub fn run(colours: &[u16]) {
     // about whether OUR bytes arrive. If TE stops after this command, our
     // commands reach the controller; if it keeps pulsing, not one byte of ours
     // has ever landed and every conclusion drawn from TE so far is void.
-    // Software reset, because the hardware reset line cannot be relied on.
-    //
-    // The pin self-test above reports GPIO 37 stuck high: it never drives low,
-    // so the reset pulse in this function is a no-op and the controller has been
-    // left in whatever state the previous firmware put it in. That is exactly
-    // the observed symptom -- the old TinyDesk framebuffer still on the glass,
-    // brightest where that firmware's framebuffer area was.
-    //
-    // MIPI DCS `0x01` is SWRESET and does the same job over the bus. It is the
-    // one reset that does not depend on a pad behaving. 120 ms is the settle the
-    // reference allows after it, the same as sleep-out.
+    // Software reset as well as the hardware pulse: the reference allows it and
+    // it settles the controller over the bus regardless of the reset line's RC
+    // timing. MIPI DCS `0x01` is SWRESET with the 120 ms settle the reference
+    // allows after it, the same as sleep-out.
     cmd(0x01, &[]);
     delay_ms(120);
 
@@ -289,7 +282,10 @@ pub fn run(colours: &[u16]) {
 /// input path even for an output precisely so a read reflects what is driven, so
 /// a pin that reads back what was written is one that genuinely toggles. A pin
 /// that reads a constant is not connected to its output driver at all, and no
-/// amount of protocol correctness downstream of it will matter.
+/// amount of protocol correctness downstream of it will matter. GPIO 37's reset
+/// line has an RC load and settles about a hundred reads after the latch; `read`
+/// waits that out, and a genuinely stuck pad still reports stuck once the bound
+/// expires.
 pub fn pin_selftest() {
     for p in [PIN_SCK, PIN_D0, PIN_D1, PIN_D2, PIN_D3, PIN_CS, PIN_RST] {
         let _ = gpio::configure(p, gpio::PinMode::Output);

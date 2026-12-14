@@ -2306,3 +2306,35 @@ The watch's Reticulum identity is now `5f1154867c633f28b1cf4ba7007151aa`, with `
 - User Test: PASS
 
 ---
+
+## 74 COMMIT Unreleased 2026-12-14T08:14:29-07:00
+
+#### Coming From:
+
+Unreleased 6140610
+
+#### Purpose:
+
+Fix the reported `gpio::read` wrong-level behavior on GPIO 37, which had invalidated a display bring-up cycle's pin self-test.
+
+#### Outcome:
+
+The fault was measured rather than assumed, and it was settling delay rather than a broken reader. A temporary probe drove pins high and low and sampled the GPIO input register immediately: on GPIO 37 the pad took between 88 and 134 consecutive reads to follow the output latch in both directions, so the first sixteen immediate reads still showed the old level, while pins 38 and 40 followed within zero reads. GPIO 37 is the panel's reset line with an RC load; `gpio::read` was reading the pad correctly, just before the line had settled. `kernel/src/drivers/gpio.rs` now reads through a helper and, for a pin configured as an output, waits up to `OUTPUT_SETTLE_READS` (1024) reads for the pad to match the output latch, returning the real pad state if it never does so a genuinely stuck or externally forced pin stays visible. A `probe <pin>` diagnostic was added to the `/dev/gpio` text command beside `dump`, printing the immediate read bitmask and the number of spins until the level matched. Stale comments in `kernel/src/drivers/co5300_bb.rs` that said the pin self-test reported GPIO 37 stuck were corrected, and the README's known-limit and known-issues entries now describe the RC settling and the fix. The build passed with no new warnings, the host suite is 634 of 634 with one skipped, and the image is 2675504 bytes at 63.79 percent of the slot with sha256 `222a6bb099daea3653a11363de2562aac01ffd85c5b7a986401de07fdc0960a2`, written at `0x20000` with esptool reporting a verified hash. On the watch after flashing, `echo "probe 37" > /dev/gpio` printed `high: imm=0xffff spins=0 final=1`, `low: imm=0x0000 spins=0 final=0` for both cycles, the same as pin 38, and `gpio mode 37 out`, `gpio write 37 1`, `gpio read 37` returned 1, then `gpio write 37 0`, `gpio read 37` returned 0. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as seventy-four of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator can re-check any GPIO 37 diagnostic or the panel reset path; the reader now returns the driven level after settling and still reports a stuck pad after the bound. Remaining open work is unchanged from entry 73: the clock ladder edge where GPS loses its fix long enough for SNTP to reclaim it, the display redraw cost (dirty-row tracking and partial present, then DMA and a shared framebuffer mapping), the CST9217 touch controller, the unused edge strips of the glass, the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, and the README's untested-on-this-board items. The watch is running the image from this cycle with Wi-Fi associated, GPS at a fix, Sideband's identity allowed (`allow_mode: list`), and GPIO 37 left as an output driven low after the probe; the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- kernel/src/drivers/gpio.rs
+- kernel/src/drivers/co5300_bb.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
