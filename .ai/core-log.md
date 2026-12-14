@@ -2588,3 +2588,34 @@ None.
 - User Test: PASS
 
 ---
+
+## 83 COMMIT Unreleased 2026-12-14T10:11:20-07:00
+
+#### Coming From:
+
+Unreleased 8b2611f
+
+#### Purpose:
+
+Keep the panel console top-justified while the screen is short, so the active prompt line sits directly beneath the last committed line instead of being pinned to the bottom row.
+
+#### Outcome:
+
+The panel console now grows downward from the top like a terminal. The fault was in `redraw()` and `ring_lines()` in `kernel/src/drivers/panelterm.rs`: committed lines were anchored at row 0 via `window_index`, but the active line was always taken as the last row of the grid (`i == visible - 1`), so at boot the banner occupied the top rows while the prompt sat at the bottom row, and every committed line appeared under the banner while the next prompt jumped back to the bottom. Both loops now use one `row_kind(h, visible, i)` helper: while the committed lines plus the active line fit (`h + 1 < visible`), rows `0..h-1` are the committed ring rows in order, row `h` is the active line, and rows below are a blank line; once the grid fills, the active line is pinned to the last row and the rows above are the newest ring tail as before. `ring_lines` prints blank rows as empty lines and the kernel comment for `cursor_up` was corrected to describe the active row moving with the shrinking committed tail. Verified on the watch's `/proc/panel` screen dump after boot: the nine banner rows are followed immediately by `--- EspressoOS Shell (Userland) ---` and `esp32s3:~$`, with no gap; the build passed with no new warnings, the host suite is 634 of 634 with one skipped, and the image is 2689968 bytes at 64.13 percent of the slot with sha256 `2a1dd7ba09f65882911d70f58117cd93dd1e9a09c4b47c5292e89acc07bdc2fa`, written at `0x20000` with esptool reporting a verified hash (rebuilt after a comment-only edit and the hash was identical). The README panel-console paragraph and reference records DEV-009 were updated for the top-justified rule. The operator has not yet typed on the keyboard with this build, so User Test is NOT RUN; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as eighty-three of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator should boot/type on the panel and confirm the console remains top-justified through line wraps and commits; the watch is running this build with the banner and prompt at the top of the glass. Remaining display work is unchanged from entry 82: double-buffering only if tear-free animation is needed, the CST9217 touch controller and the unused edge strips of the glass. Remaining open work elsewhere is unchanged: the clock ladder edge parked by the operator, the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path that failed in entry 69, the `ERAL` allow-list persistence check, the stale `rnsh` hash in older log entries, and the README's untested-on-this-board items. The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- kernel/src/drivers/panelterm.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

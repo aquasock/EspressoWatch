@@ -480,9 +480,9 @@ fn shell_entry(arg: usize) {
 ///
 /// There is no pixel cursor here, so "up" has a concrete meaning: the last row this
 /// logical line pushed into the ring becomes the line in progress again. Popping it
-/// back into `CUR` and stepping `HEAD` down one is display-neutral -- the window
-/// slides down by a row and the row that left it reappears as `CUR` at the bottom --
-/// so a redraw does not flicker on its way to rewriting itself.
+/// back into `CUR` and stepping `HEAD` down one is display-neutral -- the active
+/// row moves up with the shrinking committed tail, so a redraw does not flicker on
+/// its way to rewriting itself.
 ///
 /// Bounded by `SPAN`: up past the first row of the logical line does nothing at all.
 /// That bound is what stops a stray `ESC [ A` from eating scrollback the user wanted
@@ -812,12 +812,10 @@ fn redraw() {
             let curfg = CUR_FG.lock();
             let s = SCROLL.lock();
             let sfg = SCROLL_FG.lock();
-            let idx = window_index(h, visible, i);
-            let last = i == visible - 1;
-            if last {
-                (*cur, *curfg)
-            } else {
-                (s[idx], sfg[idx])
+            match row_kind(h, visible, i) {
+                RowKind::Current => (*cur, *curfg),
+                RowKind::Ring(idx) => (s[idx], sfg[idx]),
+                RowKind::Blank => (BLANK_LINE, BLANK_FG),
             }
         };
 
@@ -937,44 +935,51 @@ fn push_utf8(out: &mut alloc::string::String, cp: u16) {
     }
 }
 
+/// A blank line and its colour plane, used for rows below the active line
+/// before the screen has filled.
+const BLANK_LINE: Line = [SPACE; GRID_COLS];
+const BLANK_FG: LineFg = [FG_WHITE; GRID_COLS];
+
+/// What a visible grid row shows.
+enum RowKind {
+    /// A committed line from the scroll ring, by ring index.
+    Ring(usize),
+    /// The line currently being typed.
+    Current,
+    /// An empty row below the active line while the console is still short.
+    Blank,
+}
+
+/// What visible row `i` shows, given `h` committed lines and `visible` rows.
+///
+/// A terminal grows downward from the top and only starts scrolling once the
+/// screen is full. So while the committed lines plus the active line fit
+/// (`h + 1 < visible`), row 0..h-1 are the committed lines in order, row `h` is
+/// the active line directly beneath them, and the rest are blank. Once the
+/// screen is full, the active line is pinned to the last row and the committed
+/// rows above it are the tail of the ring, which is scrollback.
+fn row_kind(h: usize, visible: usize, i: usize) -> RowKind {
+    if h + 1 < visible {
+        if i < h {
+            RowKind::Ring(i % SCROLL_ROWS)
+        } else if i == h {
+            RowKind::Current
+        } else {
+            RowKind::Blank
+        }
+    } else if i == visible - 1 {
+        RowKind::Current
+    } else {
+        RowKind::Ring((h + 1 - visible + i) % SCROLL_ROWS)
+    }
+}
+
 /// The visible screen as text, for the serial diagnostic.
 ///
 /// Without this the panel is write-only from outside: its state was reported as
 /// counters, and every question about what was actually drawn had to be answered
 /// by a person looking at the glass. That is a poor feedback loop for debugging a
 /// display and it is the reason this exists.
-/// Ring index of the i-th row of the visible window.
-///
-/// The window ends at the line being typed, not at the last committed line: the
-/// final row of the grid shows `CUR`, so the `visible - 1` ring rows above it are
-/// the newest committed ones, `HEAD - 1` down to `HEAD - visible + 1`.
-///
-/// One function rather than the same expression written twice, because this is
-/// where the picture was wrong. Both `redraw()` and `ring_lines()` used to start
-/// the window at `HEAD - visible`, which is one row too far back: the most
-/// recently committed row fell outside the window and was never drawn. That is
-/// invisible until a line wraps, because until then the newest committed row is
-/// off-screen work; after a wrap it is the row the prompt sits on, so typing past
-/// the first row made the prompt row disappear and appear again one wrap later
-/// (core-log entry 87). Two copies of an expression are two chances to disagree;
-/// two calls to one function are none.
-fn window_index(h: usize, visible: usize, i: usize) -> usize {
-    // Anchor at the top until there is enough output to fill the window.
-    //
-    // The ring always holds the newest `visible` lines, which is the right rule
-    // once the screen is full: that is scrollback. Applied unconditionally it is
-    // wrong at boot, when only a screenful or less has been written -- the first
-    // ten lines were being pushed to the BOTTOM of the glass and the top thirty
-    // rows were blank, which reads as a broken console rather than an empty one.
-    // A terminal grows downward from the top and only starts scrolling once it
-    // has filled, so `h < visible` means every line written so far belongs on
-    // screen from row zero.
-    if h < visible {
-        return i % SCROLL_ROWS;
-    }
-    (h + 1 - visible + i) % SCROLL_ROWS
-}
-
 fn ring_lines(n: usize) -> alloc::string::String {
     let h = HEAD.load(Ordering::Relaxed) as usize;
     let visible = core::cmp::min(n, SCROLL_ROWS);
@@ -984,20 +989,26 @@ fn ring_lines(n: usize) -> alloc::string::String {
     let cur_col = CUR_COL.load(Ordering::Relaxed) as usize;
     let mut out = alloc::string::String::new();
     for i in 0..visible {
-        let idx = window_index(h, visible, i);
-        let line = if i + 1 == visible { *cur } else { s[idx] };
-        // Trailing blanks are padding, not content; trimming keeps the report
-        // readable and makes a short line visibly short.
-        let mut end = GRID_COLS;
-        if i + 1 == visible {
-            end = cur_col.min(GRID_COLS);
-        } else {
-            while end > 0 && line[end - 1] == SPACE {
-                end -= 1;
+        match row_kind(h, visible, i) {
+            RowKind::Current => {
+                let end = cur_col.min(GRID_COLS);
+                for c in 0..end {
+                    push_utf8(&mut out, cur[c]);
+                }
             }
-        }
-        for c in 0..end {
-            push_utf8(&mut out, line[c]);
+            RowKind::Ring(idx) => {
+                let line = s[idx];
+                // Trailing blanks are padding, not content; trimming keeps the
+                // report readable and makes a short line visibly short.
+                let mut end = GRID_COLS;
+                while end > 0 && line[end - 1] == SPACE {
+                    end -= 1;
+                }
+                for c in 0..end {
+                    push_utf8(&mut out, line[c]);
+                }
+            }
+            RowKind::Blank => {}
         }
         out.push('\n');
     }
