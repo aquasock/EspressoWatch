@@ -88,8 +88,7 @@ static LAST_SUBMITTED: Mutex<Option<u64>> = Mutex::new(None);
 static SEEDED: AtomicBool = AtomicBool::new(false);
 /// Set once a read has succeeded. Kept as a flag rather than probing from
 /// `render`, because a `/proc` read must not put I2C traffic on the bus or race
-/// whatever else is using it -- the rule `gps::render` records after its own
-/// version of that mistake.
+/// whatever else is using it.
 static PRESENT: AtomicBool = AtomicBool::new(false);
 
 fn now_ms() -> u32 {
@@ -226,7 +225,7 @@ pub fn write_unix(unix_secs: u64) -> KResult<()> {
 /// the ladder did with it.
 ///
 /// Safe to call often: a reading for a second already offered is dropped, the
-/// same rule `gps::submit_time` uses, because re-offering the same instant only
+/// same rule the GNSS driver uses, because re-offering the same instant only
 /// restarts the slew against a moving target.
 pub fn submit() -> Option<clock::Source> {
     let unix = read_unix()?;

@@ -104,8 +104,17 @@ const BATCH: usize = 24;
 
 /// A reading further behind our own clock than this is a buffer artefact rather
 /// than a measurement, and correcting toward it would drag time backwards. Same
-/// rule and threshold as `gps::submit_time`.
+/// rule and threshold the retired I2C reader used.
 const STALE_SECS: u64 = 3;
+
+/// A constellation whose GSV has not been heard within this many sentences is
+/// dropped from the in-view sum. At roughly twelve sentences a second this is
+/// about half a minute: longer than any real sky-view change and short enough
+/// that a lost antenna stops claiming satellites.
+const GSV_STALE_SENTENCES: u32 = 400;
+
+/// How many constellation talkers' GSV counts are tracked at once.
+const GSV_TALKERS: usize = 8;
 
 static PORT: Mutex<Option<Port>> = Mutex::new(None);
 
@@ -174,6 +183,159 @@ static LAST_RMC_LEN: AtomicU32 = AtomicU32::new(0);
 static RMCS: AtomicU32 = AtomicU32::new(0);
 /// Complete sentences dropped because one pass produced more than `BATCH`.
 static DROPPED: AtomicU32 = AtomicU32::new(0);
+
+/// Last known navigation state for telemetry, filled by GGA, RMC and GSV.
+#[derive(Clone, Copy)]
+struct GsvTalker {
+    talker: [u8; 2],
+    in_view: u16,
+    last_seen: u32,
+    used: bool,
+}
+
+impl GsvTalker {
+    const fn new() -> Self {
+        Self {
+            talker: [0; 2],
+            in_view: 0,
+            last_seen: 0,
+            used: false,
+        }
+    }
+}
+
+struct Nav {
+    have_pos: bool,
+    lat: f64,
+    lon: f64,
+    alt_m: Option<f64>,
+    hdop: Option<f64>,
+    speed_mps: Option<f64>,
+    course_deg: Option<f64>,
+    unix_secs: u64,
+    gsv: [GsvTalker; GSV_TALKERS],
+    sats_in_view: u32,
+}
+
+impl Nav {
+    const fn new() -> Self {
+        Self {
+            have_pos: false,
+            lat: 0.0,
+            lon: 0.0,
+            alt_m: None,
+            hdop: None,
+            speed_mps: None,
+            course_deg: None,
+            unix_secs: 0,
+            gsv: [GsvTalker::new(); GSV_TALKERS],
+            sats_in_view: 0,
+        }
+    }
+}
+
+static NAV: Mutex<Nav> = Mutex::new(Nav::new());
+
+/// A valid position with a fix, ready for the LXMf LOCATION sensor.
+#[derive(Clone, Copy, Debug)]
+pub struct PositionFix {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub altitude_m: Option<f64>,
+    pub speed_mps: Option<f64>,
+    pub course_deg: Option<f64>,
+    pub hdop: Option<f64>,
+    pub unix_secs: u64,
+}
+
+/// The last position with a valid fix, or `None` without one.
+///
+/// Telemetry runs on a client's request and must not touch the receiver; it
+/// reads the snapshot this driver's task publishes instead. A position is only
+/// reported while the receiver currently reports a fix, so a momentary loss of
+/// fix withdraws LOCATION rather than sending a stale point.
+pub fn position() -> Option<PositionFix> {
+    if !FIX.load(Ordering::Relaxed) {
+        return None;
+    }
+    let nav = NAV.lock();
+    if !nav.have_pos {
+        return None;
+    }
+    Some(PositionFix {
+        latitude: nav.lat,
+        longitude: nav.lon,
+        altitude_m: nav.alt_m,
+        speed_mps: nav.speed_mps,
+        course_deg: nav.course_deg,
+        hdop: nav.hdop,
+        unix_secs: nav.unix_secs,
+    })
+}
+
+/// Applies a GGA sentence: fix quality, satellites used, HDOP, altitude and position.
+fn handle_gga(sentence: &str) {
+    let g = match crate::drivers::gps::parse_gga(sentence) {
+        Some(g) => g,
+        None => return,
+    };
+    FIX.store(g.fix_quality > 0, Ordering::Relaxed);
+    SATELLITES.store(g.sats_used, Ordering::Relaxed);
+    let mut nav = NAV.lock();
+    if let Some(hd) = g.hdop {
+        nav.hdop = Some(hd);
+    }
+    if g.fix_quality > 0 {
+        if let (Some(lat), Some(lon)) = (g.latitude, g.longitude) {
+            nav.have_pos = true;
+            nav.lat = lat;
+            nav.lon = lon;
+        }
+        if let Some(alt) = g.altitude_m {
+            nav.alt_m = Some(alt);
+        }
+    }
+}
+
+/// Applies a GSV sentence and recomputes satellites in view across talkers.
+fn handle_gsv(sentence: &str) {
+    let g = match crate::drivers::gps::parse_gsv(sentence) {
+        Some(g) => g,
+        None => return,
+    };
+    let seq = SENTENCES.load(Ordering::Relaxed);
+    let mut nav = NAV.lock();
+    let mut slot = None;
+    let mut spare = None;
+    for i in 0..GSV_TALKERS {
+        if !nav.gsv[i].used {
+            if spare.is_none() {
+                spare = Some(i);
+            }
+            continue;
+        }
+        if nav.gsv[i].talker == g.talker {
+            slot = Some(i);
+            break;
+        }
+    }
+    let idx = match slot.or(spare) {
+        Some(i) => i,
+        None => return,
+    };
+    nav.gsv[idx].used = true;
+    nav.gsv[idx].talker = g.talker;
+    nav.gsv[idx].in_view = g.in_view;
+    nav.gsv[idx].last_seen = seq;
+
+    let mut total = 0u32;
+    for t in &nav.gsv {
+        if t.used && seq.saturating_sub(t.last_seen) <= GSV_STALE_SENTENCES {
+            total += t.in_view as u32;
+        }
+    }
+    nav.sats_in_view = total;
+}
 
 fn now_ms() -> u32 {
     (crate::arch::xtensa::timer::uptime_ms() & 0xFFFF_FFFF) as u32
@@ -262,19 +424,10 @@ fn remember_rmc(s: &str) {
 
 /// Offers one decoded reading to the clock at the rung its status deserves.
 fn offer(sentence: &str) {
-    // Tell the two failures apart before parsing. A sentence whose checksum
-    // fails is damage on the wire; a sentence that checksums but has an empty
-    // time field is the receiver honestly reporting that it does not know the
-    // time yet, which is normal for the first half-minute after power-on.
-    if !crate::drivers::gps::checksum_ok(sentence) {
-        BAD_CHECKSUM.fetch_add(1, Ordering::Relaxed);
-        let bytes = sentence.as_bytes();
-        let n = core::cmp::min(bytes.len(), 128);
-        let mut buf = LAST_BAD.lock();
-        buf[..n].copy_from_slice(&bytes[..n]);
-        LAST_BAD_LEN.store(n as u32, Ordering::Release);
-        return;
-    }
+    // The service loop already rejected sentences whose checksum fails. A
+    // sentence that checksums but has an empty time field is the receiver
+    // honestly reporting that it does not know the time yet, which is normal
+    // for the first half-minute after power-on.
     let r = match crate::drivers::gps::parse_rmc(sentence) {
         Some(r) => r,
         None => {
@@ -285,6 +438,26 @@ fn offer(sentence: &str) {
     LAST_UNIX.store(r.unix_secs as u32, Ordering::Relaxed);
     LAST_MS.store(now_ms(), Ordering::Relaxed);
     FIX.store(r.fix, Ordering::Relaxed);
+
+    // Publish the position, motion and UTC time for telemetry. Coordinates and
+    // motion are only meaningful when the RMC status says the fix is valid.
+    {
+        let mut nav = NAV.lock();
+        nav.unix_secs = r.unix_secs;
+        if r.fix {
+            if let (Some(lat), Some(lon)) = (r.latitude, r.longitude) {
+                nav.have_pos = true;
+                nav.lat = lat;
+                nav.lon = lon;
+            }
+            if let Some(sp) = r.speed_mps {
+                nav.speed_mps = Some(sp);
+            }
+            if let Some(co) = r.course_deg {
+                nav.course_deg = Some(co);
+            }
+        }
+    }
 
     {
         let mut last = LAST_SUBMITTED.lock();
@@ -412,25 +585,26 @@ pub fn service() -> usize {
 
     for s in done.into_iter().flatten() {
         remember(&s);
+        // Validate every sentence before dispatching it, not only RMC: a
+        // damaged GGA or GSV would otherwise update fix, satellites or
+        // altitude from corrupted fields.
+        if !crate::drivers::gps::checksum_ok(&s) {
+            BAD_CHECKSUM.fetch_add(1, Ordering::Relaxed);
+            let bytes = s.as_bytes();
+            let n = core::cmp::min(bytes.len(), 128);
+            let mut buf = LAST_BAD.lock();
+            buf[..n].copy_from_slice(&bytes[..n]);
+            LAST_BAD_LEN.store(n as u32, Ordering::Release);
+            continue;
+        }
         match s.get(3..6) {
             Some("RMC") => {
                 RMCS.fetch_add(1, Ordering::Relaxed);
                 remember_rmc(&s);
                 offer(&s);
             }
-            Some("GGA") => {
-                // Fix quality is field 6, satellites used field 7. Kept because
-                // "no fix" and "no antenna" look alike in RMC's status field,
-                // and this is what tells them apart (GPS-006).
-                let f: alloc::vec::Vec<&str> = s.split(',').collect();
-                if let Some(q) = f.get(6) {
-                    FIX.store(*q != "0" && !q.is_empty(), Ordering::Relaxed);
-                }
-                if let Some(sats) = f.get(7) {
-                    let v = sats.trim_start_matches('0');
-                    SATELLITES.store(v.parse::<u32>().unwrap_or(0), Ordering::Relaxed);
-                }
-            }
+            Some("GGA") => handle_gga(&s),
+            Some("GSV") => handle_gsv(&s),
             _ => {}
         }
     }
@@ -462,10 +636,38 @@ pub fn render() -> alloc::string::String {
             core::str::from_utf8(&buf[..n.min(buf.len())]).unwrap_or("<not utf8>"),
         )
     };
+    let (have_pos, lat, lon, alt_m, hdop, sats_view) = {
+        let nav = NAV.lock();
+        (
+            nav.have_pos,
+            nav.lat,
+            nav.lon,
+            nav.alt_m,
+            nav.hdop,
+            nav.sats_in_view,
+        )
+    };
+    let lat_s = if have_pos {
+        alloc::format!("{:.6}", lat)
+    } else {
+        alloc::string::String::from("-")
+    };
+    let lon_s = if have_pos {
+        alloc::format!("{:.6}", lon)
+    } else {
+        alloc::string::String::from("-")
+    };
+    let alt_s = alt_m
+        .map(|v| alloc::format!("{:.1}", v))
+        .unwrap_or_else(|| alloc::string::String::from("-"));
+    let hdop_s = hdop
+        .map(|v| alloc::format!("{:.2}", v))
+        .unwrap_or_else(|| alloc::string::String::from("-"));
     let ported = PORT.lock().is_some();
     alloc::format!(
         "gnss_rail: {}\ngnss_port: {}\ngnss_bytes: {}\ngnss_sentences: {}\ngnss_rx_errors: {}\
          \ngnss_bad: {}\ngnss_time: {}\ngnss_age: {}s\ngnss_fix: {}\ngnss_sats: {}\
+         \ngnss_sats_view: {}\ngnss_lat: {}\ngnss_lon: {}\ngnss_alt_m: {}\ngnss_hdop: {}\
          \ngnss_submits: {}\ngnss_refused: {}\ngnss_stale: {}\ngnss_overflow: {}\ngnss_rmcs: {}\ngnss_dropped: {}\ngnss_no_time_yet: {}\ngnss_last: {}\ngnss_last_rmc: {}\ngnss_last_bad: [{}] ({})\ngnss_polls: {}\ngnss_peak_drain: {}\ngnss_fifo_full: {}\n",
         if RAIL_OK.load(Ordering::Acquire) { "3.3V" } else { "unset" },
         if ported { "38400 8N1" } else { "closed" },
@@ -477,6 +679,11 @@ pub fn render() -> alloc::string::String {
         if last == 0 { 0 } else { now.wrapping_sub(last) / 1000 },
         if FIX.load(Ordering::Relaxed) { "yes" } else { "no" },
         SATELLITES.load(Ordering::Relaxed),
+        sats_view,
+        lat_s,
+        lon_s,
+        alt_s,
+        hdop_s,
         SUBMITS.load(Ordering::Relaxed),
         REFUSED.load(Ordering::Relaxed),
         STALE.load(Ordering::Relaxed),

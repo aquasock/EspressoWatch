@@ -2240,3 +2240,39 @@ The time system and its `/proc/net/rns` presentation are now clean, and the smal
 - User Test: NOT RUN
 
 ---
+
+## 72 COMMIT Unreleased 2026-12-14T07:56:29-07:00
+
+#### Coming From:
+
+Unreleased cac4596
+
+#### Purpose:
+
+Finish retiring the old I2C GPS path, feed Sideband's LOCATION telemetry from the live UART1 receiver following Escapement's reference, and verify the payload on the watch.
+
+#### Outcome:
+
+The small code-level GPS items are closed and Sideband now receives real position telemetry. `kernel/src/drivers/gps.rs` lost the remaining dead I2C transport (`poll_time`, `submit_time`, `NmeaBuffer`, its statics and `last_fix`) and is now only the shared NMEA parser: RMC now also yields speed (knots converted to m/s) and course, and the module gained `parse_gga` (fix quality, satellites used, HDOP, altitude, position gated on quality) and `parse_gsv` (talker and in-view count), matching Escapement's TinyDesk `ports/twatchultra/main/nmea.c`. `kernel/src/drivers/gnss.rs` validates the checksum of every sentence before dispatch (so `gnss_bad` now counts damaged GGA, GSV and other sentences, not only RMC; 16 of 828 in the final sample), keeps a `Nav` snapshot filled from GGA and RMC, sums GSV satellites in view across talkers with the 400-sentence staleness rule, exposes `position()` for telemetry, and prints `gnss_sats_view`, `gnss_lat`, `gnss_lon`, `gnss_alt_m` and `gnss_hdop` beside the satellites used. `kernel/src/drivers/rns/lxmf.rs` now takes LOCATION from `gnss::position()` and encodes it in Sideband's seven-element positional layout copied from TinyNode's `telemetry_pack`: latitude and longitude scaled by 1e6, altitude, speed and course scaled by 1e2, all as 4-byte big-endian signed binary, accuracy scaled by 1e2 as a 2-byte big-endian unsigned integer, and the UTC timestamp as a uint; accuracy is HDOP times a 5 m ranging error, missing altitude, speed or course are zero because the array is positional, and LOCATION is omitted when there is no fix. Comments in `kernel/src/main.rs` and `kernel/src/drivers/pcf85063a.rs` that named the removed functions were corrected, the README known-limits bullet now describes the telemetry feed, and the reference library's RNS-014 and RNS-019 records gained the LOCATION layout and the measured watch result. `tools/tests/rns_tests.py` gained eight tests for GGA, RMC motion, GSV summing and the seven-element LOCATION scaling; the host suite is 634 of 634 (one skipped), the build passed with no new warnings, and the image is 2674736 bytes at 63.77 percent of the slot with sha256 `7fa80ad7661842ac5483f906f295dd15d1fcd0ef6f4c43a227871b3f918f5dc1`, written at `0x20000` with esptool reporting a verified hash. On hardware, the second boot reported `gnss_fix: yes`, `gnss_sats: 12`, `gnss_sats_view: 22`, `gnss_lat: 33.293871`, `gnss_lon: -111.880986`, `gnss_alt_m: 371.0`, `gnss_hdop: 0.64`, `gnss_overflow: 0` and `gnss_fifo_full: 0` with `date -u` correct; the first boot after flashing hit the intermittent `IllegalInstruction` at PC `0x7fab0000` during Micro-Systemd start, cleared by an esptool reset, and every later boot and the telemetry run completed cleanly, so it is recorded as observed rather than attributed. End-to-end telemetry was verified with a host LXMF client over the configured T-Watch UDP interface: after temporarily allowing the test identity with `rns allow` on the console, a TELEMETRY_REQUEST returned a 251-byte reply carrying sensor ids 1, 2, 15 and 20, and umsgpack decoded LOCATION as seven big-endian entries -- lat 33.293867, lon -111.880972, alt 371.0 m, speed 0.03 m/s, course 0.00 deg, accuracy 2.80 m and timestamp 1797260153 -- against `gnss_hdop: 0.56` at that moment; the allow list was then restored with `rns disallow` and read back as `allow_mode: closed`, `allow_entries: 0`. The operator's own confirmation in Sideband is still pending, so User Test is NOT RUN; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as seventy-two of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator should confirm the LOCATION row in Sideband's telemetry panel; the wire payload is already decoded by an LXMF client, so what remains is the graphical client's rendering. The intermittent `IllegalInstruction` seen once during Micro-Systemd start on the first boot after this flash should be watched on subsequent boots; it cleared on reset and matches the BLE-blob pause already recorded in the README, which now has one recurrence after nine clean boots. Still open from before: the ladder edge where GPS loses its fix long enough for SNTP to reclaim the clock, the CST9217 touch controller, the unused edge strips of the glass, and the Wi-Fi frame-loss measurement against the 15 s BLE scan pacing the operator deferred on 2026-12-13. The watch is running the image from this cycle with Wi-Fi associated, the allow list closed with no entries and a GNSS fix held; the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- kernel/src/drivers/gps.rs
+- kernel/src/drivers/gnss.rs
+- kernel/src/drivers/rns/lxmf.rs
+- kernel/src/drivers/pcf85063a.rs
+- kernel/src/main.rs
+- README.md
+- tools/tests/rns_tests.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

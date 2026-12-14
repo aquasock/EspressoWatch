@@ -781,7 +781,7 @@ fn telemetry_field() -> Option<Vec<u8>> {
 fn telemetry_map() -> Vec<u8> {
     let mut entries = 3usize; // TIME, INFORMATION, RAM
     let sensors = crate::drivers::sensors::snapshot();
-    let fix = crate::drivers::gps::last_fix();
+    let fix = crate::drivers::gnss::position();
     if sensors.pressure.is_some() {
         entries += 1;
     }
@@ -829,14 +829,13 @@ fn telemetry_map() -> Vec<u8> {
         e.uint(SID_HUMIDITY);
         e.f64(h as f64);
     }
-    // LOCATION is a two-element array of latitude then longitude in decimal
-    // degrees, and is only written when there is a real fix: a position
-    // without one is the receiver's stale field and would be a plausible lie.
-    if let Some((lat, lon)) = fix {
-        e.uint(SID_LOCATION);
-        e.array_len(2);
-        e.f64(lat);
-        e.f64(lon);
+    // LOCATION follows Sideband's packed layout: a seven-element positional
+    // array of big-endian fixed-width blobs, scaled back down by the client as
+    // latitude/longitude 1e6, altitude 1e2, speed 1e2, course 1e2, accuracy
+    // 1e2, then the UTC timestamp as a uint. It is only written while the
+    // receiver has a fix: a position without one would be a plausible lie.
+    if let Some(p) = fix {
+        encode_location(&mut e, &p);
     }
     if let Some(m) = sensors.magnetic {
         e.uint(SID_MAGNETIC_FIELD);
@@ -847,6 +846,69 @@ fn telemetry_map() -> Vec<u8> {
     }
 
     e.finish()
+}
+
+/// Rounds a scaled measurement to the nearest integer, away from zero on ties.
+/// The client scales LOCATION's big-endian blobs back down by 1e6 or 1e2, so
+/// this preserves the receiver's digits rather than truncating them.
+fn scaled_i32(v: f64, scale: f64) -> i32 {
+    let s = v * scale;
+    if s < 0.0 {
+        (s - 0.5) as i32
+    } else {
+        (s + 0.5) as i32
+    }
+}
+
+fn put_be_i32(e: &mut Encoder, v: i32) {
+    e.bin(&v.to_be_bytes());
+}
+
+fn put_be_u16(e: &mut Encoder, v: u16) {
+    e.bin(&v.to_be_bytes());
+}
+
+/// Sideband's LOCATION sensor (0x02), laid out as TinyNode's telemetry_pack
+/// does: seven positional entries, each fixed-width big-endian bytes except
+/// the final timestamp. Speed is metres per second converted from RMC's knots,
+/// course is degrees true, and accuracy is HDOP times a 5 m ranging error -- an
+/// approximation labelled as such because the receiver measures HDOP, not
+/// metres. Missing altitude, speed or course are written as zero because the
+/// client indexes a fixed array; when there is no fix the whole key is omitted.
+fn encode_location(e: &mut Encoder, p: &crate::drivers::gnss::PositionFix) {
+    const UERE_M: f64 = 5.0;
+
+    let lat_e6 = scaled_i32(p.latitude, 1e6);
+    let lon_e6 = scaled_i32(p.longitude, 1e6);
+    let alt_cm = scaled_i32(p.altitude_m.unwrap_or(0.0), 1e2);
+    let speed_cms = scaled_i32(p.speed_mps.unwrap_or(0.0), 1e2);
+    let course_cdeg = scaled_i32(p.course_deg.unwrap_or(0.0), 1e2);
+    let acc_cm = match p.hdop {
+        Some(h) if h > 0.0 => scaled_i32(h * UERE_M, 1e2),
+        _ => 0,
+    };
+    let accuracy = if acc_cm < 0 {
+        0u16
+    } else if acc_cm > u16::MAX as i32 {
+        u16::MAX
+    } else {
+        acc_cm as u16
+    };
+    let stamp = if p.unix_secs == 0 {
+        super::wall_secs_pub()
+    } else {
+        p.unix_secs
+    };
+
+    e.uint(SID_LOCATION);
+    e.array_len(7);
+    put_be_i32(e, lat_e6);
+    put_be_i32(e, lon_e6);
+    put_be_i32(e, alt_cm);
+    put_be_i32(e, speed_cms);
+    put_be_i32(e, course_cdeg);
+    put_be_u16(e, accuracy);
+    e.uint(stamp);
 }
 
 /// One line a client shows as a copyable Information row: what this is, how long

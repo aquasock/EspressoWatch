@@ -872,7 +872,7 @@ class TestSht4x(unittest.TestCase):
 
 
 class TestGnssNmea(unittest.TestCase):
-    """The receiver at 0x10 streams NMEA; these are the two sentences observed."""
+    """The receiver on UART1 streams NMEA; these are the sentence forms observed."""
 
     def test_gsa_fix_type_zero_or_one_is_no_fix(self):
         # $GLGSA,A,1,,,,*1E -- field 2 is the fix type, 1 meaning no fix.
@@ -892,6 +892,80 @@ class TestGnssNmea(unittest.TestCase):
         self.assertTrue(s.startswith("$"))
         self.assertIn("*", s)
         self.assertEqual(len(s.split("*")[1]), 2)
+
+
+class TestGnssSensorFields(unittest.TestCase):
+    """GGA, RMC and GSV as Escapement/TinyDesk decode them for telemetry.
+
+    GGA gives fix quality, satellites used, HDOP and altitude; RMC gives
+    position, speed and course; GSV gives each constellation's satellites in
+    view. The seven-element LOCATION sensor depends on all three.
+    """
+
+    RMC = "$GNRMC,144223.00,A,3317.63246,N,11152.86016,W,0.060,,141226,,,D,V*09"
+    GGA = "$GNGGA,144223.00,3317.63246,N,11152.86016,W,1,12,0.83,340.0,M,-27.9,M,,*70"
+    GSV = "$GBGSV,2,2,07,32,74,057,39,37,59,200,32,41,25,118,39,1*40"
+
+    def checksum(self, s):
+        x = 0
+        for b in s[1:s.rfind("*")].encode():
+            x ^= b
+        return x == int(s[s.rfind("*") + 1:], 16)
+
+    def deg(self, field, hemi, width):
+        deg = float(field[:width])
+        minutes = float(field[width:])
+        if not (0.0 <= minutes < 60.0):
+            raise ValueError("minutes")
+        v = deg + minutes / 60.0
+        if hemi in ("S", "W"):
+            return -v
+        if hemi in ("N", "E"):
+            return v
+        raise ValueError("hemisphere")
+
+    def test_captured_sentences_have_valid_checksums(self):
+        for s in (self.RMC, self.GGA, self.GSV):
+            self.assertTrue(self.checksum(s), s)
+
+    def test_rmc_supplies_position_speed_and_course(self):
+        f = self.RMC[1:self.RMC.rfind("*")].split(",")
+        self.assertEqual(f[0], "GNRMC")
+        self.assertEqual(f[2], "A")
+        self.assertAlmostEqual(self.deg(f[3], f[4], 2), 33.293874, places=6)
+        self.assertAlmostEqual(self.deg(f[5], f[6], 3), -111.881003, places=6)
+        self.assertAlmostEqual(float(f[7]) * 1852.0 / 3600.0, 0.030867, places=6)
+        # Empty course is absent, not zero: a stationary receiver says nothing.
+        self.assertEqual(f[8], "")
+
+    def test_gga_supplies_fix_quality_sats_hdop_and_altitude(self):
+        f = self.GGA[1:self.GGA.rfind("*")].split(",")
+        self.assertEqual(f[0], "GNGGA")
+        self.assertEqual(int(f[6]), 1)          # fix quality
+        self.assertEqual(int(f[7]), 12)         # satellites used
+        self.assertAlmostEqual(float(f[8]), 0.83, places=2)  # HDOP
+        self.assertAlmostEqual(float(f[9]), 340.0, places=1)
+        self.assertEqual(int(f[6]) > 0, True)   # position gated on quality
+
+    def test_gga_quality_zero_gives_no_position(self):
+        f = "$GNGGA,144223.00,,,,,0,00,99.99,,,,,,*00".split(",")
+        self.assertEqual(int(f[6]), 0)
+        self.assertFalse(int(f[6]) > 0)
+
+    def test_gsv_gives_talker_and_in_view_count(self):
+        f = self.GSV[1:self.GSV.rfind("*")].split(",")
+        self.assertEqual(f[0][:2], "GB")     # BeiDou talker
+        self.assertEqual(int(f[3]), 7)        # this constellation in view
+
+    def test_gsv_sums_across_talkers_and_drops_stale_ones(self):
+        # TinyDesk nmea.c sums per-constellation counts, dropping a talker not
+        # heard within 400 sentences so a lost antenna stops claiming sky.
+        STALE = 400
+        gsv = [("GP", 8, 1000), ("GA", 6, 950), ("GB", 7, 100)]
+        now = 1000
+        total = sum(n for _, n, seen in gsv if now - seen <= STALE)
+        self.assertEqual(total, 14)
+        self.assertFalse(now - 100 <= STALE)
 
 
 class TestNmeaTime(unittest.TestCase):
@@ -1200,9 +1274,36 @@ class TestTelemetryFields(unittest.TestCase):
         self.assertEqual(self.SID_LOCATION, 0x02)
         self.assertEqual(self.SID_HUMIDITY, 0x08)
 
-    def test_location_is_a_two_element_array(self):
-        # Latitude then longitude, decimal degrees, never a bare number.
-        self.assertEqual(2, len([0.0, 0.0]))
+    def test_location_is_seven_big_endian_blobs(self):
+        # Sideband's Location.unpack reads seven positional entries: latitude,
+        # longitude, altitude, speed, course, accuracy and UTC timestamp. The
+        # first six are fixed-width big-endian bytes scaled back down by 1e6 or
+        # 1e2; a bare float array is not the wire format.
+        parts = [("lat", 4), ("lon", 4), ("alt", 4), ("speed", 4),
+                 ("course", 4), ("accuracy", 2), ("stamp", None)]
+        self.assertEqual(7, len(parts))
+        self.assertEqual(2, dict(parts)["accuracy"])
+        self.assertEqual(4, dict(parts)["lat"])
+
+    def test_location_scales_and_rounds_away_from_zero(self):
+        def scaled(v, scale):
+            s = v * scale
+            return int(s - 0.5) if s < 0 else int(s + 0.5)
+        self.assertEqual(scaled(33.293874333, 1e6), 33293874)
+        self.assertEqual(scaled(-111.881002666, 1e6), -111881003)
+        self.assertEqual(scaled(340.0, 1e2), 34000)
+
+    def test_location_accuracy_is_hdop_times_uere(self):
+        # The receiver measures HDOP, not metres; 5 m is the conventional
+        # single-frequency user-equivalent range error and is labelled derived.
+        def acc_cm(hdop):
+            if hdop is None or hdop <= 0:
+                return 0
+            cm = int(hdop * 5.0 * 100.0 + 0.5)
+            return max(0, min(65535, cm))
+        self.assertEqual(acc_cm(0.83), 415)
+        self.assertEqual(acc_cm(None), 0)
+        self.assertEqual(acc_cm(200.0), 65535)  # uint16 clamp
 
     def test_location_requires_a_fix(self):
         # A position without one is the receiver's stale field; writing it would

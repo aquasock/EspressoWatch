@@ -836,12 +836,9 @@ fn heartbeat_task(_arg: usize) {
         // is not touched on every pass.
         crate::drivers::pcf85063a::service();
 
-        // `drivers::gps::submit_time` stays uncalled: it reads a receiver over
-        // I2C at 0x10, which is where the Waveshare board's part answered. On
-        // this board the receiver is on UART1 and `drivers::gnss` reads it, so
-        // that I2C path would address a bus with nothing on it -- and it wedged
-        // this task once, printing once and never looping again.
-        // crate::drivers::gps::submit_time();
+        // The receiver is on UART1 and serviced by its own `gnss::task`; nothing
+        // is polled from the heartbeat, which also avoids the old I2C-at-0x10
+        // path that wedged this task once on hardware the watch does not have.
 
         sleep_ms(HEARTBEAT_MS);
     }
