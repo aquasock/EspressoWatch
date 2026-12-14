@@ -145,6 +145,8 @@ rules:
 | Where must a socket wait for data | `API-008` |
 | How does a program draw on the display | `DEV-007` |
 | Why is drawing a full screen slow when the bus is fast | `DEV-008` |
+| How does the panel console draw text | `DEV-009` |
+| Why does the BLE keyboard connect without pairing | `DEV-010` |
 | Is the systimer tick frozen, and why does the CPU never idle | `API-014` |
 | Why does a program that sleeps still burn CPU | `API-015` |
 | How does one task wait for another to finish | `API-016` |
@@ -198,6 +200,8 @@ DEV-004: "An SD card initialises at 3.3 V and only drops to 1.8 V after both sid
 DEV-005: "The card fitted on this bench is SDHC with 15601664 sectors of 512 bytes, 7618 MiB, holding one FAT32 partition of type 0x0c at LBA 2048 with 512-byte sectors, 8 sectors per cluster so 4096 bytes per cluster, 1946140 clusters and the label ESPWATCH"
 DEV-007: "The display primitive is a 320x400 RGB565 framebuffer in PSRAM exposed as /dev/fb0: a client writes pixels at a byte offset and calls FBIO_PRESENT, which pushes the frame over SPI3 in 43 to 44 ms. One buffer, no shared mapping, and never refreshed on a timer, so an idle board stays idle with a frame already on the glass"
 DEV-008: "The drawing layer is embedded-graphics 0.8 over /dev/fb0, no_std and allocator-free, with bulk fills written as rows and draw_iter coalescing pixels into runs. Measured: ~22 us per write syscall and ~95 us for a 640-byte write, so the copy into the frame runs at ~8.6 MB/s and dominates a 49 ms full-screen clear, while presenting the whole frame over SPI takes 43 ms -- so a shared mapping beats DMA as the next optimisation"
+DEV-009: "The panel console draws Lumen into the framebuffer at one dot per pixel, 45 columns by 40 rows in the 320x400 window, composing a redraw in PSRAM and presenting once; glyphs must resolve through drivers::font because Lumen has side bearings and font_box is full bleed, so a Lumen-only lookup renders every frame character as '?', and the window anchors at the top of the ring until more lines exist than fit or the first screenful lands at the bottom"
+DEV-010: "The K06 BLE keyboard connects and types with no pairing, because it sends HID reports unencrypted; the GATT handshake discovers the HID service and subscribes to EVERY CCCD rather than the first, since the keyboard's input report is one of several and subscribing by position attaches notifications to the wrong handle while the link still looks healthy. A device requiring encryption would need SMP, which is not implemented"
 FS-001: "A FAT32 BPB carries the sector size, sectors per cluster, reserved sector count, FAT count, root cluster and FAT size, and every cluster number is read against those rather than assumed"
 FS-002: "Each long-filename entry holds 13 UCS-2 code units, is sequence-numbered, and the entries are stored in reverse order immediately before the 8.3 entry they belong to"
 FS-003: "A FAT entry's next cluster is the low 28 bits of the 32-bit word, with the top four bits reserved, and the end of a chain is any value at or above 0x0FFFFFF8"
@@ -1542,6 +1546,36 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "kernel/build.rs: libfb and fbdraw registered, since userland binaries are listed explicitly"
     - "Measurement on this bench 2026-12-13 (core-log entry 42)"
   verification: "Established on the glass and in the numbers. Pixels were read back at five chosen points and matched the scene exactly: the background band read 0841, the thin rectangle's stroke ffff, its empty interior 0000, the filled rectangle's body 001f, and a cyan line 07ff; a glyph row showed ffff strokes on the 0841 band, so text renders through draw_iter coalescing. fbdraw reports 105 ms to draw (clear 49, shapes 33, text 23) and 43 ms to present. The bench reports 400 x 640-byte writes at 38 ms and 400 x 8-byte writes at 9 ms. The host suite stayed at 619 passing."
+
+- record_id: DEV-009
+  kind: DEVICE
+  topic_id: DEV
+  title: "The panel console is Lumen at one dot per pixel, 45x40 in the 320x400 window"
+  status: VERIFIED
+  verified_date: 2026-12-13
+  statement: "kernel/src/drivers/panelterm.rs draws into the framebuffer rather than at a panel, through fb::draw_text_row_cp, in Lumen at one font dot per pixel. The 7x10 cell in a 320x400 surface is 45 columns by 40 rows, every row fully visible, and a redraw composes all of them in PSRAM and issues a single present. It previously called st7789, which drove the other board's 172x320 panel on pins that are this panel's data lanes, so it drew nothing here; the redirect needed three call sites -- fill, draw_text_row_cp and draw_text_line -- plus a palette that no longer borrows ST7789's colour constants."
+  consequence: "Two rules follow from the shape. A glyph resolves through drivers::font, never from a table directly: the two tables are not interchangeable, because Lumen is a 5x7 dot-matrix with a side bearing in columns 0 and 6 while font_box is full bleed so rules join between cells, and a lookup that knows only Lumen renders every frame character as '?'. And the window anchors at the top of the scroll ring until more lines have been written than fit, because a terminal grows downward and only scrolls once full; anchoring to the newest lines unconditionally put the first ten lines at the bottom of the glass with thirty blank rows above them. A redraw costs 78 to 123 ms because it rebuilds every row and presents the whole frame, which is the price of converting from per-row bus writes to one present and is the thing partial redraw would fix."
+  sources:
+    - "kernel/src/drivers/panelterm.rs: redraw, feed, window_index, palette and the WELCOME banner"
+    - "kernel/src/drivers/fb.rs: draw_text_row_cp, draw_text_line, TEXT_COLS and TEXT_ROWS"
+    - "kernel/src/drivers/font.rs: the two-table codepoint lookup"
+    - "Measurement on this bench 2026-12-13 (core-log entries 44 and 45)"
+  verification: "Verified on the glass, which is the only admissible evidence for a write-only panel. The banner's frame was checked by dumping pixels rather than by looking: the top rule at y=5 and the bottom rule at y=85 are unbroken from column 3 rightward and the vertical rules are lit at consecutive rows, which a '?' fallback cannot produce because Lumen's side bearings leave columns 0 and 6 empty. The grid reports 45 cols x 40 rows at boot, and /proc/panel reports lit-pixel count, the first lit coordinate and a bitmask of which text rows contain ink, which is what distinguishes a black screen from text drawn in the wrong place."
+
+- record_id: DEV-010
+  kind: DEVICE
+  topic_id: DEV
+  title: "A BLE HID keyboard connects without pairing here, and the key path is lossless end to end"
+  status: VERIFIED
+  verified_date: 2026-12-13
+  statement: "The K06 BLE keyboard connects to this board with no pairing and no bonding: the link comes up at HCI handle 0x0001, the GATT handshake discovers the HID service at 0x0011..0x0034, finds three CCCDs with the first at 0x0016, and subscribes to all three rather than only the first. Keys then travel ATT notification to HID report ring to panel session. This device sends its HID reports unencrypted, so the encryption counters stay at zero throughout and the driver's lack of SMP never comes into play."
+  consequence: "Subscribing to every CCCD rather than the first is what makes this work: a keyboard's input report is one of several report characteristics -- keyboard, consumer control, touchpad, system -- and the first CCCD in the service is not reliably the keyboard's, so subscribing by position would attach notifications to the wrong handle and the console would receive nothing while the link looked healthy. The no-pairing result is a property of this keyboard and not of the driver: a device that requires encryption would fail to connect, and supporting one needs SMP, which is not implemented. Two diagnostics are misleading and cost time during this verification: `ble status` reports only advertising state, so a connected link reads as `inactive`, and the ATT, HID and panel counters print to the serial console instead of being returned through their ioctls."
+  sources:
+    - "kernel/src/drivers/att.rs: the MTU, service search, characteristic discovery and CCCD subscription state machine"
+    - "kernel/src/drivers/ble_hci.rs: the scan and connect state machine, and watch_start"
+    - "kernel/src/drivers/ble.rs: the ioctl surface, BLE_ATT_STATUS and BLE_SEEN"
+    - "Measurement on this bench 2026-12-13 (core-log entry 47)"
+  verification: "Measured end to end on the board and lossless at every handoff: 37 ATT notifications received, 19 keys taken from the HID report ring with 0 dropped, and 19 arriving at the panel with 0 dropped, after which they appear in the shell's line buffer as typed characters -- the user confirmed seeing them on the console. The GATT state machine reached att_step 6, subscribed, with 0 ATT errors and a 23-byte MTU. Earlier failed attempts were traced to the keyboard being switched off mid-session, which appears as disconnect reason 0x08, CONNECTION_TIMEOUT, and as no link at all; that distinction matters because it looks identical to a driver fault from the counters alone."
 
 ```
 

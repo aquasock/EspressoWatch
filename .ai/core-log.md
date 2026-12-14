@@ -1476,3 +1476,33 @@ None.
 - User Test: N/A
 
 ---
+
+## 48 COMMIT Unreleased 2026-12-13T18:03:32-07:00
+
+#### Coming From:
+
+Unreleased 003023d
+
+#### Purpose:
+
+Bring the README and the reference library up to the board's actual state, since the display, the console and the keyboard all landed without either being updated.
+
+#### Outcome:
+
+This was owed: the README had been describing a board that no longer existed. Eight claims were false and one was stale by a factor of two. The false ones all said something was missing that now works. The known-limits section still claimed four-lane bit-banging took seconds per frame, that the panel console had no driver for this glass, that BLE was inactive in the default build, and that the SPI driver was present but did not work; in fact the display has run over SPI3 from a framebuffer since entry 41, seat0 has drawn Lumen into it since entry 44, and a BLE keyboard has typed into that console since entry 47. Section 3.9 still carried a parenthetical saying the port had no CO5300 console and that seat0 did not reach the watch face, which was the same claim in a second place. The stale figure was the test count, still reading 619 across 10 harnesses where the suite is now 626 across 11. The rewrite is not a deletion of the old text but a replacement with what is measured: the known-limits list now leads with the things that are true and actionable -- that a keystroke costs 78 to 123 ms because every redraw rebuilds all forty rows, that `ble status` reports advertising state only so a connected link reads as inactive, that a BLE device requiring encryption could not connect, that the edge strips are unowned and touch is undriven -- and the panel console gained its own subsection carrying the geometry and the keyboard measurements. Two new records went in for facts that existed only in log entries: DEV-009 for the console's geometry and the two rules that follow from it, that a glyph must resolve through drivers::font because the two tables are not interchangeable and that the window anchors at the top until it fills, and DEV-010 for the keyboard, whose load-bearing detail is that every CCCD in the HID service is subscribed rather than the first, because a keyboard's input report is one of several and subscribing by position attaches notifications to the wrong handle while the link still looks healthy. Section 9's drawing item was also brought forward: it described the framebuffer-copy cost, which is still true, but the larger cost now sits above it in the console rebuilding every row, and the entry now says both and names partial redraw as the fix. Deliberately not changed: the changelog entries and the historical log entries, because they record what was true when written, and the "fixed on the previous board" list, which is already scoped by its heading. The full 16 MiB backup taken alongside this cycle is verified separately: 16777216 bytes, sha256 caf0acac, bootloader magic present, partition table magic present, and the app region byte-identical to the last flashed image across all 2599072 bytes. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at forty-eight of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and `None` for Files Modified, which a documentation cycle requires.
+
+#### Next Steps:
+
+The documents now describe the board as it is, so the next work is the one measured cost this cycle wrote down rather than removed: partial redraw. A keystroke currently rebuilds all forty rows of the console and presents the whole 320x400 frame for 78 to 123 ms when one line changed, and the present path already takes a window, so the work is tracking which rows are dirty in panelterm and presenting only that band. The two BLE diagnostics recorded as known limits are small and would have saved time during entry 47: `ble status` should report link state as well as advertising state, and the ATT, HID and panel counters should be readable through their ioctls rather than only printed to a serial console that may itself be the one in use. Beyond those, the edge strips and touch are the two capabilities the board visibly lacks: a clock on the top strip and buttons on the other three, painted in panel coordinates outside fb0 through one rectangle operation, and the CST9217 at 0x1A driven so that input does not depend on a paired keyboard. Escapement's measured geometry for both is available in its own records when that work starts, and this project deliberately leaves the strips untouched until then.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
