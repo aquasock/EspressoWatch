@@ -2849,3 +2849,33 @@ The operator should confirm the 4 MB-slot build on the watch (for example run a 
 - User Test: NOT RUN
 
 ---
+
+## 91 COMMIT Unreleased 2026-12-14T10:55:47-07:00
+
+#### Coming From:
+
+Unreleased 0ab1a03
+
+#### Purpose:
+
+Record the operator's hardware acceptance of the 4 MB userland execution region with 64 KB slots from entry 90, which that entry left as `User Test: NOT RUN`.
+
+#### Outcome:
+
+The operator confirmed the 4 MB-slot build works well on the watch, which closes the acceptance for entry 90. No code changed in this cycle and no image was flashed; the watch is running the entry 90 image with `USER_REGION_SIZE` 4 MB, 32 slots of 64 KB (2 MB text + 2 MB data), the ~4 MB PSRAM kernel heap, and all userland binaries linked for the 64 KB slot script. Entry 90 is superseded only in its User Test value by this entry, which records the operator's reported pass. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as ninety-one of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `None` for Files Modified since no engineering file changed, and allowed Status values.
+
+#### Next Steps:
+
+The slot-size item is closed: 64 KB per half per slot gives userland more text and data headroom while keeping 32 slots. `ratatui-widgets` still exceeds the 64 KB text slot by about 75 KB if it were ever wanted; panel rendering still draws foreground colour only with no background, inverse video or underline. Remaining open work elsewhere is unchanged from entry 90: the clock ladder edge parked by the operator, the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, and the README's untested-on-this-board items (coredumps, `passwd`/PBKDF2, `chroot`, `flock`, OTA slot switching, interactive `rnsh` on a pseudoterminal and job control over a pty). The watch is running the entry 90 image with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
