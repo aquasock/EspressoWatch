@@ -8,11 +8,13 @@
 //! (`0x58CB`) two pixels thick with the ten-pixel corner radius, over the black
 //! background the boot clear leaves.
 //!
-//! Only the chrome is drawn here -- no labels yet. The corner rules are the
-//! ones TinyDesk measured and the operator accepted: a button rounds where it
-//! faces the desktop and at the outer end of its group, and stays square where
-//! it runs into a neighbour along the glass, so a column reads as one frame
-//! around the screen rather than five separate boxes.
+//! The chrome is drawn with one label so far: the bottom-right button carries
+//! \"Ctrl+C\" in Lumen at 2x, bright green, centred in the button face. The rest
+//! are still unlabelled. The corner rules are the ones TinyDesk measured and the
+//! operator accepted: a button rounds where it faces the desktop and at the
+//! outer end of its group, and stays square where it runs into a neighbour
+//! along the glass, so a column reads as one frame around the screen rather
+//! than five separate boxes.
 //!
 //! Geometry, in visible-glass coordinates (the controller's 22-column RAM
 //! offset is added by `co5300`):
@@ -43,6 +45,16 @@ const BTN_N: i32 = 3;
 /// sitting in black margin rather than as one continuous band.
 const COL_EDGE: u16 = 0x58CB;
 const COL_FILL: u16 = 0x10A2;
+
+/// Label ink: full-brightness green.
+const COL_LABEL: u16 = 0x07E0;
+
+use crate::drivers::font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FONT_LAST};
+
+/// The one label painted so far: bottom-right slot, \"Ctrl+C\" at 2x.
+const BTN_LABEL_SLOT: i32 = BTN_N - 1;
+const BTN_LABEL: &str = "Ctrl+C";
+const BTN_LABEL_SCALE: i32 = 2;
 
 const FB_X0: i32 = 45;
 const FB_Y0: i32 = 45;
@@ -200,9 +212,59 @@ fn bottom_pixel(x: i32, y: i32) -> u16 {
         if x < g0 || x > g1 {
             continue;
         }
-        return button_pixel(x, y, g0, BTN_Y0, g1, BTN_Y1, bar_corners(s));
+        let c = button_pixel(x, y, g0, BTN_Y0, g1, BTN_Y1, bar_corners(s));
+        // Gate on the face so glyph ink can never eat into the violet border.
+        if s == BTN_LABEL_SLOT && c == COL_FILL {
+            if let Some(col) = label_pixel(x, y) {
+                return col;
+            }
+        }
+        return c;
     }
     0x0000
+}
+
+/// Top-left of the 2x label inside the bottom-right button, centred in the
+/// face inset by the corner radius (TinyDesk's label_place bounds).
+fn label_origin() -> (i32, i32) {
+    let s = BTN_LABEL_SLOT;
+    let g0 = btn_slot_x(s) + BTN_SEP;
+    let g1 = btn_slot_x(s + 1) - 1;
+    let n = BTN_LABEL.len() as i32;
+    let w = n * (FONT_CELL_W as i32) * BTN_LABEL_SCALE;
+    let h = (FONT_CELL_H as i32) * BTN_LABEL_SCALE;
+    let fx0 = g0 + BTN_RADIUS;
+    let fx1 = g1 - BTN_RADIUS;
+    let fy0 = BTN_Y0 + BTN_RADIUS;
+    let fy1 = BTN_Y1 - BTN_RADIUS;
+    (
+        fx0 + ((fx1 - fx0 + 1) - w) / 2,
+        fy0 + ((fy1 - fy0 + 1) - h) / 2,
+    )
+}
+
+/// The label ink at `(x, y)`, if this pixel is inside a lit glyph dot.
+fn label_pixel(x: i32, y: i32) -> Option<u16> {
+    let (ox, oy) = label_origin();
+    let cw = FONT_CELL_W as i32 * BTN_LABEL_SCALE;
+    let ch = FONT_CELL_H as i32 * BTN_LABEL_SCALE;
+    let n = BTN_LABEL.len() as i32;
+    if x < ox || x >= ox + n * cw || y < oy || y >= oy + ch {
+        return None;
+    }
+    let idx = ((x - ox) / cw) as usize;
+    let ch_byte = *BTN_LABEL.as_bytes().get(idx)?;
+    if ch_byte < FONT_FIRST || ch_byte > FONT_LAST {
+        return None;
+    }
+    let gx = ((x - ox) % cw) / BTN_LABEL_SCALE;
+    let gy = ((y - oy) % ch) / BTN_LABEL_SCALE;
+    let row = FONT[(ch_byte - FONT_FIRST) as usize][gy as usize];
+    if row & (0x40 >> gx) != 0 {
+        Some(COL_LABEL)
+    } else {
+        None
+    }
 }
 
 /// Composes one rectangle in a PSRAM buffer and streams it to the panel.

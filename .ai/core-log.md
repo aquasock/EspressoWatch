@@ -266,3 +266,33 @@ The three margin groups now carry the filled button chrome; labels, touch hit-te
 - User Test: PASS
 
 ---
+
+## 9 COMMIT Unreleased 2026-12-14T14:06:50-07:00
+
+#### Coming From:
+
+Unreleased 0ea5c57
+
+#### Purpose:
+
+Add the first margin button label, "Ctrl+C" at 2x scale in bright green centred on the bottom-right button, with no functionality yet.
+
+#### Outcome:
+
+`kernel/src/drivers/margins.rs` now overlays a label on the bottom-right slot of the bottom strip: `BTN_LABEL` is "Ctrl+C" rendered from the Lumen font at `BTN_LABEL_SCALE` 2 (each 7x10 cell becomes 14x20, total 84x20) in `COL_LABEL` 0x07E0 bright green. The origin centres the text inside the button face inset by the corner radius, matching TinyDesk's `label_place` bounds, and the glyph is drawn only where `button_pixel` returned `COL_FILL` so ink can never eat into the violet border. No touch or key functionality was added. Release build passed with image 2,892,784 bytes, sha256 `6a15c38fb290b4ba453acf72dd520fcd045aaaa2375b03da9defb88c6278dcdf`, flashed at `0x20000` with the hash verified; the watch rebooted and answered over rnsh (`up 0:00:29`). The operator looked at the glass and reported the label looked good and passed. README's display bullet and reference record DEV-011 (title, statement and verification revision) were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry nine of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The bottom-right button now carries the first label; the other two bottom-strip buttons, the two side columns of labels (sideways text in TinyDesk's style), touch hit-testing for the buttons and the top status strip remain in the margin design from TinyDesk's `display.c`, `edges.h` and `statusbar.c`. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running this image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/drivers/margins.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
