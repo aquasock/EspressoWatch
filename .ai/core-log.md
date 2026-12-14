@@ -2619,3 +2619,33 @@ The operator should boot/type on the panel and confirm the console remains top-j
 - User Test: NOT RUN
 
 ---
+
+## 84 COMMIT Unreleased 2026-12-14T10:12:33-07:00
+
+#### Coming From:
+
+Unreleased 53e933f
+
+#### Purpose:
+
+Record the operator's hardware acceptance of the top-justified panel console from entry 83, which that entry left as `User Test: NOT RUN`.
+
+#### Outcome:
+
+The operator confirmed the top-justified console build on the watch: typing and committing lines keeps each new line directly under the previous one with the prompt remaining at the top of the glass until the screen fills, which closes the visual acceptance for entry 83. No code changed in this cycle and no image was flashed; the watch is running the entry 83 image with the top-justified row mapping active. Entry 83 is superseded only in its User Test value by this entry, which records the operator's reported pass. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as eighty-four of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `None` for Files Modified since no engineering file changed, and allowed Status values.
+
+#### Next Steps:
+
+The top-justified console item is closed. Remaining display work is unchanged from entry 83: double-buffering only if tear-free animation is needed, the CST9217 touch controller and the unused edge strips of the glass. Remaining open work elsewhere is unchanged: the clock ladder edge parked by the operator, the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, and the README's untested-on-this-board items (coredumps, `passwd`/PBKDF2, `chroot`, `flock`, OTA slot switching, interactive `rnsh` on a pseudoterminal and job control over a pty). The watch is running the entry 83 image with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
