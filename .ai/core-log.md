@@ -2879,3 +2879,37 @@ None.
 - User Test: PASS
 
 ---
+
+## 92 COMMIT Unreleased 2026-12-14T11:05:19-07:00
+
+#### Coming From:
+
+Unreleased 5691cb9
+
+#### Purpose:
+
+Prove the widget-based TUI can fit the 64 KB userland text slot (option 1): use ratatui widgets where they fit while omitting the measured expensive pieces.
+
+#### Outcome:
+
+The demo now uses `ratatui-widgets` and still fits both 64 KB slots: `tui` measures `.text` 46109 bytes and `.rodata` 32849 bytes, about 18 KB of text headroom and 33 KB of data headroom. Measurement drove the choices. A full widget layout using `Layout`, `Vec<Line>`/multi-line `Text` and UI-side `format!` measured `.text` 99749 bytes and overflowed ITEXT by 34213 bytes at 64 KB. A minimal widget screen fit, but the real demo still overflowed by 5589 bytes, of which the `Gauge` widget accounted for the largest share: removing Gauge dropped it to 47649 bytes, and replacing the placeholder with an activity bar drawn cell by cell into the Buffer using block glyphs gave the final 46109 bytes. The ANSI backend was also changed to format SGR and cursor sequences into fixed stack buffers with a small decimal helper instead of `format!`/`String`, trimming a further few hundred bytes and removing `alloc::format` and `core::fmt::Write` from the file. The UI uses `Block` and `Paragraph` widgets with manually computed `Rect`s and static/table-selected strings; the activity bar uses `set_string` on the Buffer for `█`/`░` cells and a stack-buffered percentage. The build passed with no new warnings, the host suite is 634 of 634, and the image is 2805456 bytes at 66.89 percent of the slot with sha256 `8074803c0116e02a4b01eb960e980f03bcf52515f7e6367c7007013101f3eedb`, written at `0x20000` with esptool reporting a verified hash. Exercised on the watch over the serial console: `tui` drew the alternate-screen first frame (4674 bytes, including the block-glyph bar), `j` produced a 518-byte diff without leaving the app, space produced a 375-byte diff, `q` emitted cursor-show and alternate-screen-exit and restored the shell prompt, and `echo AFTER` then ran. README, `THIRD_PARTY.md`, `userland/apps/Cargo.toml` comments and reference records SOC-002 and DEV-009 were updated; `userland/Cargo.lock` gained ratatui-widgets and its extra dependencies. The operator has not yet re-run the widget-based `tui` on the panel, SSH or rnsh, so User Test is NOT RUN; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as ninety-two of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator should run `tui` on the panel and over SSH/rnsh and confirm the widget-based layout (Block/Paragraph borders and text, block-glyph activity bar, selection with j/k or arrows, space ticks, q restores the prompt). Option 1 is then complete; if arbitrary third-party ratatui widgets or Layout/Gauge are ever needed, 16 slots of 128 KB or a larger text slot would be a separate geometry decision. Panel rendering still draws foreground colour only (no background, inverse video or underline). Remaining open work elsewhere is unchanged from entry 91: the clock ladder edge parked by the operator, the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, and the README's untested-on-this-board items. The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- userland/Cargo.lock
+- userland/apps/Cargo.toml
+- userland/apps/src/bin/tui.rs
+- README.md
+- THIRD_PARTY.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

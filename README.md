@@ -753,7 +753,7 @@ The system includes **220 userland binaries** in `/bin` (plus 6 canonical symlin
 208. **`ss`**: Dump active TCP and UDP socket endpoints and states (`ss [-t] [-u] [-l] [-a] [-n]`).
 209. **`gzip`**: RFC 1952 GZIP + RFC 1951 DEFLATE LZ77 compressor and decompressor (`gunzip`, `zcat` symlinks supported) (`gzip [-d] [-c] [-k] [-f] [FILE...]`).
 210. **`awk`**: Pattern scanning and field processing language supporting `-F`, `-v`, `BEGIN`/`END`, regex/relational guards, `$0..$NF`/`NR`/`NF`, arithmetic accumulators, and `print` (`awk [-F SEP] [-v VAR=VAL] 'PROGRAM' [FILE...]`).
-211. **`tui`**: Full-screen terminal UI demo built on `ratatui-core` with a custom ANSI backend over `libc::write`; switches to the alternate screen, takes raw input, selects with j/k or arrows, ticks an activity bar and exits on q (`tui`). Runs on the panel, over SSH and over rnsh.
+211. **`tui`**: Full-screen terminal UI demo built on `ratatui-core` and `ratatui-widgets` (Block and Paragraph widgets over manually computed rectangles; the activity bar is drawn cell-by-cell with block glyphs) with a custom ANSI backend over `libc::write`; switches to the alternate screen, takes raw input, selects with j/k or arrows, ticks an activity bar and exits on q (`tui`). Runs on the panel, over SSH and over rnsh.
 
 ---
 

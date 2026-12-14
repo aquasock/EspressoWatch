@@ -6,7 +6,9 @@
 //!
 //! Ratatui's usual backends (crossterm, termion, termwiz) are `std` crates and do
 //! not exist here. `ratatui-core` and `ratatui-widgets` are `#![no_std]` with
-//! `alloc`, so the widgets and the double-buffered `Terminal` work unchanged once
+//! `alloc`, and the demo uses the widget crate with manual rectangles and static
+//! text so the binary fits the 64 KB userland slot. The double-buffered `Terminal`
+//! works unchanged once
 //! the program provides two things: a global allocator (libc's, backed by the
 //! kernel `Heap` syscall) and a `Backend` that writes ANSI to stdout. That is what
 //! this file implements.
@@ -17,17 +19,15 @@
 
 extern crate alloc;
 
-use alloc::format;
-use alloc::vec::Vec;
-use core::fmt::Write as _;
 
 use libc::{isatty, println, read, set_raw, sleep_ms, uptime_ms, winsize, write, Winsize};
 use ratatui_core::backend::{Backend, ClearType, WindowSize};
 use ratatui_core::buffer::Cell;
-use ratatui_core::buffer::Buffer;
-use ratatui_core::layout::{Position, Size};
+use ratatui_core::layout::{Position, Rect, Size};
 use ratatui_core::style::{Color, Modifier, Style};
 use ratatui_core::terminal::{Frame, Terminal};
+use ratatui_widgets::block::Block;
+use ratatui_widgets::paragraph::Paragraph;
 
 /// The backend's error type. `core::error::Error` is all `Backend` requires; this
 /// system has no `std::io::Error`.
@@ -71,11 +71,39 @@ fn write_all(fd: i32, mut buf: &[u8]) -> Result<(), TermError> {
     Ok(())
 }
 
-/// SGR code for a colour, or `None` for the terminal's default. `base` is 30 for
-/// foreground and 40 for background; the bright half is 90/100.
-fn colour_code(c: Color, base: u16) -> Option<alloc::string::String> {
-    let v = match c {
-        Color::Reset => return None,
+/// Decimal digits into a small stack buffer; avoids pulling `core::fmt` into the
+/// binary for the backend's escape sequences.
+fn push_dec(buf: &mut [u8], pos: &mut usize, mut v: u16) {
+    let mut tmp = [0u8; 5];
+    let mut n = 0usize;
+    if v == 0 {
+        buf[*pos] = b'0';
+        *pos += 1;
+        return;
+    }
+    while v > 0 {
+        tmp[n] = b'0' + (v % 10) as u8;
+        v /= 10;
+        n += 1;
+    }
+    while n > 0 {
+        n -= 1;
+        buf[*pos] = tmp[n];
+        *pos += 1;
+    }
+}
+
+fn push_bytes(buf: &mut [u8], pos: &mut usize, src: &[u8]) {
+    for &b in src {
+        buf[*pos] = b;
+        *pos += 1;
+    }
+}
+
+/// Writes `;NN` or `;NN;2;r;g;b` / `;NN;5;i` for one colour.
+fn push_colour(buf: &mut [u8; 96], pos: &mut usize, c: Color, base: u16) {
+    let v: u16 = match c {
+        Color::Reset => return,
         Color::Black => base,
         Color::Red => base + 1,
         Color::Green => base + 2,
@@ -92,10 +120,32 @@ fn colour_code(c: Color, base: u16) -> Option<alloc::string::String> {
         Color::LightMagenta => base + 65,
         Color::LightCyan => base + 66,
         Color::White => base + 67,
-        Color::Rgb(r, g, b) => return Some(format!("{base};2;{r};{g};{b}")),
-        Color::Indexed(i) => return Some(format!("{base};5;{i}")),
+        Color::Rgb(r, g, b) => {
+            buf[*pos] = b';';
+            *pos += 1;
+            push_dec(buf, pos, base);
+            push_bytes(buf, pos, b";2;");
+            push_dec(buf, pos, r as u16);
+            buf[*pos] = b';';
+            *pos += 1;
+            push_dec(buf, pos, g as u16);
+            buf[*pos] = b';';
+            *pos += 1;
+            push_dec(buf, pos, b as u16);
+            return;
+        }
+        Color::Indexed(i) => {
+            buf[*pos] = b';';
+            *pos += 1;
+            push_dec(buf, pos, base);
+            push_bytes(buf, pos, b";5;");
+            push_dec(buf, pos, i as u16);
+            return;
+        }
     };
-    Some(format!("{v}"))
+    buf[*pos] = b';';
+    *pos += 1;
+    push_dec(buf, pos, v);
 }
 
 /// ANSI backend: renders ratatui's cell diff straight to fd 1.
@@ -165,15 +215,11 @@ impl AnsiBackend {
         if fg == self.fg && bg == self.bg && modifier == self.modifier {
             return Ok(());
         }
-        let mut seq = alloc::string::String::from("\x1b[0");
-        if let Some(c) = colour_code(fg, 30) {
-            seq.push(';');
-            seq.push_str(&c);
-        }
-        if let Some(c) = colour_code(bg, 40) {
-            seq.push(';');
-            seq.push_str(&c);
-        }
+        let mut seq = [0u8; 96];
+        let mut pos = 0usize;
+        push_bytes(&mut seq, &mut pos, b"\x1b[0");
+        push_colour(&mut seq, &mut pos, fg, 30);
+        push_colour(&mut seq, &mut pos, bg, 40);
         const CODES: [(Modifier, u16); 9] = [
             (Modifier::BOLD, 1),
             (Modifier::DIM, 2),
@@ -187,12 +233,14 @@ impl AnsiBackend {
         ];
         for (bit, code) in CODES {
             if modifier.contains(bit) {
-                seq.push(';');
-                let _ = write!(seq, "{code}");
+                seq[pos] = b';';
+                pos += 1;
+                push_dec(&mut seq, &mut pos, code);
             }
         }
-        seq.push('m');
-        self.push_str(&seq)?;
+        seq[pos] = b'm';
+        pos += 1;
+        self.push(&seq[..pos])?;
         self.fg = fg;
         self.bg = bg;
         self.modifier = modifier;
@@ -207,8 +255,16 @@ impl AnsiBackend {
         } else if self.cursor.x == x && y == self.cursor.y + 1 {
             self.push_str("\x1b[B")?;
         } else if x != self.cursor.x || y != self.cursor.y {
-            let s = format!("\x1b[{};{}H", y + 1, x + 1);
-            self.push_str(&s)?;
+            let mut seq = [0u8; 24];
+            let mut pos = 0usize;
+            push_bytes(&mut seq, &mut pos, b"\x1b[");
+            push_dec(&mut seq, &mut pos, y + 1);
+            seq[pos] = b';';
+            pos += 1;
+            push_dec(&mut seq, &mut pos, x + 1);
+            seq[pos] = b'H';
+            pos += 1;
+            self.push(&seq[..pos])?;
         }
         self.cursor = Position { x, y };
         Ok(())
@@ -299,76 +355,105 @@ struct State {
 }
 
 const ITEMS: [&str; 4] = ["Telemetry", "Clock ladder", "GNSS", "Display"];
+const ITEM_SELECTED: [&str; 4] = [
+    "> Telemetry",
+    "> Clock ladder",
+    "> GNSS",
+    "> Display",
+];
+const ITEM_PLAIN: [&str; 4] = ["  Telemetry", "  Clock ladder", "  GNSS", "  Display"];
 
-fn hline(width: usize, left: &str, mid: &str, right: &str) -> alloc::string::String {
-    let mut out = alloc::string::String::new();
-    out.push_str(left);
-    for _ in 0..width.saturating_sub(2) {
-        out.push_str(mid);
-    }
-    out.push_str(right);
-    out
-}
-
-/// Draws the demo screen directly into ratatui's `Buffer`.
+/// Draws the demo screen with ratatui widgets into manually computed rectangles.
 ///
-/// This app depends on `ratatui-core` only: the widgets crate pushes the binary
-/// well past the 32 KB userland text slot, while the core crate's Terminal,
-/// double-buffered Buffer and diffing fit. Drawing into the Buffer is what any
-/// ratatui widget does internally, so the framework is still doing the grid,
-/// style and flush work; only the widget library is left out.
+/// Widgets cost more text than drawing into the Buffer directly, but this keeps
+/// the binary inside the 64 KB userland text slot by leaving out the pieces
+/// measured to be the expensive ones: `Layout` (which pulls the kasuari
+/// constraint solver), the `Gauge` widget (about 23 KB of text on its own),
+/// `Vec`/multi-line `Text`, and `format!` in the UI. The rectangles are a few
+/// lines of arithmetic and all strings are static or chosen from a table, so the
+/// widget library still supplies borders and text while the binary stays small;
+/// the activity bar is drawn cell by cell into the Buffer with block glyphs.
 fn ui(frame: &mut Frame, state: &State) {
     let area = frame.area();
-    let buf: &mut Buffer = frame.buffer_mut();
-    let w = area.width as usize;
-    let h = area.height as usize;
-    if w < 20 || h < 8 {
-        buf.set_string(0, 0, "tui: terminal too small", Style::default().fg(Color::Red));
+    if area.width < 20 || area.height < 10 {
+        frame.render_widget(Paragraph::new("tui: terminal too small"), area);
         return;
     }
-    let border = Style::default().fg(Color::Cyan);
-    buf.set_string(0, 0, &hline(w, "┌", "─", "┐"), border);
-    buf.set_string(0, (h - 1) as u16, &hline(w, "└", "─", "┘"), border);
-    for y in 1..h - 1 {
-        buf.set_string(0, y as u16, "│", border);
-        buf.set_string((w - 1) as u16, y as u16, "│", border);
+    let header = Rect::new(area.x, area.y, area.width, 3);
+    let gauge_h = 3u16;
+    let body_y = area.y + 3;
+    let body_h = area.height.saturating_sub(3 + gauge_h + 1);
+    let body = Rect::new(area.x, body_y, area.width, body_h);
+    let gauge = Rect::new(area.x, body_y + body_h, area.width, gauge_h);
+    let footer = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
+
+    frame.render_widget(
+        Paragraph::new("ratatui-widgets on the native ANSI backend")
+            .block(Block::bordered().title(" EspressoOS TUI ")),
+        header,
+    );
+
+    let body_block = Block::bordered().title(" Demo ");
+    let inner = body_block.inner(body);
+    frame.render_widget(body_block, body);
+
+    if inner.height > 0 {
+        frame.render_widget(
+            Paragraph::new("j/k or arrows select, space ticks, q quits")
+                .style(Style::default().fg(Color::Gray)),
+            Rect::new(inner.x, inner.y, inner.width, 1),
+        );
     }
-    let title = " EspressoOS TUI ";
-    buf.set_string(2, 0, title, Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD));
-
-    let mut row = 2u16;
-    buf.set_string(2, row, "ratatui-core on the native ANSI backend", Style::default().fg(Color::White));
-    row += 1;
-    buf.set_string(2, row, "j/k or arrows select, space ticks, q quits", Style::default().fg(Color::Gray));
-    row += 2;
-
-    for (i, item) in ITEMS.iter().enumerate() {
+    for i in 0..ITEMS.len() {
+        let y = inner.y + 2 + i as u16;
+        if y >= inner.y + inner.height {
+            break;
+        }
         let selected = i == state.selected;
-        let marker = if selected { "> " } else { "  " };
+        let text = if selected { ITEM_SELECTED[i] } else { ITEM_PLAIN[i] };
         let style = if selected {
             Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(Color::White)
         };
-        buf.set_string(2, row, format!("{marker}{item}"), style);
-        row += 1;
+        frame.render_widget(
+            Paragraph::new(text).style(style),
+            Rect::new(inner.x, y, inner.width, 1),
+        );
     }
 
-    // Activity bar in block glyphs; percentage follows state.ticks.
-    let pct = (state.ticks % 101) as usize;
-    let bar_w = w.saturating_sub(16);
-    let filled = bar_w * pct / 100;
-    let mut bar = alloc::string::String::new();
-    for i in 0..bar_w {
-        bar.push_str(if i < filled { "█" } else { "░" });
+    let activity_block = Block::bordered().title(" Activity ");
+    let activity_inner = activity_block.inner(gauge);
+    frame.render_widget(activity_block, gauge);
+    if activity_inner.height > 0 && activity_inner.width > 6 {
+        let pct = (state.ticks % 101) as u16;
+        let bar_w = (activity_inner.width as usize).saturating_sub(5);
+        let filled = bar_w * (pct as usize) / 100;
+        let buf = frame.buffer_mut();
+        let bar_style = Style::default().fg(Color::Green);
+        for col in 0..bar_w {
+            let glyph = if col < filled { "█" } else { "░" };
+            buf.set_string(activity_inner.x + col as u16, activity_inner.y, glyph, bar_style);
+        }
+        let mut num = [0u8; 8];
+        let mut pos = 0usize;
+        push_dec(&mut num, &mut pos, pct);
+        num[pos] = b'%';
+        pos += 1;
+        if let Ok(s) = core::str::from_utf8(&num[..pos]) {
+            buf.set_string(
+                activity_inner.x + bar_w as u16 + 1,
+                activity_inner.y,
+                s,
+                bar_style,
+            );
+        }
     }
-    let bar_row = (h - 3) as u16;
-    buf.set_string(2, bar_row, "Activity ", Style::default().fg(Color::Gray));
-    buf.set_string(11, bar_row, &bar, Style::default().fg(Color::Green));
-    buf.set_string(12 + bar_w as u16, bar_row, format!("{pct}%"), Style::default().fg(Color::Green));
 
-    let footer = format!("selected: {}   ticks: {}", ITEMS[state.selected], state.ticks);
-    buf.set_string(2, (h - 2) as u16, footer, Style::default().fg(Color::Gray));
+    frame.render_widget(
+        Paragraph::new(ITEMS[state.selected]).style(Style::default().fg(Color::Gray)),
+        footer,
+    );
 }
 
 /// Applies one parsed key. Returns true when the state changed enough to redraw.
