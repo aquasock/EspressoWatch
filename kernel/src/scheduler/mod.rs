@@ -706,37 +706,25 @@ fn core_id() -> usize {
     }
 }
 
-/// Nesting depth of "do not reschedule" regions.
-///
-/// esp-wifi runs parts of itself on heap stacks this scheduler does not own, and
-/// it does not tolerate being switched out in the middle: a tick that lands in
-/// `semphr_take` leaves the driver waiting for a wakeup it can no longer receive,
-/// which hangs the net task and every session with it. Time is not lost -- the
-/// counter is an ordinary atomic and the ISR still clears its interrupt.
-///
-/// Nothing calls `no_preempt_enter` / `no_preempt_exit` in this tree yet, so the
-/// depth is always zero and `preemption_masked` is always false: the guard is
-/// the one thing actually protecting these frames. `tick` does not consult the
-/// depth either. Wiring the esp-wifi poll and control calls through it is
-/// still available work, not a mechanism already in place.
-static NO_PREEMPT: AtomicU32 = AtomicU32::new(0);
-
-pub fn no_preempt_enter() {
-    NO_PREEMPT.fetch_add(1, Ordering::Relaxed);
-}
-
-pub fn no_preempt_exit() {
-    NO_PREEMPT.fetch_sub(1, Ordering::Relaxed);
-}
-
-pub fn preemption_masked() -> bool {
-    NO_PREEMPT.load(Ordering::Relaxed) > 0
-}
-
 /// Counts switches skipped because the CPU was not on the current task's stack.
 ///
 /// Not an error count: a nonzero value means the guard in `preempt_switch` is
 /// doing its job. Exposed as `sched_deferred` in /proc/stat.
+///
+/// There used to be a `no_preempt_enter` / `no_preempt_exit` nesting counter
+/// here, meant to hold the scheduler off while our own code was inside esp-wifi.
+/// It was removed rather than wired up, for three reasons. Nothing ever called
+/// it, so it had never masked anything -- the guard below is the only protection
+/// these frames have had, which the measurements confirm is enough (zero to five
+/// deferrals a boot, no fault in thirteen boots). It could not have covered the
+/// majority of them anyway: esp-wifi's own timer ISR calls its task switch
+/// unconditionally at 100 Hz, so it replaces *this* scheduler's task mid-run and
+/// the foreign frame appears when ours lands afterwards, at a moment no mask of
+/// ours would be set. And a global mask is wrong under `smp`, where it would
+/// suppress preemption on the other core as well; a per-core version would be a
+/// new mechanism, not a repair of an existing one. A comment claiming a masking
+/// mechanism that did not exist is worse than no comment, which is why this one
+/// records the decision.
 static DEFERRED: AtomicU32 = AtomicU32::new(0);
 
 /// Counts times `current` was found stale and corrected from the stack pointer.

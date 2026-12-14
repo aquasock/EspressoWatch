@@ -2018,3 +2018,33 @@ Two items remain from entry 58's list. First, a measurement of Wi-Fi frame loss 
 - User Test: PASS
 
 ---
+
+## 65 COMMIT Unreleased 2026-12-13T23:04:39-07:00
+
+#### Coming From:
+
+Unreleased 47aced8
+
+#### Purpose:
+
+Delete the `no_preempt_enter` / `no_preempt_exit` / `preemption_masked` primitive and the comment claiming it protected anything, the last item from entry 58's list, after establishing that nothing in this tree called it and that it could not have covered the frames it was written for.
+
+#### Outcome:
+
+The primitive is gone and the claim with it. `kernel/src/scheduler/mod.rs` loses the `NO_PREEMPT` counter and its three functions, and the block comment that said the driver wrapped its esp-wifi poll and control calls through them -- a mechanism that did not exist, since a grep over `kernel/src` and `userland` found only the definitions. The replacement comment records why the primitive was removed rather than wired up, in three parts. Nothing ever called it, so the guard in `preempt_switch` has been the only protection these frames have ever had, and the measurements from entry 59 say that is enough: zero to five deferrals a boot, none in several, no fault in thirteen boots. It could not have covered most of them even if wired: esp-wifi's own timer ISR in `src/timer/xtensa.rs` calls `do_task_switch` unconditionally at `Priority2` and 100 Hz, so it replaces this scheduler's current task mid-run and the foreign frame appears when our Level-1 tick lands afterwards, at a moment when no mask of ours would be set -- which is why the logged `cur` values were `panel` and `net` rather than anything holding a driver lock. And the counter was global, not per-core, so a working version would have suppressed preemption on the other core under `smp`; making it per-core would be a new mechanism, not a repair of an existing one. What deleting it changes in the image is itself evidence about how dead it was: the new image differs from entry 63's in 34 bytes, of which 32 are the appended SHA-256 and two are rodata. Parsing the image's segment table shows the 1 MB code segment at `0x42000020` is byte-identical, and the two rodata bytes sit in the type-0x1b panic-format metadata table, at an entry whose length field changed because the removed functions' call-site entries no longer count. So LTO had already eliminated the code and the primitive cost nothing at run time, which is the strongest form of the argument for removing it. Verification on the board: three boots with the keyboard asleep produced `no keyboard after 10004 ms (10 scans)` and a scan that returned eight advertisers -- `TY`, `Bespoke Washer`, `ET-2800 Series` and five unnamed, at -68 to -89 dBm -- without `D1:13:38:F6:3A:FF` among them, which is what established the absence as the keyboard's sleep rather than a fault in this build; the operator then woke the keyboard and a fourth boot found it advertising `AdvDirectInd` at -44 dBm at 3996 ms, ran the `c1`/`s1` selftest, encrypted with the stored key at 4670 ms, subscribed in 2081 ms on one scan, and Wi-Fi associated at 7310 ms with 10.10.0.18 by DHCP. One foreign-stack deferral was logged at 7921 ms and none other; the `[hci]` line stayed gone. The build passed with no new warnings, the host suite is 626 of 626, and the image flashed last is 2637040 bytes with sha256 `4e067ca9213662838e31ddb424cd21a7b71eb693a6be70ed1bdc978862b1fa4e`, written at `0x20000` with a read-back that matched byte for byte.
+
+#### Next Steps:
+
+Every item from entry 58's list is now closed except in the one sense that matters: an item intentionally left alone. The Wi-Fi frame-loss measurement against the 15 s BLE scan pacing was decided against by the operator on 2026-12-13, so the pacing stays at 1 s in 15 s with the reasoning entry 79 recorded and no change pending. What remains on the project are the older, larger gaps rather than this list: the undriven PCF85063A at `0x51` for wall time without a network (RNS-013), the CST9217 touch controller, the unused edge strips of the glass, and the Wi-Fi/Ethernet work the README lists as untested here. Nothing in the BLE host is known broken: pairing, bonding, reconnect, forget, status, the connect state machine and the foreign-stack deferral all have measurements behind them as of this entry.
+
+#### Files Modified:
+
+- kernel/src/scheduler/mod.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
