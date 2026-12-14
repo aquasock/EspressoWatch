@@ -208,8 +208,40 @@ pub fn poll() -> usize {
 
     let mut conn = match take_connector() {
         Some(c) => c,
-        None => return 0,
+        None => {
+            NO_CONNECTOR.fetch_add(1, Ordering::Relaxed);
+            return 0;
+        }
     };
+
+    // Once a second, say what the read path is seeing.
+    //
+    // The delay being chased is fifty seconds in which no ATT notification
+    // arrives while the link is up. The counters that existed could not say
+    // whether that was because packets were not arriving or because they were
+    // arriving and not being read. These three numbers separate those: `HCI_READS`
+    // counts iterations where the controller reported data waiting, `HCI_EMPTY`
+    // where it reported none, and `NO_CONNECTOR` where this driver could not even
+    // get the connector to ask. Emitted only around boot, because after the
+    // keyboard types the question is answered.
+    {
+        static LAST_REPORT_MS: AtomicU32 = AtomicU32::new(0);
+        let now = now_ms();
+        let last = LAST_REPORT_MS.load(Ordering::Relaxed);
+        if now.saturating_sub(last) >= 1_000 && now < 90_000 {
+            LAST_REPORT_MS.store(now, Ordering::Release);
+            esp_println::println!(
+                "[hci] t={}ms reads={} empty={} noconn={} acl={} ntf={} step={}",
+                now,
+                HCI_READS.load(Ordering::Relaxed),
+                HCI_EMPTY.load(Ordering::Relaxed),
+                NO_CONNECTOR.load(Ordering::Relaxed),
+                acl_to_att_count(),
+                crate::drivers::att::notification_count(),
+                *STEP.lock() as u8
+            );
+        }
+    }
 
     let mut consumed = 0usize;
     let mut command_complete = false;
@@ -218,8 +250,12 @@ pub fn poll() -> usize {
     // next iteration.
     for _ in 0..16 {
         if !esp_wifi::ble::have_hci_read_data() {
+            if consumed == 0 {
+                HCI_EMPTY.fetch_add(1, Ordering::Relaxed);
+            }
             break;
         }
+        HCI_READS.fetch_add(1, Ordering::Relaxed);
         match ControllerToHostPacket::read_hci(&mut conn, &mut buf) {
             Ok(ControllerToHostPacket::Event(ev)) => {
                 consumed += 1;
@@ -519,6 +555,11 @@ static PENDING_ATT_BEGIN: AtomicBool = AtomicBool::new(false);
 /// When the next handshake restart may be attempted, and how many have happened.
 const ATT_RETRY_MS: u32 = 1_000;
 static ATT_RETRY_AT: AtomicU32 = AtomicU32::new(0);
+
+/// Read-path accounting for the boot-delay diagnosis.
+static HCI_READS: AtomicU32 = AtomicU32::new(0);
+static HCI_EMPTY: AtomicU32 = AtomicU32::new(0);
+static NO_CONNECTOR: AtomicU32 = AtomicU32::new(0);
 static ATT_RESTARTS: AtomicU32 = AtomicU32::new(0);
 
 /// How many times the handshake has been restarted. Diagnostics only.
@@ -1060,6 +1101,17 @@ pub fn render() -> alloc::string::String {
         encryption_change_count(),
         last_encryption_status()
     );
+    // The address of the peer we are actually connected to, as the controller
+    // reported it in Connection Complete -- not the last advertiser seen, which is
+    // a different thing and was mistaken for this one during diagnosis.
+    if let Some((a, _r)) = *PEER.lock() {
+        s.push_str(&alloc::format!(
+            "ble_peer: {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}\n",
+            a[5], a[4], a[3], a[2], a[1], a[0]
+        ));
+    } else {
+        s.push_str("ble_peer: none\n");
+    }
     if let Some((a, rssi)) = last {
         s.push_str(&alloc::format!(
             "ble_last_addr: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}\nble_last_rssi: {} dBm\n",

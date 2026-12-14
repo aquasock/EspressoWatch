@@ -424,9 +424,24 @@ fn handle_type_rsp(pdu: &[u8]) {
         if step == Step::CharSent && elen >= 7 {
             // declaration handle, properties, value handle, then the UUID
             let decl = u16::from_le_bytes([e[0], e[1]]);
+            let props = e[2];
             let value = u16::from_le_bytes([e[3], e[4]]);
             let uuid = u16::from_le_bytes([e[5], e[6]]);
-            if uuid == UUID_REPORT_CHAR && REPORT_DECL.load(Ordering::Relaxed) == 0 {
+            // Only a report that can NOTIFY is the keyboard's input report.
+            //
+            // A HID keyboard exposes several Report characteristics -- input,
+            // output for the LEDs, and feature -- and they all carry the same UUID
+            // 0x2A4D. The first one in the service is not necessarily the input
+            // report, so taking it by position subscribed to a characteristic that
+            // never notifies: the link was up, the subscription was acknowledged,
+            // ACL packets kept arriving, and the notification count stayed at zero
+            // for as long as the keyboard was connected. The properties byte is
+            // what distinguishes them, and NOTIFY is its 0x10 bit.
+            const PROP_NOTIFY: u8 = 0x10;
+            if uuid == UUID_REPORT_CHAR
+                && props & PROP_NOTIFY != 0
+                && REPORT_DECL.load(Ordering::Relaxed) == 0
+            {
                 REPORT_DECL.store(decl as u32, Ordering::Relaxed);
                 REPORT_VALUE.store(value as u32, Ordering::Relaxed);
             }
@@ -502,7 +517,28 @@ fn handle_type_rsp(pdu: &[u8]) {
 /// A refused CCCD is therefore skipped and the next one is tried. If none of them
 /// takes, the state machine does end up Idle, which is the honest outcome.
 fn advance_after_error(req: u8) {
-    let subscribing = *STEP.lock() == Step::SubSent;
+    let step = *STEP.lock();
+
+    // "Attribute not found" during the CCCD scan means the scan is finished.
+    //
+    // This is not an error: reading descriptors past the last one is how a
+    // descriptor search ends, and the controller reports it as 0x0A. Treating it
+    // as fatal reset the state machine to Idle, which restarted discovery from the
+    // MTU exchange -- and because discovery always ended the same way, it looped
+    // for as long as the link lived. That loop is the delay: `att_step` sat at 4,
+    // eight CCCDs were found and discarded on every pass, and not one notification
+    // ever arrived.
+    const ATT_ERR_ATTRIBUTE_NOT_FOUND: u8 = 0x0A;
+    if step == Step::CccdSent && LAST_ERR.load(Ordering::Relaxed) as u8 == ATT_ERR_ATTRIBUTE_NOT_FOUND {
+        if CCCD_COUNT.load(Ordering::Relaxed) != 0 {
+            CCCD_IDX.store(0, Ordering::Relaxed);
+            *STEP.lock() = Step::SubSent;
+            ISSUE.store(Step::SubSent as u8, Ordering::Release);
+            return;
+        }
+    }
+
+    let subscribing = step == Step::SubSent;
     if subscribing && req == ATT_WRITE_REQ {
         let i = CCCD_IDX.load(Ordering::Relaxed) + 1;
         CCCD_IDX.store(i, Ordering::Relaxed);
@@ -557,6 +593,21 @@ pub fn service(conn: &mut esp_wifi::ble::controller::BleConnector<'static>, hand
     }
     let step = *STEP.lock();
     match step {
+        Step::MtuSent => {
+            // Re-send the MTU request when it has gone unanswered.
+            //
+            // There was no arm here at all, so the stall watchdog fired every two
+            // seconds, set `want` to this step, and `service` matched no arm and
+            // sent nothing. The handshake then sat at `MtuSent` until something
+            // else disturbed it, which is the delay being chased: `att_step: 1`
+            // for twelve seconds and `att_mtu: 23` afterwards, because the
+            // exchange never completed and every later step ran at the default
+            // minimum MTU.
+            ISSUE.store(0, Ordering::Release);
+            let m = ATT_MTU_WANT;
+            let req = [ATT_MTU_REQ, m as u8, (m >> 8) as u8];
+            let _ = send_att(conn, handle, &req);
+        }
         Step::SvcSent => {
             ISSUE.store(0, Ordering::Release);
             let start = NEXT_HANDLE.load(Ordering::Relaxed) as u16;
