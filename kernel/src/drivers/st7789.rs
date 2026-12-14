@@ -443,32 +443,21 @@ pub const TEXT_ROWS: usize = TEXT_LAST_ROW - TEXT_FIRST_ROW + 1;
 const GRID_X_ORIGIN: usize = 2;
 
 /// Fallback glyph, used for anything neither table carries.
+#[inline]
 fn glyph_missing() -> &'static [u8; crate::drivers::font_lumen::FONT_CELL_H] {
-    use crate::drivers::font_lumen::{FONT, FONT_FIRST};
-    &FONT[(b'?' - FONT_FIRST) as usize]
+    crate::drivers::font::missing()
 }
 
 /// Resolves one codepoint to a glyph, from either table.
 ///
-/// Two tables rather than one because they obey opposite layout rules: Lumen's
-/// text keeps a side bearing in columns 0 and 6, while the box glyphs are full
-/// bleed so adjacent cells join. Keeping them apart is what lets each hold its
-/// own rule without one silently corrupting the other.
-///
-/// The box table is a linear scan. Forty-one entries is not worth a binary
-/// search, and it only runs for codepoints a text line rarely contains.
+/// Delegates to `drivers::font`, which owns the two-table lookup. It used to be
+/// implemented here, and the console grew a second copy of it when it moved onto
+/// the framebuffer -- the copy knew about Lumen and not about the box glyphs, so
+/// every frame the welcome banner drew came out as rows of `?`. One lookup, in
+/// one place, is the fix for that class of bug rather than for that instance.
+#[inline]
 pub fn glyph_cp(cp: u16) -> &'static [u8; crate::drivers::font_lumen::FONT_CELL_H] {
-    use crate::drivers::font_lumen::{FONT, FONT_FIRST, FONT_LAST};
-
-    if (FONT_FIRST as u16..=FONT_LAST as u16).contains(&cp) {
-        return &FONT[(cp - FONT_FIRST as u16) as usize];
-    }
-    for (code, rows) in crate::drivers::font_box::BOX.iter() {
-        if *code == cp {
-            return rows;
-        }
-    }
-    glyph_missing()
+    crate::drivers::font::glyph(cp)
 }
 
 fn glyph(ch: u8) -> &'static [u8; crate::drivers::font_lumen::FONT_CELL_H] {

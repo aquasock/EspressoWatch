@@ -1382,3 +1382,37 @@ Two things are owed before this is a console somebody can use, and neither is la
 - User Test: NOT RUN
 
 ---
+
+## 45 COMMIT Unreleased 2026-12-13T17:49:07-07:00
+
+#### Coming From:
+
+Unreleased f5df4b7
+
+#### Purpose:
+
+Fix the block characters in the console banner, which were rendering as question marks, and remove the duplication that allowed it.
+
+#### Outcome:
+
+The banner's frame draws as a frame again. The cause was not the font: `font_box` holds 41 box-drawing glyphs at their real Unicode codepoints because Lumen carries no U+2500-series at all, and the lookup that consults both tables lived inside `st7789`. When the console moved onto the framebuffer in the previous entry it grew its own lookup, which knew about Lumen and not about `font_box`, so every rule, corner and tee fell through to the `?` fallback. The fix is the shared module rather than a second patch: `kernel/src/drivers/font.rs` now owns codepoint-to-glyph over both tables, `st7789::glyph_cp` delegates to it, and both of the framebuffer's draw paths use it, so there is one answer to "which table does this codepoint come from" instead of two that disagreed. A second defect surfaced while fixing the first: `fb::draw_text_line` copied bytes rather than decoding UTF-8, and a box character is three bytes for one cell, so that path would have both split the character and spent three columns on it. It now decodes. Verified on the glass by dumping pixels rather than by looking: the top rule at y=5 and the bottom rule at y=85 are unbroken from column 3 rightward, and the vertical rules are lit at consecutive rows down the cell boundary. That continuity is the proof that cannot be faked by a fallback, because Lumen's glyphs carry a side bearing in columns 0 and 6 by design and a run of `?` could never produce an unbroken line. A regression guard was added for the class rather than the instance: `tools/tests/font_tests.py` asserts that every box codepoint is unique and outside Lumen's ASCII range, that `font.rs` consults both tables, that `fb.rs` and `st7789.rs` resolve through it rather than re-indexing the tables themselves, and that every codepoint the banner draws has a glyph. The guard was checked against the failure it exists for: run against the pre-fix `fb.rs` from f5df4b7 it names both offending symbols and fails, so it is a real test and not a tautology. Two mistakes were made and corrected during verification, both the same kind. A pixel sample at panel row 95 was blank and briefly read as a missing bottom border, when the banner is nine rows and its border is at row 8; the sample was ten rows too low. And the earlier habit of sampling on multiples of the row stride lands on scanline zero of a cell, which in this font is always blank -- which is why this entry verified by dumping whole rules and reading their continuity instead of by probing single pixels. The suite went from 619 to 626 tests and all of them pass, SSH still answers, and the console still draws. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at forty-five of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values.
+
+#### Next Steps:
+
+The console is correct as a display and still cannot be typed into, which remains the binding limitation: input arrives through `att::read_char` and no BLE keyboard is paired, so either a keyboard gets paired or the CST9217 touch driver at `0x1a` gets written and an on-screen keyboard follows. The other outstanding item from the console work is partial redraw, since a redraw still rebuilds forty rows and presents the whole frame for 123 ms when a shell typically changes one line; the present path already takes a window, so the work is in tracking which rows changed rather than in the driver. Neither of those is blocked by anything this entry touched.
+
+#### Files Modified:
+
+- kernel/src/drivers/fb.rs
+- kernel/src/drivers/font.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/st7789.rs
+- tools/tests/font_tests.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

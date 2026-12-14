@@ -188,7 +188,7 @@ pub fn bands(colours: &[u16]) {
 /// Scaling is a separate decision, and doing it in the blit rather than here is
 /// what allows one font table to serve both.
 pub fn draw_text_page(lines: &[&str], fg: u16, bg: u16) -> usize {
-    use crate::drivers::font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FONT_LAST};
+    use crate::drivers::font_lumen::{FONT_CELL_H, FONT_CELL_W};
 
     let cols = FB_WIDTH / FONT_CELL_W;
     let max_rows = FB_HEIGHT / FONT_CELL_H;
@@ -212,12 +212,7 @@ pub fn draw_text_page(lines: &[&str], fg: u16, bg: u16) -> usize {
             }
             let y0 = row * FONT_CELL_H;
             for (ci, ch) in line.as_bytes().iter().take(cols).enumerate() {
-                let cp = *ch as u16;
-                let glyph = if (FONT_FIRST as u16..=FONT_LAST as u16).contains(&cp) {
-                    &FONT[(cp - FONT_FIRST as u16) as usize]
-                } else {
-                    &FONT[(b'?' - FONT_FIRST) as usize]
-                };
+                let glyph = crate::drivers::font::glyph_byte(*ch);
                 let x0 = ci * FONT_CELL_W;
                 for gy in 0..FONT_CELL_H {
                     let bits = glyph[gy];
@@ -270,7 +265,7 @@ pub fn draw_text_row_cp(
     fg_default: u16,
     bg: u16,
 ) -> KResult<()> {
-    use crate::drivers::font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FONT_LAST};
+    use crate::drivers::font_lumen::{FONT_CELL_H, FONT_CELL_W};
 
     if row >= TEXT_ROWS {
         return Err(KError::InvalidArgument);
@@ -295,11 +290,10 @@ pub fn draw_text_row_cp(
 
         for ci in 0..TEXT_COLS {
             let cp = chars.get(ci).copied().unwrap_or(b' ' as u16);
-            let glyph = if (FONT_FIRST as u16..=FONT_LAST as u16).contains(&cp) {
-                &FONT[(cp - FONT_FIRST as u16) as usize]
-            } else {
-                &FONT[(b'?' - FONT_FIRST) as usize]
-            };
+            // Both tables, through the one lookup: Lumen for text and the box
+            // table for rules and corners. Consulting only Lumen here is what
+            // rendered the welcome banner's frame as rows of question marks.
+            let glyph = crate::drivers::font::glyph(cp);
             let fg = fgs.and_then(|f| f.get(ci).copied()).unwrap_or(fg_default);
             let fgh = (fg >> 8) as u8;
             let fgl = fg as u8;
@@ -325,10 +319,20 @@ pub fn draw_text_row_cp(
 }
 
 /// Draws one row from a `&str`, padded as needed. Convenience over the above.
+///
+/// Decodes UTF-8 rather than copying bytes. A box-drawing character is three
+/// bytes on the wire and one cell on the glass, so a byte-wise copy both splits
+/// the character and spends three columns on it -- which is why the banner's
+/// frame is built of codepoints here and not of bytes.
 pub fn draw_text_line(row: usize, text: &str, fg: u16, bg: u16) -> KResult<()> {
     let mut cps = [b' ' as u16; TEXT_COLS];
-    for (i, b) in text.as_bytes().iter().take(TEXT_COLS).enumerate() {
-        cps[i] = *b as u16;
+    let mut i = 0usize;
+    for ch in text.chars() {
+        if i >= TEXT_COLS {
+            break;
+        }
+        cps[i] = ch as u32 as u16;
+        i += 1;
     }
     draw_text_row_cp(row, &cps, None, fg, bg)
 }
