@@ -1569,3 +1569,33 @@ The keyboard path is now measured end to end from power-on and needs no further 
 - User Test: NOT RUN
 
 ---
+
+## 51 COMMIT Unreleased 2026-12-13T18:52:00-07:00
+
+#### Coming From:
+
+Unreleased 1b5dd5d
+
+#### Purpose:
+
+Chase the forty-second delay between the keyboard connecting and typing reaching the glass, and record honestly that it is still not fixed.
+
+#### Outcome:
+
+This cycle found a real defect and did not fix the reported symptom, and both halves belong in the record. The defect: `esp-wifi` calls `coex_initialize()` only under `#[cfg(coex)]`, and this build had `wifi` and `ble` enabled together without the `coex` feature, so nothing ever put the two radios under a shared scheduler. The feature is empty in the crate's own manifest -- it exists only to make `build.rs` emit `cargo:rustc-cfg=coex` -- which is why it was easy to leave out and why enabling it changed no dependency and compiled in seconds. That is a genuine gap: Wi-Fi and BLE on this part share an antenna and, without arbitration, BLE traffic has no guaranteed slot once the station is up, which is a plausible cause of the reported delay. It is enabled now and built clean, but the delay is NOT fixed as far as anyone has measured, and calling it fixed would be the third premature claim in this saga. Separately, a second fault was observed and is independent of the radio: with the console up, `/proc/panel` reported `panel_bytes_fed: 57`, which is exactly the welcome banner and nothing more, so the panel shell never wrote a prompt. The task table agreed -- `panel-sh` at tid 6 was `blocked` with one switch, waiting for a child, and no `/bin/sh` for the panel session appeared in the table at all, while the serial console's own userland shell was present. That is why the glass shows a banner and then no prompt, and it is a console fault rather than a BLE one. Verification of the typing delay was attempted three times and produced no usable result: the keyboard stopped advertising. `ble seen` listed eight to ten advertisers at -73 to -90 dBm and no K06 at all, where the same list had shown `K06 BLE Keyboard` at -42 dBm when it last worked, so there was no radio path to measure and the counters showing `att_notifications: 0` for 97 seconds describe an absent keyboard rather than a stalled one. The 10005 ms boot-window expiry in that run is likewise explained by absence, not by a regression from enabling `coex`, though a single sample cannot rule the latter out. The host suite is unchanged at 626 because nothing here is pure logic. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at fifty-one of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values.
+
+#### Next Steps:
+
+Two things are open and they are not the same thing, so they should be attacked in the order that removes ambiguity fastest. First, the panel shell child: `panel_bytes_fed` staying at the banner length with no `/bin/sh` in the task table is a concrete, keyboard-independent fault that explains an empty console, and it can be driven entirely from the serial console with no BLE involved -- spawn the seat, read `/proc/tasks`, and find out whether the child never spawned, spawned and exited, or is being reaped before it prints. That is the cheapest decisive experiment available and it needs no hardware from the operator. Second, the typing delay, which cannot be measured until the keyboard is confirmed advertising: `ble seen` must list `K06` before a boot test means anything, and the counters to watch are `att_notifications` and `hid_keys_taken` against `panel_keys_taken`. With `coex` now enabled the arbitration question is at least closed, but whether it helps the delay is unproven and should be stated as such until a run with a visible keyboard shows the numbers.
+
+#### Files Modified:
+
+- kernel/Cargo.toml
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
