@@ -63,6 +63,25 @@ pub const FBIO_PRESENT: u32 = 0x4604;
 pub const FBIO_SET_BRIGHTNESS: u32 = 0x4605;
 /// Return `(width << 16) | height` for the drawable area.
 pub const FBIO_GET_DRAWINFO: u32 = 0x4606;
+/// Writes an `FbMap` to the caller's pointer describing the shared frame.
+pub const FBIO_MAP: u32 = 0x4607;
+/// Presents a horizontal band: `arg = (y_px << 16) | h_px`.
+pub const FBIO_PRESENT_BAND: u32 = 0x4608;
+
+/// Layout returned by `FBIO_MAP`.
+///
+/// The framebuffer lives in PSRAM, which is directly addressable from userland
+/// on this no-MMU part, so a drawing client can write pixels without a syscall
+/// per row or a copy. `addr` is the data address of the frame; `stride` is the
+/// number of bytes per pixel row (width * 2).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FbMap {
+    pub addr: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+}
 
 /// The frame itself.
 ///
@@ -450,6 +469,32 @@ impl Device for FramebufferDevice {
             }
             FBIO_PRESENT => {
                 present()?;
+                bump_generation();
+                Ok(0)
+            }
+            FBIO_PRESENT_BAND => {
+                let y = (arg >> 16) & 0xFFFF;
+                let h = arg & 0xFFFF;
+                if h == 0 || y.saturating_add(h) > FB_HEIGHT {
+                    return Err(KError::InvalidArgument);
+                }
+                present_band(y, h)?;
+                bump_generation();
+                Ok(0)
+            }
+            FBIO_MAP => {
+                crate::syscall::handler::validate_user(arg, core::mem::size_of::<FbMap>())?;
+                let addr = with_pixels_ref(|p| p.as_ptr() as usize)
+                    .ok_or(KError::NotSupported)?;
+                let map = FbMap {
+                    addr: addr as u32,
+                    width: FB_WIDTH as u32,
+                    height: FB_HEIGHT as u32,
+                    stride: (FB_WIDTH * FB_BPP) as u32,
+                };
+                unsafe {
+                    core::ptr::write_volatile(arg as *mut FbMap, map);
+                }
                 Ok(0)
             }
             FBIO_SET_BRIGHTNESS => {

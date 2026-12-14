@@ -2494,3 +2494,37 @@ None.
 - User Test: PASS
 
 ---
+
+## 80 COMMIT Unreleased 2026-12-14T09:41:17-07:00
+
+#### Coming From:
+
+Unreleased 2e38f5a
+
+#### Purpose:
+
+Share the framebuffer with userland so a drawing client writes pixels directly with no syscall or copy, add a band-present ioctl, and benchmark userland animation on the watch.
+
+#### Outcome:
+
+The framebuffer is now shared with userland and an animation client runs at graphical rates on the watch. `kernel/src/drivers/fb.rs` gained `FBIO_MAP` (0x4607), which validates a user pointer and writes an `FbMap` struct holding the frame's PSRAM address, width, height and stride, and `FBIO_PRESENT_BAND` (0x4608), whose argument packs `(y << 16) | h` and pushes one horizontal band after validating the range; both `FBIO_PRESENT` and `FBIO_PRESENT_BAND` bump the framebuffer generation counter so the panel console's shadow is invalidated when another client presents, and the kernel's own `present`/`present_band` calls through the ioctl-free path are unchanged. `userland/libfb/src/lib.rs` now asks `FBIO_MAP` at `Fb::open` and, when mapped, writes pixels straight into the PSRAM frame in `write_run_at`, `write_row_at` and `write_row` with no per-row syscall or copy, keeping the `/dev/fb0` write path as fallback; it exposes `mapped()`, `address()` and `present_band(y, h)`. A new `userland/apps/src/bin/fbanim.rs`, registered in `kernel/build.rs`, draws a 32x32 block moving horizontally in a fixed 32-row band and presents only that band each frame. Measured on the watch over rnsh: fbanim reported `mapped=true addr=0x3c4b0b00 320x400` and 60 frames in 99 ms (~606 fps), then 300 frames in 471 ms (~636 fps); `fbdraw`'s scene draw dropped from 105 ms to 56 ms (clear 34, shapes 18, text 4) with present in 33 ms; `fbtest` still reported 400 rows drawn in 55 ms and presented in 33 ms; and `/proc/panel` after the runs showed the moving block's 1024 lit pixels on the band with no fault. The build passed with no new warnings, the host suite is 634 of 634 with one skipped, and the image is 2689792 bytes at 64.13 percent of the slot with sha256 `43da7ec39480eb68e298fe9a6b2b0b8ab62577c4b4dd6aded08551ce693a326b`, written at `0x20000` with esptool reporting a verified hash. The README's fb0 ioctl row, libfb bullet and display note plus reference records DEV-007, DEV-008 and DEV-009 were updated for the shared map, band present and measured rates. The operator has not yet looked at the glass with this build, so User Test is NOT RUN; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as eighty of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator should run `fbanim` and confirm the moving block renders correctly on the glass, and type on the keyboard to confirm the console repaints cleanly after an animation client has owned the framebuffer. Phase 2 of the display plan is then complete; remaining display ideas are double-buffering for tear-free animation if tearing is observed, and the older items the README lists (CST9217 touch controller, unused edge strips of the glass). Remaining open work elsewhere is unchanged from entry 79: the clock ladder edge where GPS loses its fix long enough for SNTP to reclaim it (operator parked it), the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, and the README's untested-on-this-board items. The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- kernel/src/drivers/fb.rs
+- kernel/build.rs
+- userland/libfb/src/lib.rs
+- userland/apps/src/bin/fbanim.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

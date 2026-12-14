@@ -47,6 +47,23 @@ pub const FBIO_CLEAR: u32 = 0x4601;
 pub const FBIO_FILL: u32 = 0x4602;
 pub const FBIO_PRESENT: u32 = 0x4604;
 pub const FBIO_SET_BRIGHTNESS: u32 = 0x4605;
+pub const FBIO_MAP: u32 = 0x4607;
+pub const FBIO_PRESENT_BAND: u32 = 0x4608;
+
+/// Layout returned by `FBIO_MAP`, mirroring `kernel/src/drivers/fb.rs`.
+///
+/// The framebuffer lives in PSRAM, which is directly addressable on this board,
+/// so when the map succeeds every drawing call writes straight into the frame
+/// with no syscall and no copy; the fallback path through `/dev/fb0` write still
+/// exists for any board or caller where the map is refused.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FbMap {
+    pub addr: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+}
 
 /// Pixels coalesced into one write. 320 pixels is exactly one row of this
 /// panel, so a full-width run costs one write instead of two -- which halves the
@@ -79,6 +96,10 @@ pub struct Fb {
     /// any client does. `None` means unknown, which forces a seek rather than
     /// risking a write in the wrong place.
     at: Option<usize>,
+    /// Direct pointer to the frame when `FBIO_MAP` succeeded, or 0.
+    mapped: usize,
+    /// Bytes per pixel row, from the map (width * 2).
+    stride: usize,
 }
 
 impl Fb {
@@ -102,6 +123,20 @@ impl Fb {
             close(fd as i32);
             return None;
         }
+        let mut map = FbMap {
+            addr: 0,
+            width: 0,
+            height: 0,
+            stride: 0,
+        };
+        let mapped = if ioctl(fd as i32, FBIO_MAP, &mut map as *mut FbMap as usize) >= 0
+            && map.addr != 0
+            && map.stride as usize >= width * 2
+        {
+            map.addr as usize
+        } else {
+            0
+        };
         Some(Fb {
             fd: fd as i32,
             width,
@@ -112,7 +147,19 @@ impl Fb {
             run_len: 0,
             row: [0; RUN_BYTES * 2],
             at: None,
+            mapped,
+            stride: map.stride as usize,
         })
+    }
+
+    /// The direct frame pointer when the shared map is in effect.
+    pub fn mapped(&self) -> bool {
+        self.mapped != 0
+    }
+
+    /// The frame's address, or 0 when unmapped.
+    pub fn address(&self) -> usize {
+        self.mapped
     }
 
     pub fn width(&self) -> usize {
@@ -131,6 +178,14 @@ impl Fb {
     /// Sends the frame to the panel. Nothing is shown until this is called.
     pub fn present(&mut self) -> bool {
         ioctl(self.fd, FBIO_PRESENT, 0) >= 0
+    }
+
+    /// Sends `h` pixel rows starting at `y` to the panel.
+    pub fn present_band(&mut self, y: usize, h: usize) -> bool {
+        if h == 0 || y + h > self.height {
+            return false;
+        }
+        ioctl(self.fd, FBIO_PRESENT_BAND, ((y & 0xFFFF) << 16) | (h & 0xFFFF)) >= 0
     }
 
     /// Panel brightness, 0 to 255.
@@ -166,6 +221,16 @@ impl Fb {
     /// borrow conflict, and copying the run out to work around it would defeat the
     /// purpose of having one.
     fn write_run_at(&mut self, off: usize, len: usize) -> bool {
+        if self.mapped != 0 {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    self.run.as_ptr(),
+                    (self.mapped as *mut u8).add(off),
+                    len,
+                );
+            }
+            return true;
+        }
         let fd = self.fd;
         if !self.position(off) {
             return false;
@@ -181,6 +246,16 @@ impl Fb {
 
     /// Writes the first `len` bytes of the row buffer at `off`.
     fn write_row_at(&mut self, off: usize, len: usize) -> bool {
+        if self.mapped != 0 {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    self.row.as_ptr(),
+                    (self.mapped as *mut u8).add(off),
+                    len,
+                );
+            }
+            return true;
+        }
         let fd = self.fd;
         if !self.position(off) {
             return false;
@@ -197,6 +272,20 @@ impl Fb {
         let lo = colour as u8;
         while done < pixels {
             let n = core::cmp::min(RUN_PX, pixels - done);
+            if self.mapped != 0 {
+                let off = ((y * self.width) + x + done) * 2;
+                unsafe {
+                    let dst = (self.mapped as *mut u8).add(off);
+                    let mut i = 0usize;
+                    while i < n {
+                        *dst.add(i * 2) = hi;
+                        *dst.add(i * 2 + 1) = lo;
+                        i += 1;
+                    }
+                }
+                done += n;
+                continue;
+            }
             for i in 0..n {
                 self.run[i * 2] = hi;
                 self.run[i * 2 + 1] = lo;
