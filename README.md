@@ -82,7 +82,7 @@ EspressoOS boots on a physical T-Watch Ultra, acquires an IP address over Wi-Fi,
 Everything below was exercised on the watch itself, not carried over from the board this port came from.
 
 - **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **626 host unit tests passing** across 11 harnesses (`python3 tools/tests/run_all.py`).
-- **Boot**: kernel initialisation, 128 KB SRAM heap plus 6291456 bytes of QUAD PSRAM added at `0x3c480000`, and the full VFS mounted — espfs on `/`, ramfs on `/tmp`, `/run` and `/mnt`, procfs, sysfs, devfs and littlefs on `/mnt/lfs`.
+- **Boot**: kernel initialisation, 128 KB SRAM heap plus 4194304 bytes (4 MB) of QUAD PSRAM added, and the full VFS mounted — espfs on `/`, ramfs on `/tmp`, `/run` and `/mnt`, procfs, sysfs, devfs and littlefs on `/mnt/lfs`.
 - **PSRAM Execution**: the instruction-bus window at `0x43800000` maps the reserved region and the boot selftest reports `code EXECUTED from PSRAM returned 42`; userland ELFs then load and run from that pool.
 - **Userland**: **220 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
 - **Shells**: an interactive userland shell on the serial console and over SSH. Verified: `uname -a` reports `EspressoOS esp32s3 0.2.0-dev`, `ls /` lists the twelve root directories, and command output round-trips.
@@ -140,7 +140,7 @@ Module tree declared in `kernel/src/main.rs`: `arch`, `coredump`, `drivers`, `fs
 Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
 
 1. **HAL Init**: `esp_hal::init` at max clock frequency (`CpuClock::max()`) with `quad-psram` selected, which is the mode this board's PSRAM is wired for; the octal feature does not find the part here.
-2. **PSRAM Carve-up**: 2 MB reserved at the PSRAM base for the userland executable slot pool (`psram_exec::set_data_base`). Remaining ~6 MB added to kernel heap (`mm::heap::add_psram`).
+2. **PSRAM Carve-up**: 4 MB reserved at the PSRAM base for the userland executable slot pool (`psram_exec::set_data_base`). Remaining ~4 MB added to kernel heap (`mm::heap::add_psram`).
 6. **PSRAM-Exec Verification**: Instruction mapping (`map_instruction`) and `selftest()` execution, copying a `movi a2, 42 / ret` template into a slot, syncing caches, and asserting return value 42.
 4. **Core Driver Init**: Power management (`power`), UART (`uart`), interrupts (`arch::xtensa::interrupts::init`).
 5. **VFS Mounts**:
@@ -164,17 +164,17 @@ Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
 
 Memory layout defined in `kernel/src/prelude.rs` (`layout`).
 
-- **Kernel Heap** (`kernel/src/mm/heap.rs`): Uses `esp_alloc::HEAP` combining 128 KB internal SRAM and ~7 MB external PSRAM. Heap stats are exposed via `/bin/free` and `/proc/meminfo`.
-- **PSRAM Executable Slot Pool** (`kernel/src/mm/psram_exec.rs`): Reserved 1 MB region split into:
-  - 1 MB text region (mapped on the instruction bus at `0x43800000`; `0x42800000` collides with the data cache's own PSRAM entries).
-  - 1 MB data region, directly above the text half in physical PSRAM.
-  - Assigned as 32 independent slots of 32 KB each (32 KB ITEXT + 32 KB UDATA per slot). Managed via lock-free atomic bitmasks (`AtomicU32`).
+- **Kernel Heap** (`kernel/src/mm/heap.rs`): Uses `esp_alloc::HEAP` combining 128 KB internal SRAM and ~4 MB external PSRAM. Heap stats are exposed via `/bin/free` and `/proc/meminfo`.
+- **PSRAM Executable Slot Pool** (`kernel/src/mm/psram_exec.rs`): Reserved 4 MB region split into:
+  - 2 MB text region (mapped on the instruction bus at `0x43800000`; `0x42800000` collides with the data cache's own PSRAM entries).
+  - 2 MB data region, directly above the text half in physical PSRAM.
+  - Assigned as 32 independent slots of 64 KB each (64 KB ITEXT + 64 KB UDATA per slot). Managed via lock-free atomic bitmasks (`AtomicU32`).
   - Code is written through data alias and executed through instruction bus alias, maintaining cache coherence via `Cache_WriteBack_All` and `Cache_Invalidate_ICache_All`.
 - **Memory Model & Architecture (NOMMU)**:
   - Operates on a single flat physical address space without MMU virtual paging.
   - Task stacks are dynamically allocated from the kernel heap and monitored for stack overflow via the hardware `ASSIST_DEBUG` peripheral (`core_0_sp_min` and `core_0_sp_max` registers).
   - Task stacks are painted with `0xDEADBEEF` at creation; `stack_high_water()` monitors peak stack usage, requiring at least a 25% free margin.
-  - **PSRAM-Exec Slot Isolation**: 32 independent slots of 32 KB in PSRAM enforce execution boundaries for userland ELF binaries.
+  - **PSRAM-Exec Slot Isolation**: 32 independent slots of 64 KB in PSRAM enforce execution boundaries for userland ELF binaries.
   - **Syscall Pointer Validation**: The `validate_user(ptr, len)` routine validates every pointer crossing the syscall boundary, guaranteeing user processes can only read and write within their designated stack range or their process PSRAM data slot.
 - **Hardware PMS (Experimental)** (`kernel/src/mm/mpu.rs`):
   - Optional feature gated under `--features pms` for experimenting with Permission Management System / World Controller privilege separation.
@@ -871,11 +871,11 @@ Flash layout defined in `kernel/src/prelude.rs` and `partitions.csv`:
 ### SRAM and PSRAM Memory Layout
 - **Internal SRAM (512 KB)**: 128 KB allocated to internal kernel heap; remainder used for system stack and vendor Wi-Fi/Bluetooth buffers.
 - **External QUAD PSRAM (8 MB)**:
-  - ~6 MB dedicated to dynamic kernel heap.
-  - 2 MB reserved for userland execution pool (`psram_exec`):
-    - Executable text mapping on instruction bus: `0x43800000` (1 MB).
-    - Data mapping directly above the text half (1 MB).
-    - 32 slots of 32 KB.
+  - ~4 MB dedicated to dynamic kernel heap.
+  - 4 MB reserved for userland execution pool (`psram_exec`):
+    - Executable text mapping on instruction bus: `0x43800000` (2 MB).
+    - Data mapping directly above the text half (2 MB).
+    - 32 slots of 64 KB.
 
 ---
 

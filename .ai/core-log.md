@@ -2816,3 +2816,36 @@ None.
 - User Test: PASS
 
 ---
+
+## 90 COMMIT Unreleased 2026-12-14T10:54:30-07:00
+
+#### Coming From:
+
+Unreleased 83a93e6
+
+#### Purpose:
+
+Grow the userland PSRAM execution region from 2 MB to 4 MB so each of the 32 slots is 64 KB per half instead of 32 KB, giving TUI programs room beyond the ratatui-core-only budget.
+
+#### Outcome:
+
+The userland region is now 4 MB: `USER_REGION_SIZE` in `kernel/src/mm/psram_exec.rs` is `0x40_0000`, `SLOT_SIZE` is 64 KB, and the two halves are 2 MB text (instruction bus at `0x43800000`) and 2 MB data. `kernel/build.rs`'s `SLOT_SIZE` moved to 64 KB so the generated linker script gets `LENGTH = 64K` for both `ITEXT` and `UDATA`, and kernel/build.rs's compile-time assertions tie the pool, the linker script and `USERLAND_LINK_TEXT` together. The MMU window at `0x43800000` now maps 64 of 512 entries (384..447), whose data-side aliases reach 0x3DC00000, still past the 8 MB part; the boot mapping and selftest succeeded. The kernel PSRAM heap drops from ~6 MB to ~4 MB: `/proc/meminfo` reads `MemTotal: 4325376`, `MemUsed: 723444`, `MemFree: 3601932`, `SlotsTotal: 32`, `SlotsUsed: 5` at idle, and dmesg reports `Memory: 128 KB SRAM heap + 8 MB Quad PSRAM (32 x 64 KB PSRAM-Exec slots)`. Verified on the watch: userland binaries link and run, `pmap` shows a 64K text range and 64K data range (e.g. `sh` slot 2 at `0x43820000` and `0x3c4d0000`), six background `sleep` jobs pushed `SlotsUsed` to 11 without errors, and `tui` ran interactively over the serial console (alternate screen, key redraws, `q` restored the prompt). The build passed with no new warnings, the host suite is 634 of 634, and the image is 2781776 bytes at 66.32 percent of the slot with sha256 `fe8896e8e688f391a371d07d8a755e2641e7e9898101124b7d73da812d759f2e`, written at `0x20000` with esptool reporting a verified hash. The README and reference record SOC-002 were updated for the 4 MB region, 64 KB slots and ~4 MB heap. The operator has not yet confirmed the build by running the watch themselves, so User Test is NOT RUN; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as ninety of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator should confirm the 4 MB-slot build on the watch (for example run a TUI or several concurrent commands and check `/proc/meminfo` shows 32 slots and ~4 MB of PSRAM heap). With 64 KB per half per slot, ratatui-widgets may now fit if wanted, though it adds 75 KB to `.text`, still above the 64 KB text limit, so it would need trimming or a larger slot; panel rendering still draws foreground colour only with no background, inverse video or underline, and remaining open work is unchanged from entry 89: the clock ladder edge parked by the operator, the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, and the README's untested-on-this-board items. The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- kernel/build.rs
+- kernel/src/main.rs
+- kernel/src/mm/psram_exec.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
