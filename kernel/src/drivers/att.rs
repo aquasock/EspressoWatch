@@ -326,6 +326,18 @@ pub fn handle_acl(data: &[u8]) -> bool {
                     ISSUE.store(Step::SubSent as u8, Ordering::Release);
                 } else {
                     *STEP.lock() = Step::Ready;
+                    // Announce the moment typing becomes possible, which is not
+                    // the moment the link came up. Twice now those two were
+                    // conflated: the link established in about a second while the
+                    // console stayed deaf, and nothing in the log said which event
+                    // had happened. The transition lives here because this is
+                    // where it occurs -- an earlier attempt put the message beside
+                    // `service`, which never sees it, and that attempt printed
+                    // nothing at all.
+                    esp_println::println!(
+                        "[ble] keyboard READY to type at uptime {} ms",
+                        crate::arch::xtensa::timer::uptime_ms()
+                    );
                 }
             }
         }

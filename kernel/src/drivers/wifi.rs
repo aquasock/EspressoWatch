@@ -677,6 +677,20 @@ pub fn net_task(_arg: usize) {
     // conectar y PROCESA los comandos `wifi` de la shell (connect/scan/disconnect)
     // hasta asociarse. Así el sistema ARRANCA aunque las credenciales de arranque
     // fallen o la red no esté; el usuario se conecta con `wifi connect`.
+    // Service the BLE link while association runs, but do not scan.
+    //
+    // This loop is where a connected keyboard used to go silent. The keyboard
+    // pairs within a second of boot, and then association took however long it
+    // took -- tens of seconds on a busy band -- during which nothing called
+    // `ble_hci::poll`, so the connection event, the ATT handshake and every ACL
+    // notification sat unread. The link existed and the console received nothing,
+    // which is the "connects quickly but takes a minute to type" report.
+    //
+    // Servicing costs the station nothing: reading HCI events and draining
+    // notifications is not airtime. Scanning is, so new scans are suppressed for
+    // the duration and resume when this loop exits.
+    crate::drivers::ble_hci::set_scan_suppressed(true);
+
     let mut next_retry = uptime_ms().saturating_add(3_000);
     loop {
         let mut wcmds = Vec::new();
@@ -687,6 +701,8 @@ pub fn net_task(_arg: usize) {
         for wc in wcmds {
             let _ = process_wifi_cmd(&mut controller, wc);
         }
+
+        let _ = crate::drivers::ble_hci::poll();
 
         if matches!(controller.is_connected(), Ok(true)) {
             break;
@@ -701,6 +717,14 @@ pub fn net_task(_arg: usize) {
         // until association succeeded, which on a watch with no network is forever.
         scheduler::sleep_ms(10);
     }
+
+    // Associated: the radio may be shared again, so scanning resumes on the
+    // paced interval from here on.
+    crate::drivers::ble_hci::set_scan_suppressed(false);
+    println!(
+        "[ble] scanning resumed ({}s cadence) after association",
+        crate::drivers::ble_hci::WATCH_RETRY_SECS
+    );
 
     let mac = device.mac_address();
     crate::drivers::netinfo::set_mac(mac);

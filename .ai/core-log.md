@@ -1537,3 +1537,35 @@ The boot path is now as good as the paced interval allows, so the next thing to 
 - User Test: NOT RUN
 
 ---
+
+## 50 COMMIT Unreleased 2026-12-13T18:31:51-07:00
+
+#### Coming From:
+
+Unreleased 62175d0
+
+#### Purpose:
+
+Fix the minute between the keyboard connecting and the console accepting typing, which entry 49's boot window did not address because it is a different silence.
+
+#### Outcome:
+
+The minute was not the connect. The keyboard paired in about a second and then the console stayed deaf, and the reason is a loop that never looked at BLE: `wifi::net_task`'s association wait between `controller.connect()` and a successful link drained command queues and retired the attempt every three seconds, but it never called `ble_hci::poll`. Everything above the link therefore stopped for the length of association. The Connection Complete event went unread so the handle was never published, the ATT handshake never began, and inbound ACL packets accumulated with nothing to decode them. Association is what takes tens of seconds on a busy band, so the console came back exactly when the main loop resumed polling -- which is the minute the operator measured, and which no amount of work on the retry interval could have touched. Entry 49 fixed the other half of the same report, the wait before the first scan, and it worked: the keyboard now pairs in about a second. It could not fix this, because these are two different silences. The fix distinguishes two things that had been treated as one. Servicing an existing link -- reading HCI events, running the ATT handshake, draining notifications into the key ring -- costs no airtime, so it is safe during association. Starting a scan puts the radio back on the air, which is what took frames away from the station, so scanning is suppressed for the duration and resumes afterwards, logged as `[ble] scanning resumed (15s cadence) after association`. Reported to the operator on the serial console rather than the glass, which caused a round-trip of its own: the operator was told to watch for messages that only exist on the UART, so the reply was that they could not see them. A timestamp was added at the point typing actually becomes possible, and its first placement was wrong: it sat beside `att::service`, but the transition to Ready happens inside `handle_acl` when the last CCCD write is acknowledged, so it printed nothing at all. Moved to where the transition occurs, it reports `[ble] keyboard READY to type at uptime 4803 ms` against `connected and subscribed in 1075 ms` -- which are consistent, since boot to the net task is about 3.7 s and both describe the keyboard becoming usable roughly a second after the window opened. Measured after the change: link up at handle 0x0001, `att_step: 6` subscribed, 14 keys taken from the HID ring and 14 delivered to the panel with none dropped, the console drawing 1844 lit pixels, Wi-Fi at 10.10.0.18 with SSH answering, and idling unaffected at 6206 idle ticks with `sched_repaired` still 0. The host suite is unchanged at 626; the evidence is the boot log and the counters. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at fifty of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values.
+
+#### Next Steps:
+
+The keyboard path is now measured end to end from power-on and needs no further work. What the diagnostic still lacks is durability rather than detail: the READY line goes to the serial console, and the operator was looking at the glass, so anything worth knowing about a boot needs to be visible somewhere both of them can see -- `/proc/bootstat` or the panel itself rather than a UART that may not be plugged in. Two items stand from earlier cycles and are unchanged: `ble status` reports advertising state only, so a connected link reads as `inactive`, and the console's partial redraw, where a keystroke rebuilds forty rows and presents the whole frame for 78 to 123 ms when one line changed and `present` already takes a window. The paced scan interval of fifteen seconds is still inherited rather than measured on this board, and now that the boot window covers the case that mattered, measuring the loss at shorter intervals would be the way to decide whether it can come down.
+
+#### Files Modified:
+
+- kernel/src/drivers/att.rs
+- kernel/src/drivers/ble_hci.rs
+- kernel/src/drivers/wifi.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

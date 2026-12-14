@@ -627,6 +627,29 @@ pub fn in_boot_window() -> bool {
     until != 0 && now_ms() < until
 }
 
+/// When set, `poll` still services the link but starts no new scan.
+///
+/// Two different things are being protected and they must not be confused.
+/// Servicing an existing link -- reading connection events, running the ATT
+/// handshake, draining ACL notifications into the key ring -- costs nothing the
+/// Wi-Fi station can notice, and not doing it is why a keyboard that had already
+/// connected went silent for the length of an association. Starting a *scan* is
+/// different: it puts the radio back on the air and that is what took frames away
+/// from the station.
+///
+/// During association the net task therefore polls continuously with scanning
+/// suppressed, and lifts the suppression once it is associated.
+static SCAN_SUPPRESSED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_scan_suppressed(on: bool) {
+    SCAN_SUPPRESSED.store(on, Ordering::Release);
+}
+
+/// True while new scans are being held off.
+pub fn scan_suppressed() -> bool {
+    SCAN_SUPPRESSED.load(Ordering::Acquire)
+}
+
 /// Finds the length-type entry for a device name in advertising data.
 ///
 /// AD structures are a length byte, a type byte, then that many bytes minus one
@@ -910,6 +933,10 @@ fn name_matches(name: &[u8]) -> bool {
 /// Starts a scan if the watch is on and the machine is free.
 fn begin_watch_attempt(now: u32) {
     if !WATCH_ON.load(Ordering::Acquire) {
+        return;
+    }
+    // A live link is serviced regardless; only a new scan is held off.
+    if SCAN_SUPPRESSED.load(Ordering::Acquire) {
         return;
     }
     if *STEP.lock() != Step::WatchWait && *STEP.lock() != Step::Idle {
