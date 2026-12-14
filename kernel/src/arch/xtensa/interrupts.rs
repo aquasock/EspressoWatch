@@ -18,6 +18,7 @@ unsafe extern "C" fn __level_1_interrupt(
     level: u32,
     save_frame: &mut esp_hal::xtensa_lx_rt::exception::Context,
 ) {
+    crate::scheduler::note_isr_sp(save_frame.A1 as usize);
     handle_interrupts(level, save_frame);
 
     if crate::scheduler::need_resched() {

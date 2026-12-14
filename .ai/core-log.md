@@ -27,3 +27,36 @@ None.
 - User Test: N/A
 
 ---
+
+## 2 COMMIT Unreleased 2026-12-14T11:58:52-07:00
+
+#### Coming From:
+
+Unreleased 2d41f5d
+
+#### Purpose:
+
+Stop the scheduler tick from running its body on an esp-wifi heap stack, so a tick that lands there neither allocates on stack headroom this kernel does not own nor raises a reschedule request that `preempt_switch` has to discard.
+
+#### Outcome:
+
+`__level_1_interrupt` now records the interrupted stack pointer with `scheduler::note_isr_sp(save_frame.A1)`, and `scheduler::tick` checks under `SCHED` whether that pointer falls inside any task stack before touching the slice counter, calling `wake_sleepers`, counting idle ticks or requesting a reschedule; when it does not, the tick is counted in the new `FOREIGN_TICKS` and the function returns, exposed as `sched_foreign_ticks` in `/proc/stat` and `/proc/interrupts`. Sleepers wake from absolute tick deadlines so the next tick on an owned stack catches up, and the existing `preempt_switch` foreign-stack guard and `sched_deferred` counter remain as backstops. The release build passed with an image of 2889408 bytes, sha256 `a0c696797898c1c992064f96cb5d544f9270264d305a704a47a8a3ef82720e43`, flashed at `0x20000` with the hash verified, and the host suite passed 634 of 634. On the watch `sched_foreign_ticks` read 124 shortly after boot and 403 after several minutes of rnsh, `sleep`, `wifi scan` and network traffic, and after a comment-only rebuild and reflash it read 116 to 120 across a two-second `sleep`; `sched_deferred` stayed flat at its boot-time deferrals (8 in the first run, 4 after the reflash) and `sched_repaired` stayed 0, and the operator reported the watch works and passed the build. README's known-limits bullet and reference record API-002 were updated to describe the skip. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry two of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The deferred-tick item is closed. Remaining open work is unchanged: the clock ladder edge parked by the operator, the intermittent `IllegalInstruction` seen once at boot in the prior log's entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in the prior log's entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply on the 4 MB pool and PID 1 reaping, and the README's untested-on-this-board items (coredumps, `passwd`/PBKDF2, `chroot`, `flock`, OTA slot switching, interactive `rnsh` on a pseudoterminal and job control over a pty). The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- kernel/src/arch/xtensa/interrupts.rs
+- kernel/src/fs/procfs.rs
+- kernel/src/scheduler/mod.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

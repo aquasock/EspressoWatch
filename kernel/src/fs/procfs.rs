@@ -995,7 +995,8 @@ RES: {:10}          0   context switches performed\n\
   idle_ticks   {}\n\
   asleep       {}\n\
   sched_deferred {}\n\
-  sched_repaired {}\n",
+  sched_repaired {}\n\
+  sched_foreign_ticks {}\n",
                     ticks,
                     0,
                     0,
@@ -1007,7 +1008,8 @@ RES: {:10}          0   context switches performed\n\
                     crate::scheduler::idle_ticks(),
                     crate::scheduler::sleeper_count(),
                     crate::scheduler::deferred_switches(),
-                    crate::scheduler::repaired_switches()
+                    crate::scheduler::repaired_switches(),
+                    crate::scheduler::foreign_ticks()
                 )
             }
             ProcFsFile::Panel => crate::drivers::panelterm::render(),
@@ -1331,7 +1333,8 @@ type         : rng\n"
                      procs_running {}\n\
                      procs_blocked 0\n\
                      sched_deferred {}\n\
-                     sched_repaired {}\n",
+                     sched_repaired {}\n\
+                     sched_foreign_ticks {}\n",
                     busy,
                     idle,
                     busy,
@@ -1342,7 +1345,8 @@ type         : rng\n"
                     total_procs,
                     running,
                     crate::scheduler::deferred_switches(),
-                    crate::scheduler::repaired_switches()
+                    crate::scheduler::repaired_switches(),
+                    crate::scheduler::foreign_ticks()
                 )
             }
             ProcFsFile::SysKernelHostname => {

@@ -96,6 +96,22 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 static NEED_RESCHED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
+/// Stack pointer at which the most recent level-1 interrupt was taken.
+///
+/// `__level_1_interrupt` records `save_frame.A1` here before dispatching, so
+/// `tick` can tell, from the exact interrupted stack pointer rather than from
+/// its own deeper frame, whether the tick landed on a task stack or on an
+/// esp-wifi heap stack. Level-1 interrupts are masked while their handler
+/// runs, so nothing can overwrite the value between the note and the tick.
+static ISR_SP: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+
+pub fn note_isr_sp(sp: usize) {
+    let core = core_id();
+    if core < 2 {
+        ISR_SP[core].store(sp, Ordering::Relaxed);
+    }
+}
+
 static RESTART_SYSCALL: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
 pub fn set_restart_syscall() {
@@ -364,13 +380,45 @@ pub fn mark_zombie(code: i32) {
 }
 
 pub fn tick() {
-    let (expired, on_idle) = with_sched(|s| {
+    // Where was the CPU when the timer interrupted it? The timer ISR runs on
+    // the interrupted stack, so a tick that lands on an esp-wifi heap stack
+    // (API-002) has no owner here. Doing scheduler work there would allocate
+    // inside `wake_sleepers` on stack headroom that is not ours, and the
+    // reschedule request the tick raises could not be taken anyway, because
+    // `preempt_switch` refuses to save a foreign frame. Skip the whole tick
+    // instead: the systimer interrupt is still cleared and counted, sleepers
+    // have absolute deadlines so the next tick on an owned stack wakes them,
+    // and the quantum loses at most that one tick. `sched_foreign_ticks` in
+    // /proc/stat counts these skips.
+    let core = core_id();
+    let sp = if core < 2 {
+        ISR_SP[core].load(Ordering::Relaxed)
+    } else {
+        0
+    };
+
+    let state = with_sched(|s| {
+        let owned = s.tasks.values().any(|t| {
+            let base = t.stack_base as usize;
+            base != 0 && sp >= base && sp <= base + t.stack_size
+        });
+        if !owned {
+            return None;
+        }
         if s.slice_remaining > 0 {
             s.slice_remaining -= 1;
         }
-        (s.slice_remaining == 0, s.current == s.idle)
-    })
-    .unwrap_or((false, false));
+        Some((s.slice_remaining == 0, s.current == s.idle))
+    });
+
+    let (expired, on_idle) = match state {
+        Some(Some(v)) => v,
+        Some(None) => {
+            FOREIGN_TICKS.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        None => return,
+    };
 
     // Outside the lock: a counter is not worth holding the scheduler for.
     if on_idle {
@@ -709,7 +757,10 @@ fn core_id() -> usize {
 /// Counts switches skipped because the CPU was not on the current task's stack.
 ///
 /// Not an error count: a nonzero value means the guard in `preempt_switch` is
-/// doing its job. Exposed as `sched_deferred` in /proc/stat.
+/// doing its job. Exposed as `sched_deferred` in /proc/stat. Since `tick` skips
+/// foreign-stack ticks before raising a reschedule, tick-driven deferrals no
+/// longer occur (`sched_foreign_ticks` counts those skips); a nonzero value
+/// here means a reschedule was requested on a foreign stack by another path.
 ///
 /// There used to be a `no_preempt_enter` / `no_preempt_exit` nesting counter
 /// here, meant to hold the scheduler off while our own code was inside esp-wifi.
@@ -729,6 +780,14 @@ static DEFERRED: AtomicU32 = AtomicU32::new(0);
 
 /// Counts times `current` was found stale and corrected from the stack pointer.
 static REPAIRED: AtomicU32 = AtomicU32::new(0);
+
+/// Ticks that arrived while the CPU was on a stack no task owns.
+///
+/// The timer interrupted esp-wifi running on one of its heap stacks. `tick`
+/// leaves the slice, the sleepers and the reschedule request alone and counts
+/// the skip here, exposed as `sched_foreign_ticks` in /proc/stat and
+/// /proc/interrupts.
+static FOREIGN_TICKS: AtomicU32 = AtomicU32::new(0);
 
 /// The last foreign frame seen, waiting to be printed from a task.
 ///
@@ -777,6 +836,10 @@ pub fn repaired_switches() -> u32 {
 
 pub fn deferred_switches() -> u32 {
     DEFERRED.load(Ordering::Relaxed)
+}
+
+pub fn foreign_ticks() -> u32 {
+    FOREIGN_TICKS.load(Ordering::Relaxed)
 }
 
 pub fn idle_ticks() -> u32 {
