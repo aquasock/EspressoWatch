@@ -1506,3 +1506,34 @@ None.
 - User Test: N/A
 
 ---
+
+## 49 COMMIT Unreleased 2026-12-13T18:15:24-07:00
+
+#### Coming From:
+
+Unreleased cac4b97
+
+#### Purpose:
+
+Cut the time a BLE keyboard takes to connect at boot, which was inherited from the node and made worse here by the radio being free for exactly as long as nothing was using it.
+
+#### Outcome:
+
+The keyboard now connects in about a second instead of up to sixteen, and the mechanism is not a faster retry but a different budget. The existing pacing exists for a real reason recorded in this driver: scanning and the Wi-Fi station share one antenna, and a board that scanned continuously dropped 50 to 75 percent of the frames addressed to it, so the watch scans for one second and then waits fifteen. That trade only makes sense while Wi-Fi is actually up. At boot it is not: the station has not been started, nothing is associated, and the radio is idle, so a scan costs nothing. The change spends that free airtime instead of rationing it. `ble_hci` gained a boot window: `begin_boot_window(ms)` sets a deadline and zeroes the retry gap, `retry_gap(now)` returns zero while the window is open and fifteen seconds after it, and the three places that schedule the next attempt -- a completed scan that matched nothing, a failed scan start, and a disconnect -- all consult it. `wifi::net_task` opens the window immediately after `watch_start` and pumps `ble_hci::poll` every 10 ms until either the keyboard is subscribed or the window closes, then starts the station exactly as before. Sleeping rather than spinning in that loop is not cosmetic: it runs for up to ten seconds before the heartbeat task exists to feed the watchdog, so a spin would be a reset. Both halves were measured on the board. With the keyboard awake it connects and subscribes in **1025 ms on one scan**, against up to sixteen seconds before, and Wi-Fi then comes up normally at 10.10.0.18 with SSH answering and the console drawing. With the keyboard asleep the window expires after 10005 ms having run **10 scans**, prints that it is falling back to every 15 s, and the station starts on schedule -- so the failure path is bounded and does not delay the network. What this does not fix, and the second boot made visible, is that a keyboard which is off during the window still waits up to fifteen seconds afterwards: the paced interval is unchanged by design, because shortening it is what damaged the radio in the first place, and the window only helps at the moment the radio is free. A disconnect also now restarts scanning immediately during the window rather than after the interval, which covers a keyboard that drops in the first ten seconds. The host suite is unchanged at 626 because none of this is pure logic a host test can reach; the evidence is the two boot logs. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at forty-nine of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values.
+
+#### Next Steps:
+
+The boot path is now as good as the paced interval allows, so the next thing to settle is whether the paced interval itself is right. Fifteen seconds was chosen from a measurement that a continuous scan dropped most inbound frames, but nobody has measured the loss at, say, one second in four or one in eight, and a keyboard that is asleep at boot currently costs the operator up to fifteen seconds of waiting. That is a measurement rather than a guess: scan continuously while a host pings the board and count the loss, then pick the duty cycle from the numbers. Separately, `ble status` still reports advertising state only, so a connected link reads as `inactive` and a link-state report is owed; it misled the verification in entry 47 and would mislead this one if the counters had not been available. And the console's partial redraw remains queued from entry 44: a keystroke still rebuilds forty rows and presents the whole frame for 78 to 123 ms, and the present path already takes a window.
+
+#### Files Modified:
+
+- kernel/src/drivers/ble_hci.rs
+- kernel/src/drivers/wifi.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

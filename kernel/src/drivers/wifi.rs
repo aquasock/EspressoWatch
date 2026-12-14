@@ -543,6 +543,57 @@ pub fn net_task(_arg: usize) {
         Err(e) => println!("[ble] keyboard watch not started: {:?}", e),
     }
 
+    // Give the keyboard the radio before Wi-Fi takes it.
+    //
+    // Scanning and the station share one antenna, so the paced retry the watch
+    // uses during normal running -- one second of scanning in every sixteen --
+    // exists to protect the network once it is up. At this point it is not up:
+    // the station has not been started, nothing is associated, and the radio is
+    // idle. Spending that idle airtime looking for the keyboard costs nothing and
+    // is the difference between a keyboard that works seconds after boot and one
+    // that arrives whenever a one-second window happens to coincide with an
+    // advertising interval.
+    //
+    // The window is bounded and it always ends. If the keyboard answers, the
+    // handshake completes and this returns early; if it does not, the watch falls
+    // back to the paced interval below and Wi-Fi is no worse off than before.
+    {
+        const BOOT_WINDOW_MS: u32 = 10_000;
+        println!("[ble] connecting keyboard before Wi-Fi (up to {} ms)", BOOT_WINDOW_MS);
+        crate::drivers::ble_hci::begin_boot_window(BOOT_WINDOW_MS);
+        let t0 = uptime_ms();
+        while crate::drivers::ble_hci::in_boot_window() {
+            // One pass of the HCI state machine, then sleep. Sleeping rather than
+            // spinning matters: the heartbeat task feeds the watchdog, and a
+            // ten-second window that never yielded would be a reset.
+            let _ = crate::drivers::ble_hci::poll();
+            if crate::drivers::ble_hci::handle().is_some() && crate::drivers::att::is_ready() {
+                break;
+            }
+            scheduler::sleep_ms(10);
+        }
+        let elapsed = uptime_ms().saturating_sub(t0);
+        if crate::drivers::att::is_ready() {
+            println!(
+                "[ble] keyboard connected and subscribed in {} ms ({} scans)",
+                elapsed,
+                crate::drivers::ble_hci::watch_scans()
+            );
+        } else if crate::drivers::ble_hci::handle().is_some() {
+            println!(
+                "[ble] keyboard connected in {} ms, handshake continues in the net loop",
+                elapsed
+            );
+        } else {
+            println!(
+                "[ble] no keyboard after {} ms ({} scans); Wi-Fi starts, watch falls back to every {}s",
+                elapsed,
+                crate::drivers::ble_hci::watch_scans(),
+                crate::drivers::ble_hci::WATCH_RETRY_SECS
+            );
+        }
+    }
+
     let (mut device, mut controller): (
         WifiDevice<'static, WifiStaDevice>,
         WifiController<'static>,

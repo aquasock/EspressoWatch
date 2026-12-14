@@ -335,7 +335,9 @@ pub fn poll() -> usize {
             if send(&mut conn, LeSetScanEnable::new(false, false)).is_ok() {
                 SCANNING.store(false, Ordering::Release);
                 *STEP.lock() = Step::WatchWait;
-                NEXT_ATTEMPT_MS.store(now.saturating_add(WATCH_RETRY_MS), Ordering::Release);
+                // Inside the boot window this is zero, so the next attempt begins
+                // on the following poll and the window is spent scanning.
+                NEXT_ATTEMPT_MS.store(now.saturating_add(retry_gap(now)), Ordering::Release);
             }
         }
     }
@@ -411,8 +413,9 @@ fn note_event(ev: &bt_hci::event::Event<'_>) {
                 // which will resume scanning after its retry interval; if nothing
                 // is watching, stop cleanly instead of pretending to be connected.
                 if WATCH_ON.load(Ordering::Acquire) {
+                    let now = now_ms();
                     *STEP.lock() = Step::WatchWait;
-                    NEXT_ATTEMPT_MS.store(now_ms().saturating_add(WATCH_RETRY_MS), Ordering::Release);
+                    NEXT_ATTEMPT_MS.store(now.saturating_add(retry_gap(now)), Ordering::Release);
                 } else {
                     *STEP.lock() = Step::Idle;
                 }
@@ -560,6 +563,69 @@ static WATCH_CONNECTS: AtomicU32 = AtomicU32::new(0);
 /// 100 ms; the keyboard is then connected, which is the point of the watch.
 const WATCH_SCAN_MS: u32 = 1_000;
 const WATCH_RETRY_MS: u32 = 15_000;
+
+/// The retry interval in whole seconds, for reporting.
+pub const WATCH_RETRY_SECS: u32 = WATCH_RETRY_MS / 1000;
+
+/// Deadline of the dedicated boot window, in `now_ms` terms. Zero means none.
+///
+/// The retry interval above exists because scanning costs the Wi-Fi radio
+/// airtime: the two share one antenna, and a board that scanned continuously
+/// dropped 50 to 75 percent of the frames addressed to it. That trade only makes
+/// sense while Wi-Fi is actually up.
+///
+/// At boot it is not. The radio is idle until the net task starts the station, so
+/// a scan during that window costs nothing at all. This is the whole point of the
+/// window: spend the free airtime looking for the keyboard once, continuously,
+/// instead of rationing it into one second in sixteen and making the operator
+/// wait up to a quarter of a minute for a keyboard that was advertising the
+/// entire time.
+static BOOT_WINDOW_UNTIL_MS: AtomicU32 = AtomicU32::new(0);
+
+/// How long the caller should wait before the next scan attempt.
+///
+/// Zero inside the boot window, so an attempt that finds nothing is followed
+/// immediately by another and the window is spent scanning rather than waiting.
+#[inline]
+fn retry_gap(now: u32) -> u32 {
+    let until = BOOT_WINDOW_UNTIL_MS.load(Ordering::Acquire);
+    if until != 0 && now < until {
+        0
+    } else {
+        WATCH_RETRY_MS
+    }
+}
+
+/// Opens the dedicated pre-Wi-Fi window: scan continuously for `ms`, with no
+/// retry gap, and then fall back to the paced interval.
+///
+/// Called from the net task before the station is started. The caller is
+/// responsible for pumping `poll`; this only sets the policy.
+pub fn begin_boot_window(ms: u32) {
+    let until = now_ms().saturating_add(ms);
+    BOOT_WINDOW_UNTIL_MS.store(until, Ordering::Release);
+    // Let the first attempt start on the next poll rather than after a retry.
+    NEXT_ATTEMPT_MS.store(0, Ordering::Release);
+    WATCH_SCANS.store(0, Ordering::Release);
+    WATCH_CONNECTS.store(0, Ordering::Release);
+}
+
+/// How many scans the watch has started. Exposed so a boot window can be shown to
+/// have actually scanned rather than to have merely been configured.
+pub fn watch_scans() -> u32 {
+    WATCH_SCANS.load(Ordering::Relaxed)
+}
+
+/// How many times the watch has decided to connect.
+pub fn watch_connects() -> u32 {
+    WATCH_CONNECTS.load(Ordering::Relaxed)
+}
+
+/// True while the pre-Wi-Fi window is still open.
+pub fn in_boot_window() -> bool {
+    let until = BOOT_WINDOW_UNTIL_MS.load(Ordering::Acquire);
+    until != 0 && now_ms() < until
+}
 
 /// Finds the length-type entry for a device name in advertising data.
 ///
@@ -855,9 +921,13 @@ fn begin_watch_attempt(now: u32) {
     *TARGET.lock() = None;
     if start_scan().is_ok() {
         WATCH_SCANS.fetch_add(1, Ordering::Relaxed);
+        // The scan window itself is one second, which is the right duty cycle
+        // while Wi-Fi is sharing the radio. During the boot window that cadence
+        // would still waste nine tenths of the free airtime, so the attempt is
+        // allowed to run to its natural end and restart immediately after.
         NEXT_ATTEMPT_MS.store(now.saturating_add(WATCH_SCAN_MS), Ordering::Release);
     } else {
-        NEXT_ATTEMPT_MS.store(now.saturating_add(WATCH_RETRY_MS), Ordering::Release);
+        NEXT_ATTEMPT_MS.store(now.saturating_add(retry_gap(now)), Ordering::Release);
     }
 }
 
