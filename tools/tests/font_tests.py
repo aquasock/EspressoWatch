@@ -48,6 +48,12 @@ def box_codepoints():
     return [int(m, 16) for m in re.findall(r"\(0x([0-9A-Fa-f]{4}),\s*\[", src)]
 
 
+def symbol_codepoints():
+    """Todos los codepuntos de la tabla de simbolos (flechas), en orden."""
+    src = read("font_symbol.rs")
+    return [int(m, 16) for m in re.findall(r"\(0x([0-9A-Fa-f]{4}),\s*\[", src)]
+
+
 class TestGlyphTables(unittest.TestCase):
     def test_box_table_is_not_empty(self):
         cps = box_codepoints()
@@ -75,6 +81,40 @@ class TestGlyphTables(unittest.TestCase):
             clashing, [], f"codepuntos de caja dentro del rango Lumen {first}..{last}: {clashing}"
         )
 
+    def test_symbol_table_has_the_four_arrows(self):
+        cps = symbol_codepoints()
+        self.assertEqual(cps, [0x2190, 0x2191, 0x2192, 0x2193],
+                         f"font_symbol.rs declara {cps}, se esperaban las cuatro flechas")
+
+    def test_symbol_codepoints_are_unique(self):
+        cps = symbol_codepoints()
+        dupes = sorted({c for c in cps if cps.count(c) > 1})
+        self.assertEqual(dupes, [], f"codepuntos duplicados en font_symbol: {dupes}")
+
+    def test_symbol_arrow_shapes_are_mirrors(self):
+        """Las flechas horizontales y verticales deben ser espejos exactos."""
+        src = read("font_symbol.rs")
+        rows = {}
+        for m in re.finditer(r"\(0x(219[0-3]),\s*\[([^\]]+)\]\)", src):
+            code = int(m.group(1), 16)
+            rows[code] = [int(v, 16) for v in re.findall(r"0x([0-9A-Fa-f]{2})", m.group(2))]
+
+        def mirror_h(g):
+            out = []
+            for r in g:
+                v = 0
+                for c in range(7):
+                    if r & (1 << (6 - c)):
+                        v |= 1 << c
+                out.append(v)
+            return out
+
+        def mirror_v(g):
+            return list(reversed(g))
+
+        self.assertEqual(rows[0x2192], mirror_h(rows[0x2190]), "right no es espejo de left")
+        self.assertEqual(rows[0x2193], mirror_v(rows[0x2191]), "down no es espejo de up")
+
 
 class TestSingleLookup(unittest.TestCase):
     """La resolucion debe vivir en un solo sitio.
@@ -87,6 +127,7 @@ class TestSingleLookup(unittest.TestCase):
         src = read("font.rs")
         self.assertIn("font_lumen", src, "font.rs no consulta la tabla Lumen")
         self.assertIn("font_box", src, "font.rs no consulta la tabla de caja")
+        self.assertIn("font_symbol", src, "font.rs no consulta la tabla de simbolos")
 
     def test_fb_does_not_reimplement_the_lookup(self):
         """fb.rs dibuja con la resolucion compartida, no con la suya.
@@ -128,7 +169,10 @@ class TestBannerGlyphsResolve(unittest.TestCase):
 
         first, last = lumen_range()
         box = set(box_codepoints())
-        unresolved = sorted({c for c in cps if not (first <= c <= last or c in box)})
+        symbol = set(symbol_codepoints())
+        unresolved = sorted(
+            {c for c in cps if not (first <= c <= last or c in box or c in symbol)}
+        )
         self.assertEqual(
             unresolved,
             [],
