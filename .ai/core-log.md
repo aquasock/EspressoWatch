@@ -2276,3 +2276,33 @@ The operator should confirm the LOCATION row in Sideband's telemetry panel; the 
 - User Test: NOT RUN
 
 ---
+
+## 73 COMMIT Unreleased 2026-12-14T08:06:52-07:00
+
+#### Coming From:
+
+Unreleased 37ca278
+
+#### Purpose:
+
+Record the operator's acceptance of the telemetry work from entry 72 and the bench findings that made Sideband connect, and bring the documents to match.
+
+#### Outcome:
+
+The operator confirmed that Sideband telemetry now works on the watch, including the GPS-derived LOCATION and the other sensors, which supersedes entry 72's `User Test: NOT RUN` and closes the graphical round trip RNS-014 was waiting on. Two bench findings between the entry 72 commit and that acceptance explain why the link had not worked for the operator. First, `rnsh` was verified from this host against the watch at destination `bf600b69e8995e61dc3568bbb4a8f853`, derived from the watch's current Reticulum identity `5f1154867c633f28b1cf4ba7007151aa`; the older hash `f85fc4f3f1e8e6e68aa6b6e732be3aa8` recorded in entry 22 belongs to a previous identity and fails with `Could not establish link`, and the watch's counters showed `rnsh_links_opened`, `rnsh_versions`, `rnsh_commands` and `rnsh_exits` each incremented for the test command. Second, Sideband's own configuration was already correct -- `~/.reticulum/config` carries the `T-Watch Ultra UDP` interface listening on 4243 and forwarding to `10.10.0.18:4242`, and Sideband's database had received the watch's `lxmf.delivery` announce `011df8654e418a85dccfbabd93c25110` -- but the watch's Reticulum allow list was `closed`, and `allow_last_refused` named Sideband's identity `bf47faf8b2b9421f95781c49eda57600` with `allow_refusals: 3`. `rns allow bf47faf8b2b9421f95781c49eda57600` on the serial console switched the watch to `allow_mode: list` with `allow_entries: 1`, after which the operator reported telemetry rendering in Sideband including GPS and everything else configured. That allow-list entry is now persisted on the watch and is operator state rather than a code change; no kernel source or image changed in this cycle, and the README status and untested sections and the RNS-014 verification were updated to reflect the confirmed Sideband round trip and the exercised allow list. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as seventy-three of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `README.md` as the only eligible source path under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The watch's Reticulum identity is now `5f1154867c633f28b1cf4ba7007151aa`, with `dest` `9170c5069b2c6dd8e5b084518e01ac65`, `lxmf.delivery` `011df8654e418a85dccfbabd93c25110` and `rnsh` destination `bf600b69e8995e61dc3568bbb4a8f853`; the older hash in entry 22 is stale and should not be used. The allow list holds one entry, the operator's Sideband identity; further peers must be added explicitly and a reset should confirm the record persists in sector 4 (`ERAL`). Remaining open work is unchanged: the ladder edge where GPS loses its fix long enough for SNTP to reclaim the clock, the CST9217 touch controller, the unused edge strips of the glass, the Wi-Fi frame-loss measurement against the 15 s BLE scan pacing the operator deferred on 2026-12-13, the intermittent `IllegalInstruction` seen once at boot during Micro-Systemd start, and the untested-on-this-board items the README lists (coredumps, `passwd`/PBKDF2, `chroot`, `flock`, OTA slot switching, interactive `rnsh` on a pseudoterminal and job control over a pty). The watch is running the entry 72 image with Wi-Fi associated, GPS at a fix, Sideband's identity allowed and `allow_mode: list`; the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- README.md
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
