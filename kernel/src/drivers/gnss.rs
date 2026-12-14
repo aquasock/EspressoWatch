@@ -43,11 +43,27 @@
 //! ## How it runs
 //!
 //! `init` takes the port once at boot, so the peripheral is owned by this module
-//! rather than stolen. `service` is called from the heartbeat, drains whatever
-//! has arrived without blocking, and offers a new second to the clock. Nothing
-//! here waits for the receiver: a boot is not delayed by a module that needs
-//! half a minute to find the sky, and the clock gains its best source when that
-//! happens.
+//! rather than stolen. `task` drains the port every 5 ms and offers a new second
+//! to the clock. Nothing here waits for the receiver: a boot is not delayed by a
+//! module that needs half a minute to find the sky, and the clock gains its best
+//! source when that happens.
+//!
+//! ## Why the port needs its own task, and what the numbers actually are
+//!
+//! The obvious arithmetic is wrong and was believed for one cycle: 38400 baud is
+//! 3840 bytes a second, the hardware FIFO is 128, so it must be emptied every
+//! 33 ms. Measured, the module emits about 650 bytes a second -- roughly 13.6
+//! sentences at 48 bytes each, matching Escapement's GPS-002 count of 12.5 a
+//! second -- so the FIFO takes about 197 ms to fill and a 5 ms drain has a
+//! twentyfold margin. The task is still necessary because 500 ms (the heartbeat)
+//! and the net loop's real cadence both exceeded that 197 ms, but the margin is
+//! much wider than the line rate implies.
+//!
+//! What remains is that a drain delayed by more than about 200 ms loses bytes,
+//! and a lost byte usually takes a newline with it, so the sentence that follows
+//! is spliced onto the previous one and fails its checksum. `gnss_fifo_full`
+//! counts drains that returned a full buffer, which is the direct measurement of
+//! that starvation; `gnss_bad` is its symptom, not its cause.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -106,9 +122,27 @@ static RX: Mutex<Rx> = Mutex::new(Rx {
 
 /// Counters, so a silent receiver is visible rather than inferred.
 static BYTES: AtomicU32 = AtomicU32::new(0);
+/// How many times `service` has run, and the largest single read it ever got.
+///
+/// These exist to answer one question the byte counter cannot: whether the
+/// stream is being lost because the drain runs too rarely for the FIFO, which
+/// is arithmetic (fifo bytes x polls per second against bytes per second on the
+/// wire) rather than inference.
+static POLLS: AtomicU32 = AtomicU32::new(0);
+static PEAK: AtomicU32 = AtomicU32::new(0);
+/// Drains that returned a full buffer, which means the FIFO was already at its
+/// limit when this call arrived -- bytes were lost before it. This is the direct
+/// measurement of a starved reader; a failing checksum is only its symptom.
+static FIFO_FULL: AtomicU32 = AtomicU32::new(0);
 static SENTENCES: AtomicU32 = AtomicU32::new(0);
 static RX_ERRORS: AtomicU32 = AtomicU32::new(0);
 static BAD_CHECKSUM: AtomicU32 = AtomicU32::new(0);
+/// RMCs that were well formed and passed their checksum but carried no usable
+/// time or date, which is what the receiver sends before it has decoded
+/// ephemeris. Counted apart from `BAD_CHECKSUM` because it is not corruption
+/// and not a parser fault: it is a sentence that is correctly saying "no time
+/// yet", and lumping the two together makes a healthy receiver look faulty.
+static NO_TIME_YET: AtomicU32 = AtomicU32::new(0);
 static SUBMITS: AtomicU32 = AtomicU32::new(0);
 static REFUSED: AtomicU32 = AtomicU32::new(0);
 static STALE: AtomicU32 = AtomicU32::new(0);
@@ -129,6 +163,12 @@ static LAST_SENTENCE_LEN: AtomicU32 = AtomicU32::new(0);
 /// and it is emitted far less often than GSV, so it needs its own slot: keeping
 /// only "the last sentence" reports a GSV and says nothing about the one that
 /// matters.
+/// The last sentence whose checksum failed, verbatim. A truncated sentence, a
+/// spliced pair and a bit-flipped one all look the same in a counter and
+/// completely different here, which is the difference between guessing at the
+/// cause and reading it.
+static LAST_BAD: Mutex<[u8; 128]> = Mutex::new([0u8; 128]);
+static LAST_BAD_LEN: AtomicU32 = AtomicU32::new(0);
 static LAST_RMC: Mutex<[u8; 96]> = Mutex::new([0u8; 96]);
 static LAST_RMC_LEN: AtomicU32 = AtomicU32::new(0);
 static RMCS: AtomicU32 = AtomicU32::new(0);
@@ -222,10 +262,23 @@ fn remember_rmc(s: &str) {
 
 /// Offers one decoded reading to the clock at the rung its status deserves.
 fn offer(sentence: &str) {
+    // Tell the two failures apart before parsing. A sentence whose checksum
+    // fails is damage on the wire; a sentence that checksums but has an empty
+    // time field is the receiver honestly reporting that it does not know the
+    // time yet, which is normal for the first half-minute after power-on.
+    if !crate::drivers::gps::checksum_ok(sentence) {
+        BAD_CHECKSUM.fetch_add(1, Ordering::Relaxed);
+        let bytes = sentence.as_bytes();
+        let n = core::cmp::min(bytes.len(), 128);
+        let mut buf = LAST_BAD.lock();
+        buf[..n].copy_from_slice(&bytes[..n]);
+        LAST_BAD_LEN.store(n as u32, Ordering::Release);
+        return;
+    }
     let r = match crate::drivers::gps::parse_rmc(sentence) {
         Some(r) => r,
         None => {
-            BAD_CHECKSUM.fetch_add(1, Ordering::Relaxed);
+            NO_TIME_YET.fetch_add(1, Ordering::Relaxed);
             return;
         }
     };
@@ -309,8 +362,15 @@ pub fn service() -> usize {
             }
         }
     };
+    POLLS.fetch_add(1, Ordering::Relaxed);
     if n == 0 {
         return 0;
+    }
+    if (n as u32) > PEAK.load(Ordering::Relaxed) {
+        PEAK.store(n as u32, Ordering::Relaxed);
+    }
+    if n >= DRAIN_MAX {
+        FIFO_FULL.fetch_add(1, Ordering::Relaxed);
     }
     BYTES.fetch_add(n as u32, Ordering::Relaxed);
 
@@ -395,11 +455,18 @@ pub fn render() -> alloc::string::String {
             core::str::from_utf8(&buf[..n.min(buf.len())]).unwrap_or("?"),
         )
     };
+    let bad = {
+        let n = LAST_BAD_LEN.load(Ordering::Acquire) as usize;
+        let buf = LAST_BAD.lock();
+        alloc::string::String::from(
+            core::str::from_utf8(&buf[..n.min(buf.len())]).unwrap_or("<not utf8>"),
+        )
+    };
     let ported = PORT.lock().is_some();
     alloc::format!(
         "gnss_rail: {}\ngnss_port: {}\ngnss_bytes: {}\ngnss_sentences: {}\ngnss_rx_errors: {}\
          \ngnss_bad: {}\ngnss_time: {}\ngnss_age: {}s\ngnss_fix: {}\ngnss_sats: {}\
-         \ngnss_submits: {}\ngnss_refused: {}\ngnss_stale: {}\ngnss_overflow: {}\ngnss_rmcs: {}\ngnss_dropped: {}\ngnss_last: {}\ngnss_last_rmc: {}\n",
+         \ngnss_submits: {}\ngnss_refused: {}\ngnss_stale: {}\ngnss_overflow: {}\ngnss_rmcs: {}\ngnss_dropped: {}\ngnss_no_time_yet: {}\ngnss_last: {}\ngnss_last_rmc: {}\ngnss_last_bad: [{}] ({})\ngnss_polls: {}\ngnss_peak_drain: {}\ngnss_fifo_full: {}\n",
         if RAIL_OK.load(Ordering::Acquire) { "3.3V" } else { "unset" },
         if ported { "38400 8N1" } else { "closed" },
         BYTES.load(Ordering::Relaxed),
@@ -416,8 +483,14 @@ pub fn render() -> alloc::string::String {
         OVERFLOW.load(Ordering::Relaxed),
         RMCS.load(Ordering::Relaxed),
         DROPPED.load(Ordering::Relaxed),
+        NO_TIME_YET.load(Ordering::Relaxed),
         sentence,
         rmc,
+        bad,
+        LAST_BAD_LEN.load(Ordering::Acquire),
+        POLLS.load(Ordering::Relaxed),
+        PEAK.load(Ordering::Relaxed),
+        FIFO_FULL.load(Ordering::Relaxed),
     )
 }
 

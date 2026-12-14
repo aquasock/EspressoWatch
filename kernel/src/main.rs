@@ -46,6 +46,10 @@ pub static BOOT_READY_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::At
 // umbral del 25% (ver DECISIONES.md, invariante de margen). Subido a 24K: ~47% libre.
 const NET_STACK_SIZE: usize = 24 * 1024;
 
+/// Priority for the GNSS reader: above `PRIO_DEFAULT`, so a 200 ms delay does not
+/// cost a FIFO.
+const GNSS_PRIO: u8 = 24;
+
 /// Whether to run the PSRAM instruction-execution selftest at boot.
 ///
 /// Off because it faults on this board while PSRAM itself is healthy: the same
@@ -666,12 +670,16 @@ fn main() -> ! {
     // second into a 128-byte FIFO, so it must be drained every 33 ms; the
     // heartbeat's 500 ms and the net loop's effective rate both fell short and
     // corrupted sentences. Spawned after `gnss::init` has taken the port.
+    // Above the default priority: this task must not be starved for the ~200 ms
+    // it takes the receiver's 128-byte FIFO to fill, and the corruption measured
+    // on 2026-12-13 came from exactly that kind of delay rather than from the
+    // line rate.
     match scheduler::spawn(
         "gnss",
         drivers::gnss::task,
         0,
         layout::DEFAULT_STACK_SIZE,
-        PRIO_DEFAULT,
+        GNSS_PRIO,
         false,
     ) {
         Ok(tid) => println!("[kernel] task 'gnss' created (tid={})", tid),
