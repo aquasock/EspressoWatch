@@ -859,15 +859,14 @@ Flash layout defined in `kernel/src/prelude.rs` and `partitions.csv`:
                                                  (sector blank), ERPK peer
                                                  keys, ESET settings incl. the BLE bond
 0x0000F000 - 0x00010FFF : otadata      ( 8 KB)
-0x00011000 - 0x0001FFFF : littlefs     (60 KB)  mounted at /mnt/lfs — an unallocated gap,
-                                                 NOT a row in partitions.csv
+0x00011000 - 0x0001FFFF : littlefs     (60 KB)  mounted at /mnt/lfs
 0x00020000 - 0x0041FFFF : factory      (4 MB)   the kernel image
 0x00420000 - 0x0081FFFF : ota_0        (4 MB)   second slot
 0x00820000 - 0x00FEFFFF : fs           (~7.8 MB) espfs, mounted at /
 0x00FF0000 - 0x00FFFFFF : coredump     (64 KB)
 ```
 
-`partitions.csv` declares six partitions. The littlefs region at `0x11000` is the gap between `otadata` and `factory` and is claimed by the kernel's own layout constants rather than by the table, which works because nothing else claims it — but it is not visible to the tooling that writes the table.
+`partitions.csv` declares seven partitions, including the 60 KB `littlefs` partition at `0x11000` between `otadata` and `factory` (type `data`, subtype `littlefs` 0x83), matching `layout::AUX_LFS_OFFSET`/`AUX_LFS_SIZE`.
 
 ### SRAM and PSRAM Memory Layout
 - **Internal SRAM (512 KB)**: 128 KB allocated to internal kernel heap; remainder used for system stack and vendor Wi-Fi/Bluetooth buffers.
@@ -893,7 +892,7 @@ These describe the board as it is today, not as it once was, and each was establ
 4. **Drawing works, the redraw is incremental, and userland draws into the shared frame.** `embedded-graphics` primitives render correctly and the console uses them: a scene draws in 56 ms with direct mapped writes (34 ms clear, 18 ms shapes, 4 ms text) and presents in 33, and a full-frame present over DMA is **32–33 ms** (down from 43–44 ms through the old FIFO loop). DMA goes through a 16 KB internal-DRAM staging buffer per chunk because a direct DMA from the PSRAM framebuffer hangs on this board. The frame is shared with userland: `FBIO_MAP` returns its PSRAM address and `libfb` writes pixels straight into it with no per-row syscall or copy, and `FBIO_PRESENT_BAND` pushes one horizontal band. The console keeps a shadow of the visible grid and a framebuffer generation counter: a redraw composes only rows whose text or colour changed and presents just those rows as a windowed band (`co5300::present_band`), which took keystrokes from 78–123 ms to **2–3 ms**; a full repaint happens on first paint or when another client has presented to the framebuffer. `fbanim`, a moving 32x32 block pushed as a 32-row band, measured **60 frames in 99 ms (~606 fps)** and **300 frames in 471 ms (~636 fps)** on the watch.
 5. **Fixed: a driven pin's readback now waits for the pad to settle.** GPIO 37 is the panel's reset line and has an RC load: measured on this board, its pad takes about 90 to 130 consecutive reads to follow the output latch, while pins 38 and 40 follow immediately. A tight drive-then-read self-test therefore read GPIO 37 as stuck high even though the pad was driving low; the reader was reading the pad correctly, just before it had settled. `gpio::read` now waits a bounded number of reads for a driven pad to match its latch and still returns the real pad state if it never does, so a genuinely stuck pad stays visible. The self-test in `co5300_bb::pin_selftest` now gets the correct answer without a separate delay.
 6. **Both on-board time parts are now driven.** The MIA-M10Q on UART1 is read by `drivers::gnss` once BLDO1 is raised to 3.3 V, and the PCF85063A at `0x51` is read at boot and written back once a minute by `drivers::pcf85063a`. Wall time survives a boot with no network, and GPS outranks SNTP when it has a fix. The clock ladder that ranks them (`drivers::clock`) gained `Source::Rtc` at the bottom and moved the three existing ranks up by one.
-7. **The littlefs region is not in the partition table.** It lives in the gap between `otadata` and `factory` and is claimed only by the kernel's layout constants, so partition tooling does not know it exists.
+7. **Fixed: the littlefs region is in the partition table.** The 60 KB region at `0x11000` between `otadata` and `factory` was previously only claimed by the kernel's layout constants; it is now a `littlefs` data partition row in `partitions.csv` (type `data`, subtype `littlefs` 0x83), visible to partition tooling and still matching `layout::AUX_LFS_OFFSET`/`AUX_LFS_SIZE`.
 
 ### Fixed on the previous board
 
