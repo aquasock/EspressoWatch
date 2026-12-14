@@ -198,7 +198,10 @@ pub fn stop_scan() -> KResult<()> {
 /// advertising report. Called from the net task loop, where the esp-wifi runtime
 /// is live and event delivery actually happens.
 pub fn poll() -> usize {
-    // Before the connector is taken: this may write flash.
+    // Before the connector is taken and before anything else can re-store an
+    // address: this may write flash, and a forget must not be undone by
+    // `remember_subscribed_keyboard` in the same pass.
+    service_forget();
     remember_subscribed_keyboard();
     crate::drivers::smp::persist();
 
@@ -1069,6 +1072,63 @@ static KNOWN_LOADED: AtomicBool = AtomicBool::new(false);
 static KNOWN_HITS: AtomicU32 = AtomicU32::new(0);
 /// Set once the current link's address has been checked against the store.
 static KNOWN_CHECKED_FOR_LINK: AtomicBool = AtomicBool::new(false);
+
+/// Set by `request_forget`, consumed by `service_forget` at the top of `poll`.
+///
+/// The ioctl cannot do the work itself: forgetting a bond means erasing and
+/// rewriting the settings sector, which must not happen under a kernel Mutex and
+/// has no business blocking a userland syscall for the 45 to 50 ms a write
+/// takes. This flag hands the job to the net task, the same context that already
+/// performs the bond and address writes.
+static FORGET_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Asks the net task to forget the bond and the remembered keyboard address.
+pub fn request_forget() {
+    FORGET_REQUESTED.store(true, Ordering::Release);
+}
+
+/// Forgets the bond and the remembered keyboard address, then drops the link.
+///
+/// Both records go, not just the bond, and that is deliberate. Keeping the
+/// address would leave the watch matching the keyboard on sight and re-pairing
+/// the moment the link came back, so `ble forget` would read as "pair again"
+/// rather than "stop using this keyboard". Clearing it returns the watch to the
+/// state it was in before any pairing: the name watch is untouched, so a
+/// keyboard put into pairing mode is still found by name, and a keyboard that is
+/// not advertises nameless in reconnect mode and is correctly ignored.
+///
+/// Runs with no lock and no connector held; it takes the connector itself for the
+/// disconnect. Called from `poll` before the connector is taken.
+fn service_forget() {
+    if !FORGET_REQUESTED.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let bond = crate::drivers::smp::forget_bond();
+    let addr = crate::drivers::settings::set(
+        crate::drivers::settings::tag::BLE_KEYBOARD,
+        &[],
+    );
+    *KNOWN_KBD.lock() = None;
+    *TARGET.lock() = None;
+    *PEER.lock() = None;
+    esp_println::println!(
+        "[ble] forget: bond {}, remembered address {}; dropping the link if one is up",
+        match bond {
+            Ok(()) => "erased",
+            Err(_) => "FAILED to erase",
+        },
+        match addr {
+            Ok(()) => "erased",
+            Err(_) => "FAILED to erase",
+        }
+    );
+    // After the erase, so a disconnect cannot race a re-store of the address.
+    // The Disconnection Complete clears the handle and hands the watch back to
+    // its paced scan; with no stored address it will match only by name.
+    if handle().is_some() {
+        let _ = disconnect();
+    }
+}
 
 fn load_known_keyboard() {
     if KNOWN_LOADED.swap(true, Ordering::AcqRel) {

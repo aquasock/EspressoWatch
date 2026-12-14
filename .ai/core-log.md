@@ -1890,3 +1890,36 @@ Item 2 of the open list is next: a `ble forget` command, so a keyboard paired to
 - User Test: PASS
 
 ---
+
+## 61 COMMIT Unreleased 2026-12-13T22:38:49-07:00
+
+#### Coming From:
+
+Unreleased a6c52e3
+
+#### Purpose:
+
+Add the `ble forget` command that entry 58 listed as missing, so a bond that has gone stale can be cleared from the console instead of needing the keyboard's pairing button.
+
+#### Outcome:
+
+`ble forget` exists and clears both records, not just the bond. A new ioctl, `BLE_FORGET` (18), only sets a flag; the work is done by `service_forget` at the top of `ble_hci::poll`, in the net task, because erasing and rewriting the settings sector takes 45 to 50 ms and must not run under a kernel Mutex or block a userland syscall. It erases the bond (settings tag 2) through the existing `smp::forget_bond`, erases the remembered keyboard address (tag 1), clears the in-memory `KNOWN_KBD`, `TARGET` and `PEER`, and then disconnects if a link is up, in that order so a disconnect cannot race a re-store. The address had to go with the bond: keeping it would have left the watch matching the keyboard on sight and re-pairing immediately, so the command would have read as "pair again" rather than "stop using this keyboard". The name watch is deliberately left running, which returns the watch to its state before any pairing -- a keyboard put into pairing mode is found by name, and one that advertises nameless in reconnect mode is ignored. Measured on the watch, with the settings sector backed up first because the test destroys a working bond: `ble forget` logged `bond erased, remembered address erased`, `ble conn` went from `handle 0x0001 (connected)` to `none (watching)`, `ble hci` showed `ble_peer: none`, `ble_known_kbd: none` and `smp_state: Idle`, and the keyboard then re-paired by name 18 s later -- pairing request at 34.8 s, encrypted with the STK at 35.8 s, bonded and key stored at 36.2 s in 45 ms, subscribed with 6 CCCDs at 37.3 s, and the address re-stored at 37.3 s in 47 ms. A reset on that build reconnected from the new bond: `known keyboard ... (from settings)`, `encrypting with stored key at 4229 ms`, `subscribed at 5930 ms (6 CCCDs)`, and `link: handle 0x0001 (connected)`. One limit this exposed is worth recording as behaviour rather than as a defect: because the K06 advertises its name in pairing mode, forgetting a keyboard that is awake and nearby results in a fresh bond within about 20 s, so `ble forget` is only a lasting removal while the keyboard is off, away, or paired to another host -- removing a bonded keyboard from the watch for good would need `ble unwatch` as well. The build passed with no new warnings, the host suite is 626 of 626, the reference set still parses as YAML at 86 records with unique ids, and the image flashed last is 2634512 bytes with sha256 `2cd33ac679751984cf03d14fb12023f878dff0e71c04cca3e470f1777fcf9023`, written at `0x20000` with a read-back that matched byte for byte. The settings sector backup taken before the test was not restored, deliberately: the fresh bond written by the re-pair is the one the watch now holds, and it was verified to reconnect after a reset.
+
+#### Next Steps:
+
+Item 3 of the open list is next: make `ble status` report the link rather than advertising state alone, which now has the corrected step labels from entry 60 to build on. Then, in the order the list has them: the once-a-second `[hci]` line printed for the first 90 s of every boot, the stale ESP-IDF page in NVS sector 3, a Wi-Fi frame-loss measurement before shortening the 15 s scan pacing, and wiring `no_preempt_enter`/`no_preempt_exit` through the esp-wifi calls that nothing calls them from yet. If a bonded keyboard ever has to be removed rather than merely reset, `ble unwatch` plus `ble forget` is the combination that would do it, and that is worth a sentence in the README's known limits when item 3 touches the same paragraph.
+
+#### Files Modified:
+
+- kernel/src/drivers/ble.rs
+- kernel/src/drivers/ble_hci.rs
+- userland/apps/src/bin/ble.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

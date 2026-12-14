@@ -22,6 +22,7 @@ const BLE_ATT_STATUS: u32 = 14;
 const BLE_KEY_READ: u32 = 15;
 const BLE_PANEL_STATUS: u32 = 16;
 const BLE_HCI_STATUS: u32 = 17;
+const BLE_FORGET: u32 = 18;
 const BLE_ADVERTISE_SYNC_DIAG: u32 = 0xD1A6; // DIAGNÓSTICO temporal (experimento de pila)
 
 /// ble(1): `ble status` (lee `/dev/ble0`, D-3) o `ble advertise` (ioctl → anuncia como
@@ -29,7 +30,7 @@ const BLE_ADVERTISE_SYNC_DIAG: u32 = 0xD1A6; // DIAGNÓSTICO temporal (experimen
 #[no_mangle]
 pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     if argc < 2 {
-        println!("usage: ble status | advertise | scan | scanstop | scanstat");
+        println!("usage: ble status | advertise | scan | scanstop | scanstat | conn | disconnect | forget");
         return 1;
     }
     let fd = open("/dev/ble0", O_RDONLY);
@@ -220,6 +221,21 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             ioctl(fd, BLE_HCI_STATUS, 0);
             0
         }
+        "forget" => {
+            // Queued, not done: the erase runs in the net task, so the console
+            // line from `[ble] forget:` is what reports whether it worked. The
+            // link, if any, is dropped by the same step, and the watch then
+            // matches only a keyboard that advertises by name -- which is what a
+            // keyboard in pairing mode does.
+            let rc = ioctl(fd, BLE_FORGET, 0);
+            if rc < 0 {
+                println!("ble forget: failed ({})", rc);
+                1
+            } else {
+                println!("BLE: forget requested (bond and keyboard address); check the console for the result");
+                0
+            }
+        }
         "panel" => {
             ioctl(fd, BLE_PANEL_STATUS, 0);
             0
@@ -258,7 +274,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             0
         }
         _ => {
-            println!("usage: ble status | advertise | scan | scanstop | scanstat | pending | drain");
+            println!("usage: ble status | advertise | scan | scanstop | scanstat | pending | drain | forget");
             1
         }
     };

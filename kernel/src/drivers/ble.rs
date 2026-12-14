@@ -197,6 +197,11 @@ pub const BLE_KEY_READ: u32 = 15;
 pub const BLE_PANEL_STATUS: u32 = 16;
 /// Prints the HCI-level counters: ACL split, disconnect reasons, encryption.
 pub const BLE_HCI_STATUS: u32 = 17;
+/// Forgets the stored bond and the remembered keyboard address, then drops the
+/// link. The work is deferred to the net task, so a successful ioctl means the
+/// request was queued; the console line from `[ble] forget:` reports whether the
+/// erase itself worked.
+pub const BLE_FORGET: u32 = 18;
 /// DIAGNÓSTICO temporal (experimento de hipótesis de pila). Solo existe bajo la
 /// feature `diag-ble-sync`; el build por defecto NO lo compila (0xD1A6 cae en
 /// InvalidArgument). QUITAR el código tras cerrar el experimento.
@@ -260,6 +265,10 @@ impl crate::vfs::devfs::Device for BleDevice {
             }
             BLE_HCI_STATUS => {
                 esp_println::print!("{}", crate::drivers::ble_hci::render());
+                Ok(0)
+            }
+            BLE_FORGET => {
+                crate::drivers::ble_hci::request_forget();
                 Ok(0)
             }
             BLE_KEY_READ => {
