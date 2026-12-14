@@ -994,6 +994,22 @@ pub fn render() -> alloc::string::String {
         first_y,
         rows_mask
     ));
+    // Which input path this seat uses, and whether bytes are stacking up in it.
+    // A ring that grows means the shell is not reading; an empty ring with no
+    // echo means it reads and its output goes elsewhere. Those two look
+    // identical from the key counters alone.
+    let (pty, pending) = match session::get(session::PANEL_SESSION) {
+        Some(c) => (
+            if c.pty_index().is_some() { "yes" } else { "no" },
+            c.input_pending(),
+        ),
+        None => ("?", 0),
+    };
+    out.push_str(&alloc::format!(
+        "panel_pty: {}\npanel_input_pending: {}\n",
+        pty,
+        pending
+    ));
     out.push_str("--- panel screen ---\n");
     out.push_str(&ring_lines(TEXT_ROWS));
     out

@@ -312,6 +312,28 @@ pub fn poll() -> usize {
             let _ = crate::drivers::att::begin(&mut conn, h);
         }
     }
+
+    // Restart a handshake that died.
+    //
+    // Discovery can fall back to Idle without ever reaching Ready -- an MTU or
+    // service request the peer refuses ends the sequence by design, and so does a
+    // begin() that runs before the handle is published. Nothing restarted it: the
+    // link stayed up, `att_step` sat at 0, `att_mtu` stayed at its default 23, and
+    // the keyboard was connected but silent. That is the reported fault exactly.
+    //
+    // A link that exists and has not subscribed is not a finished state, so it is
+    // retried on a slow timer: slow enough not to flood a peer that keeps refusing,
+    // fast enough that a lost handshake costs a second rather than a minute.
+    if let Some(h) = handle() {
+        if !crate::drivers::att::is_ready() && crate::drivers::att::step_number() == 0 {
+            let now = now_ms();
+            if now >= ATT_RETRY_AT.load(Ordering::Acquire) {
+                ATT_RETRY_AT.store(now.saturating_add(ATT_RETRY_MS), Ordering::Release);
+                ATT_RESTARTS.fetch_add(1, Ordering::Relaxed);
+                let _ = crate::drivers::att::begin(&mut conn, h);
+            }
+        }
+    }
     if let Some(h) = handle() {
         crate::drivers::att::service(&mut conn, h);
     }
@@ -493,6 +515,16 @@ static PEER: Mutex<Option<([u8; 6], u8)>> = Mutex::new(None);
 /// Set when a connection completes, so ATT discovery starts on a poll where the
 /// link exists rather than inside the event handler.
 static PENDING_ATT_BEGIN: AtomicBool = AtomicBool::new(false);
+
+/// When the next handshake restart may be attempted, and how many have happened.
+const ATT_RETRY_MS: u32 = 1_000;
+static ATT_RETRY_AT: AtomicU32 = AtomicU32::new(0);
+static ATT_RESTARTS: AtomicU32 = AtomicU32::new(0);
+
+/// How many times the handshake has been restarted. Diagnostics only.
+pub fn att_restarts() -> u32 {
+    ATT_RESTARTS.load(Ordering::Relaxed)
+}
 /// ACL packets handed to ATT, and ACL packets that were not ATT.
 ///
 /// These two are the difference between a transport fault and everything

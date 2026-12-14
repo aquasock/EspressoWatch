@@ -470,6 +470,11 @@ impl SessionChannel {
         push(&self.to_session, data)
     }
 
+    /// Bytes waiting in the input ring (diagnostic).
+    pub fn input_pending(&self) -> usize {
+        self.to_session.lock().len()
+    }
+
     /// SSH drain, called from the net task: bytes this session wants on the wire.
     pub fn take_output(&self, max: usize) -> Vec<u8> {
         // An attached pair holds the program's output and the discipline's echo, so
