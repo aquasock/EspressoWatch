@@ -25,11 +25,12 @@
 //!
 //! # Pins this module knows about
 //!
-//! P07 on port 0 is the display power switch. P06 is the haptic motor's rail and
-//! P05 is the LoRa module's switch; both are left alone here because nothing on
-//! this port drives those devices yet. Port 1 bit 0 (P08) is the touch
-//! controller's reset and comes up held high as an input, which is why nothing can
-//! talk to the touch panel until something drives it.
+//! P07 on port 0 is the display power switch. P06 is the haptic motor's rail,
+//! raised by `haptic_power_on` before the DRV2605 is probed; P05 is the LoRa
+//! module's switch and is left alone because nothing on this port drives that
+//! device yet. Port 1 bit 0 (P08) is the touch controller's reset and comes up
+//! held high as an input, which is why nothing can talk to the touch panel
+//! until something drives it.
 
 use esp_println::println;
 
@@ -157,6 +158,59 @@ pub fn display_power_on() -> bool {
     let is_high = out_after & (1 << DISP_EN_BIT) != 0;
     println!(
         "[xl9555] after:  config0={:#010b} output0={:#010b} -> P07 {} {}",
+        cfg_after,
+        out_after,
+        if is_output { "output" } else { "STILL INPUT" },
+        if is_high { "high" } else { "STILL LOW" }
+    );
+    is_output && is_high
+}
+
+/// Makes P06 an output and drives it high, which is what powers the haptic
+/// amplifier.
+///
+/// At boot CONFIG0 reads 0b01111111, so P06 is an input and its latch bit in
+/// OUTPUT0 means nothing; an unpowered DRV2605 still answers every I2C
+/// transaction, so a driver that only probes reports success while the motor
+/// stays dead. The clear-CONFIG-then-set-OUTPUT order and the readback are the
+/// same as `display_power_on`, on the one other bit this module owns.
+pub fn haptic_power_on() -> bool {
+    let cfg = match read_reg(CONFIG0) {
+        Ok(v) => v,
+        Err(e) => {
+            println!("[xl9555] cannot read CONFIG0 ({:?})", e);
+            return false;
+        }
+    };
+    let out = match read_reg(OUTPUT0) {
+        Ok(v) => v,
+        Err(e) => {
+            println!("[xl9555] cannot read OUTPUT0 ({:?})", e);
+            return false;
+        }
+    };
+
+    if cfg & (1 << HAPTIC_BIT) != 0 {
+        let want = cfg & !(1u8 << HAPTIC_BIT);
+        if let Err(e) = write_reg_verified(CONFIG0, want) {
+            println!("[xl9555] CONFIG0 write failed ({:?})", e);
+            return false;
+        }
+    }
+    let want_out = out | (1u8 << HAPTIC_BIT);
+    if want_out != out {
+        if let Err(e) = write_reg_verified(OUTPUT0, want_out) {
+            println!("[xl9555] OUTPUT0 write failed ({:?})", e);
+            return false;
+        }
+    }
+
+    let cfg_after = read_reg(CONFIG0).unwrap_or(0xFF);
+    let out_after = read_reg(OUTPUT0).unwrap_or(0);
+    let is_output = cfg_after & (1 << HAPTIC_BIT) == 0;
+    let is_high = out_after & (1 << HAPTIC_BIT) != 0;
+    println!(
+        "[xl9555] haptic rail: config0={:#010b} output0={:#010b} -> P06 {} {}",
         cfg_after,
         out_after,
         if is_output { "output" } else { "STILL INPUT" },

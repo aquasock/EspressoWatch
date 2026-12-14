@@ -541,3 +541,40 @@ All three margin groups now carry their intended labels -- Next/Enter/Quit on th
 - User Test: PASS
 
 ---
+
+## 18 COMMIT Unreleased 2026-12-14T16:55:47-07:00
+
+#### Coming From:
+
+Unreleased ac7c094
+
+#### Purpose:
+
+Bring up the DRV2605 haptic amplifier at I2C 0x5A with its XL9555 P06 rail, a /dev/haptic0 node and a haptic userland command.
+
+#### Outcome:
+
+`kernel/src/drivers/haptic.rs` was added following TinyDesk's `haptic.c`: `init` raises the XL9555 P06 rail through the new `xl9555::haptic_power_on` (clear CONFIG0 bit 6, set OUTPUT0 bit 6, read back), verifies the DRV2605 device id (status 0xE0), reads FEEDBACK (0x36, bit 7 clear so ERM and library 1), writes MODE 0x00 (internal trigger), selects the library, and loads a silent sequence. `tap`/`play` write WAVESEQ1, the zero WAVESEQ2 terminator and GO 1; `stop` clears GO. The driver is exposed as `/dev/haptic0` in `vfs/devfs.rs` with ioctls 0x4801..0x4804 and text verbs, `main.rs` calls `drivers::haptic::init()` after the expander setup, and the new `haptic` userland app (`tap`, `play N`, `stop`, `status`) was added to `APPS` in `kernel/build.rs`. Release build passed and the host suite passed 637 tests of 637. Image 2,903,600 bytes, sha256 `194392a4b88cb56d876579e7dce54fe0f1fed45eba1f6bfb3a9fd4442c1c44a3`, flashed at `0x20000` with the hash verified. Over rnsh, `haptic status` reported address 0x5a, ready true, rail up, status 0xe0, feedback 0x36, ERM, library 1; two `haptic tap` runs raised `haptic_plays` from 0 to 2 and the operator felt the motor and passed. README's hardware table and device table, reference record DEV-013 (new) with routing and quick-index entries, and BRD-005's verification were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry eighteen of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The haptic amplifier is up and buzzing on a tap; wiring it to the margin buttons waits on touch hit-testing, and the rest of the margin design (touch via the CST9217, the top status strip) remains. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, touch hit-testing for the margin buttons, the cursor glyph on the panel, the top status strip, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running this image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/drivers/haptic.rs
+- kernel/src/drivers/xl9555.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/main.rs
+- kernel/src/vfs/devfs.rs
+- kernel/build.rs
+- userland/apps/src/bin/haptic.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

@@ -57,6 +57,7 @@ All runtime output and shells are in **English**, identifying the system as **Es
 | Touch | CST9217 at I2C `0x1A`, interrupt GPIO 12, reset via XL9555 P08 |
 | Power | AXP2101 at I2C `0x34` — ALDO1 SD, ALDO2 display, ALDO3 LoRa, BLDO1 GNSS, BLDO2 speaker, DLDO1 NFC |
 | Expander | XL9555 at I2C `0x20` — P07 panel power, P06 haptics, P05 LoRa switch |
+| Haptics | DRV2605 at I2C `0x5A` — ERM vibration motor, rail on XL9555 P06 |
 | RTC | PCF85063A at I2C `0x51` — driven, lowest tier of the clock ladder |
 | GNSS | u-blox MIA-M10Q on UART1, 38400 8N1, TX 43 / RX 44 / PPS 13, powered from BLDO1 at 3.3 V — driven |
 | Bus | One I2C bus, SDA GPIO 3 / SCL GPIO 2, carrying all five of the above |
@@ -332,6 +333,7 @@ Data-carrying drivers follow a unified architecture pattern: `open("/dev/<node>"
 | `sd0` | SD slot (1-bit SPI) | Block read/write; FAT32 volume mounted at `/mnt/sd`. | Hardware-Verified |
 | `rgb0` | WS2812B on GPIO 38 (RMT) | Single-pixel colour frames. **Not initialised on this board** — GPIO 38 is the panel's first QSPI data lane here. | Not applicable |
 | `btn0` | BOOT button on GPIO 0 | Press/hold reporting. | Hardware-Verified |
+| `haptic0` | DRV2605 haptic amplifier on I2C 0x5A | `HAPTIC_IOC_TAP` (0x4801), `HAPTIC_IOC_PLAY` (0x4802), `HAPTIC_IOC_STOP` (0x4803), `HAPTIC_IOC_STATUS` (0x4804); `read` returns status/register readback, `write` accepts `tap`, `play N`, `stop`. Boot raises the XL9555 P06 rail, configures ERM library 1 + internal trigger. | Hardware-Verified |
 | `random` / `urandom` | Hardware TRNG | Read streams cryptographically secure entropy from on-chip TRNG. | Hardware-Verified |
 
 ---

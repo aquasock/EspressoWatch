@@ -17,6 +17,7 @@ pub mod font_lumen;
 pub mod font_symbol;
 pub mod gpio;
 pub mod gnss;
+pub mod haptic;
 pub mod gps;
 pub mod i2c;
 pub mod margins;

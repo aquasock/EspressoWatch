@@ -416,6 +416,12 @@ fn main() -> ! {
         println!("[xl9555] not present at {:#04x}", drivers::xl9555::ADDR);
     }
 
+    // The DRV2605 haptic amplifier on the same I2C bus. Its rail is XL9555
+    // P06, raised inside init before the chip is probed; an unpowered part
+    // still answers I2C, so the rail readback is the only evidence the motor
+    // can actually move.
+    drivers::haptic::init();
+
     // The CO5300 is driven through SPI3 here, from a framebuffer.
     //
     // Bit-banging drove this panel successfully and was the way to find out what
