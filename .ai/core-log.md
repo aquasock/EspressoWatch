@@ -1630,6 +1630,6 @@ The keyboard is usable, and the next step on this path is to find the start dela
 
 - Build: PASS
 - Deployment: PASS
-- User Test: PASS
+- User Test: NOT RUN
 
 ---
