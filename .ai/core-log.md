@@ -1923,3 +1923,38 @@ Item 3 of the open list is next: make `ble status` report the link rather than a
 - User Test: NOT RUN
 
 ---
+
+## 62 COMMIT Unreleased 2026-12-13T22:46:47-07:00
+
+#### Coming From:
+
+Unreleased 8d39918
+
+#### Purpose:
+
+Make `ble status` report the link rather than advertising state alone, the third open item from entry 58, and settle a scanning-flag contradiction the new output exposed on its first run.
+
+#### Outcome:
+
+`ble status` now answers the question it is asked. `ble_hci::status_summary` builds one summary -- a link line with the handle and the state-machine step, the peer, whether the link is encrypted, whether ATT has subscribed with its CCCD count, the key counters, the remembered keyboard and the watch counters -- and both callers use it: the `/dev/ble0` read path, which used to return exactly one of `state: advertising as 'EspressoOS'` or `state: inactive` and so told a watch with a connected, typing keyboard that it was inactive, and the kernel shell's `ble status` builtin, which printed the same misleading pair. A connected keyboard now reads `state: connected (handle 0x0001, step 7 connected)`. The userland tool's 128-byte buffer was replaced by a loop over a 256-byte one, because the summary outgrew it and a single read would have cut the output off mid-line while still looking complete. Three fields were then corrected because the first run printed them while there was no link at all: the peer address, which lingers from the last connection, the CCCD count, which lingers from the last subscription, and the SMP state, whose `Idle` was being reported as `negotiating`; `peer`, `security` and the CCCD count are now shown only while a link exists, and otherwise read `none (no link)`, `n/a (no link)` and `not ready (step N)`. The first run also showed `scanning: yes` in two reads nine seconds apart while the state machine sat in `WatchWait`, which was a real defect rather than a display problem: a disconnection that arrives while a scan is running moves the state to `WatchWait`, and the end-of-window arm only runs from `Scanning`, so the disable was never written and `SCANNING` stayed true for the rest of the boot, with the controller scanning continuously and taking that airtime from the Wi-Fi station -- precisely what the 15 s pacing exists to prevent. `poll` now reconciles the flag against the state after the event drain and, when it disagrees and no scan is legitimately in progress, writes the disable and clears it, counting the repair in a new `ble_scan_reconciles` field of `ble hci`. Measured on the watch over one boot: `ble status` at 13 s read connected, encrypted, ATT ready with 6 CCCDs; a `ble disconnect` at 20 s logged `[ble] scan was left running in step 8; disabled`; the two reads at 23 s and 32 s both reported `no link`, `peer: none (no link)`, `security: n/a (no link)`, `att: not ready (step 0)` and `scanning: no`; the watch reconnected from the stored key at 35.7 s, subscribed at 37.8 s, and the read at 40 s reported connected again. No panic and no fault in the run. The build passed with no new warnings, the host suite is 626 of 626, the reference set parses as YAML at 86 records with unique ids, and the image flashed last is 2637216 bytes with sha256 `74b7ffb5b51816f577e820433fa52e2019f42184073b9315b31f907139134e7d`, written at `0x20000` with a read-back that matched byte for byte.
+
+#### Next Steps:
+
+Item 4 of the open list is next: remove the once-a-second `[hci]` line that prints for the first 90 s of every boot, keeping the counters behind it, which `ble hci` and `ble status` now expose. Then the stale ESP-IDF page in NVS sector 3, a Wi-Fi frame-loss measurement before shortening the 15 s scan pacing, and wiring `no_preempt_enter`/`no_preempt_exit` through the esp-wifi calls. One thing the scan-flag repair leaves behind: it stops a scan that outlived its state, but the transitions that produce that state disagreement were not all rewritten, so a recurrence would show up as a non-zero `ble_scan_reconciles` rather than as silent airtime loss, and that number is worth watching on the next soak.
+
+#### Files Modified:
+
+- kernel/src/drivers/att.rs
+- kernel/src/drivers/ble.rs
+- kernel/src/drivers/ble_hci.rs
+- kernel/src/shell/commands/mod.rs
+- userland/apps/src/bin/ble.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

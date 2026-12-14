@@ -212,11 +212,10 @@ struct BleDevice;
 
 impl crate::vfs::devfs::Device for BleDevice {
     fn read(&self, off: u64, buf: &mut [u8]) -> KResult<usize> {
-        let s = if is_advertising() {
-            "state: advertising as 'EspressoOS'\n"
-        } else {
-            "state: inactive\n"
-        };
+        // The link, not just advertising. This used to answer `state: inactive`
+        // for a watch whose keyboard was connected and typing, which is the one
+        // answer a status command must never give.
+        let s = crate::drivers::ble_hci::status_summary();
         let bytes = s.as_bytes();
         let start = off as usize;
         if start >= bytes.len() {

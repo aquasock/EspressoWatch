@@ -390,6 +390,34 @@ pub fn poll() -> usize {
         }
     }
 
+    // Reconcile the scanning flag against the state machine.
+    //
+    // A disconnection that lands while a scan is running moves the state to
+    // `WatchWait`, and the end-of-window arm below only runs from `Scanning`, so
+    // the disable was never written and `SCANNING` stayed true for the rest of
+    // the boot. The controller then scanned continuously -- every bit of that
+    // airtime taken from the Wi-Fi station, which is precisely what the 15 s
+    // pacing exists to prevent -- and `ble status` reported `scanning: yes`
+    // while the state machine sat in `WatchWait`. Measured on 2026-12-13: after
+    // a `ble disconnect` the flag stayed set across two status reads nine
+    // seconds apart. The connector is held here, so the disable is written and
+    // the flag cleared; the counter is what makes a recurrence visible.
+    if SCANNING.load(Ordering::Acquire) {
+        let st = *STEP.lock();
+        if st != Step::Scanning && st != Step::ScanEnablePending && st != Step::ScanParamsPending {
+            if send(&mut conn, LeSetScanEnable::new(false, false)).is_ok() {
+                SCANNING.store(false, Ordering::Release);
+                let n = SCAN_RECONCILES.fetch_add(1, Ordering::Relaxed);
+                if n < 5 {
+                    esp_println::println!(
+                        "[ble] scan was left running in step {}; disabled",
+                        step_number()
+                    );
+                }
+            }
+        }
+    }
+
     // ATT discovery for a link that just came up, then whatever the ATT state
     // machine asked for last time it advanced. Both need the connector this call
     // already holds.
@@ -966,6 +994,9 @@ static CREATE_LOST: AtomicU32 = AtomicU32::new(0);
 /// outstanding. Not a failure: it is the controller telling this driver that an
 /// attempt of its own is already running.
 static CREATE_BUSY: AtomicU32 = AtomicU32::new(0);
+/// Scans that had to be stopped because the state machine had already left
+/// `Scanning` while the flag still said the radio was on the air.
+static SCAN_RECONCILES: AtomicU32 = AtomicU32::new(0);
 
 /// Uptime at which the outstanding create was issued.
 static CONNECT_SINCE_MS: AtomicU32 = AtomicU32::new(0);
@@ -1680,6 +1711,110 @@ pub fn last_seen() -> Option<([u8; 6], i8)> {
     *LAST_ADDR.lock()
 }
 
+/// The keyboard this watch remembers, if one has been stored.
+pub fn known_keyboard() -> Option<[u8; 6]> {
+    *KNOWN_KBD.lock()
+}
+
+/// A one-glance summary of what the BLE host is doing, for `ble status`.
+///
+/// The read path used to report advertising state and nothing else, so a watch
+/// with a connected, typing keyboard answered `state: inactive` -- the console
+/// worked while the status line said it did not. The link comes first because
+/// that is the question being asked; advertising and scanning are reported as
+/// separate facts rather than collapsed into one misleading state, because this
+/// board does all three at different times and often two at once.
+///
+/// Every value is read from a counter or a brief Mutex, and nothing here writes
+/// HCI or touches flash, so it is safe to call from a syscall and from the
+/// kernel shell alike.
+pub fn status_summary() -> alloc::string::String {
+    let step = step_number();
+    let step_name = match step {
+        0 => "idle",
+        1 => "waiting for scan-params ack",
+        2 => "waiting for scan-enable ack",
+        3 => "scanning",
+        5 => "waiting for scan-disable ack",
+        6 => "connecting",
+        7 => "connected",
+        8 => "watching",
+        _ => "unknown",
+    };
+    let mut s = match handle() {
+        Some(h) => alloc::format!("state: connected (handle 0x{:04x}, step {} {})\n", h, step, step_name),
+        None => alloc::format!("state: no link (step {} {})\n", step, step_name),
+    };
+    // Everything below the link line is only meaningful with a link. Without
+    // one the peer address lingers from the last connection, the CCCD count
+    // lingers from the last subscription and the SMP state reads `Idle`, which
+    // this used to print as "negotiating" -- three stale facts dressed up as
+    // current ones, which is how the old `state: inactive` misled in the first
+    // place.
+    if handle().is_none() {
+        s.push_str("peer: none (no link)\n");
+        s.push_str("security: n/a (no link)\n");
+    } else {
+        match peer() {
+            Some((a, _)) => s.push_str(&alloc::format!(
+                "peer: {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}\n",
+                a[5], a[4], a[3], a[2], a[1], a[0]
+            )),
+            None => s.push_str("peer: none\n"),
+        }
+        s.push_str(&alloc::format!(
+            "security: {}\n",
+            if crate::drivers::smp::is_encrypted() {
+                "encrypted"
+            } else if crate::drivers::smp::settled() {
+                "unencrypted (pairing failed or refused)"
+            } else {
+                "negotiating"
+            }
+        ));
+    }
+    // The CCCD count is per subscription, so it is reported only once a
+    // subscription exists. A count left over from the previous link is not
+    // evidence that this one is subscribed.
+    if crate::drivers::att::is_ready() {
+        s.push_str(&alloc::format!(
+            "att: ready ({} cccds, {} notifications)\n",
+            crate::drivers::att::cccd_count(),
+            crate::drivers::att::notification_count()
+        ));
+    } else {
+        s.push_str(&alloc::format!(
+            "att: not ready (step {})\n",
+            crate::drivers::att::step_number()
+        ));
+    }
+    s.push_str(&alloc::format!(
+        "keys: {} taken, {} dropped, {} pending\n",
+        crate::drivers::att::keys_taken(),
+        crate::drivers::att::key_drops(),
+        crate::drivers::att::keys_pending()
+    ));
+    match known_keyboard() {
+        Some(a) => s.push_str(&alloc::format!(
+            "keyboard: {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} (remembered)\n",
+            a[5], a[4], a[3], a[2], a[1], a[0]
+        )),
+        None => s.push_str("keyboard: none remembered\n"),
+    }
+    s.push_str(&alloc::format!(
+        "watch: {}, {} scans, {} connects\n",
+        if is_watching() { "on" } else { "off" },
+        watch_scans(),
+        watch_connects()
+    ));
+    s.push_str(&alloc::format!(
+        "advertising: {}, scanning: {}\n",
+        if crate::drivers::ble::is_advertising() { "yes" } else { "no" },
+        if is_scanning() { "yes" } else { "no" }
+    ));
+    s
+}
+
 /// Human-readable status for the console.
 pub fn render() -> alloc::string::String {
     let scanning = is_scanning();
@@ -1729,10 +1864,11 @@ pub fn render() -> alloc::string::String {
     }
     s.push_str(&alloc::format!("ble_acl_to_smp: {}\n", ACL_TO_SMP.load(Ordering::Relaxed)));
     s.push_str(&alloc::format!(
-        "ble_create_fails: {}\nble_create_lost: {}\nble_create_busy: {}\n",
+        "ble_create_fails: {}\nble_create_lost: {}\nble_create_busy: {}\nble_scan_reconciles: {}\n",
         CREATE_FAILS.load(Ordering::Relaxed),
         CREATE_LOST.load(Ordering::Relaxed),
-        CREATE_BUSY.load(Ordering::Relaxed)
+        CREATE_BUSY.load(Ordering::Relaxed),
+        SCAN_RECONCILES.load(Ordering::Relaxed)
     ));
     s.push_str(&crate::drivers::smp::render());
     s

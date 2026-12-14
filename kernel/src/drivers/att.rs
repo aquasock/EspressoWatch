@@ -166,6 +166,13 @@ pub fn is_ready() -> bool {
     *STEP.lock() == Step::Ready
 }
 
+/// How many CCCDs are subscribed. The HID service of this keyboard has six, and
+/// a link that subscribed fewer is not usable for every report, so it is worth
+/// reporting next to the readiness flag rather than only in `att`.
+pub fn cccd_count() -> u32 {
+    CCCD_COUNT.load(Ordering::Relaxed)
+}
+
 pub fn notification_count() -> u32 {
     NTFS.load(Ordering::Relaxed)
 }

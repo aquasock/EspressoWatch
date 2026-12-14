@@ -41,11 +41,23 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let fd = fd as i32;
     let r = match unsafe { arg(argv, 1) } {
         "status" => {
-            let mut buf = [0u8; 128];
-            let n = read(fd, &mut buf);
-            if n > 0 {
-                if let Ok(s) = core::str::from_utf8(&buf[..n as usize]) {
+            // Looped, not a single read: the summary grew past the old 128-byte
+            // buffer when it started reporting the link, and one read would have
+            // cut it off mid-line while still looking like a complete answer. The
+            // fd's offset lives in the kernel and advances by the bytes returned,
+            // so each read continues where the last stopped.
+            let mut buf = [0u8; 256];
+            loop {
+                let n = read(fd, &mut buf);
+                if n <= 0 {
+                    break;
+                }
+                let n = n as usize;
+                if let Ok(s) = core::str::from_utf8(&buf[..n]) {
                     print!("{}", s);
+                }
+                if n < buf.len() {
+                    break;
                 }
             }
             0

@@ -1321,11 +1321,10 @@ fn cmd_ble(args: &[&str]) -> i32 {
     let sub = args.first().copied();
     match sub {
         Some("status") => {
-            if crate::drivers::ble::is_advertising() {
-                emit_line("BLE: Actively advertising as 'EspressoOS'");
-            } else {
-                emit_line("BLE: Inactive (not advertising)");
-            }
+            // The same summary `/dev/ble0` returns, so the UART shell and
+            // `ble status` from userland cannot disagree. This used to print
+            // "Inactive (not advertising)" for a connected keyboard.
+            emit_str(&crate::drivers::ble_hci::status_summary());
             0
         }
         Some("advertise") => {
