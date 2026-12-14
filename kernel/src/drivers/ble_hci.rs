@@ -297,8 +297,18 @@ pub fn poll() -> usize {
     // ATT discovery for a link that just came up, then whatever the ATT state
     // machine asked for last time it advanced. Both need the connector this call
     // already holds.
-    if PENDING_ATT_BEGIN.swap(false, Ordering::AcqRel) {
+    // Only consume the request when it can actually be acted on.
+    //
+    // This used to clear the flag first and then check for a handle. When the
+    // connection completed but the handle had not been published yet, the request
+    // was discarded and never re-raised: the link was up, `att_step` stayed Idle,
+    // the MTU exchange never ran and no key ever arrived -- while the link
+    // itself looked perfectly healthy. Clearing first and testing second is the
+    // same shape of bug as the CCCD scan that stopped early, and both produced a
+    // connected keyboard that could not type.
+    if PENDING_ATT_BEGIN.load(Ordering::Acquire) {
         if let Some(h) = handle() {
+            PENDING_ATT_BEGIN.store(false, Ordering::Release);
             let _ = crate::drivers::att::begin(&mut conn, h);
         }
     }

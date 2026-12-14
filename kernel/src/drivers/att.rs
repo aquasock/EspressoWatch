@@ -289,7 +289,13 @@ pub fn handle_acl(data: &[u8]) -> bool {
     // A notification is the whole point of this layer; count it whether or not
     // discovery has finished, so an early one is visible rather than dropped.
     if pdu[0] == ATT_HANDLE_VALUE_NTF && pdu.len() >= 3 {
-        NTFS.fetch_add(1, Ordering::Relaxed);
+        let n = NTFS.fetch_add(1, Ordering::Relaxed);
+        if n == 0 {
+            esp_println::println!(
+                "[ble] first notification at uptime {} ms",
+                crate::arch::xtensa::timer::uptime_ms()
+            );
+        }
         let val = &pdu[3..];
         // Every subscribed report arrives here. The keyboard's is recognised by
         // shape rather than by handle: eight bytes is the boot layout, and nine
@@ -337,8 +343,9 @@ pub fn handle_acl(data: &[u8]) -> bool {
                     // `service`, which never sees it, and that attempt printed
                     // nothing at all.
                     esp_println::println!(
-                        "[ble] keyboard READY to type at uptime {} ms",
-                        crate::arch::xtensa::timer::uptime_ms()
+                        "[ble] subscribed at uptime {} ms ({} CCCDs)",
+                        crate::arch::xtensa::timer::uptime_ms(),
+                        CCCD_COUNT.load(Ordering::Relaxed)
                     );
                 }
             }
@@ -454,23 +461,59 @@ fn handle_type_rsp(pdu: &[u8]) {
             *STEP.lock() = Step::Idle;
         }
     } else if step == Step::CccdSent {
-        if CCCD_COUNT.load(Ordering::Relaxed) != 0 {
+        // Keep searching the HID service until it is exhausted, then subscribe to
+        // everything found.
+        //
+        // This used to go to `SubSent` as soon as the count was non-zero, which
+        // stopped at the first CCCD in the service. A HID service holds several
+        // report characteristics -- keyboard, consumer control, touchpad, system --
+        // each with its own CCCD, and which one comes first is the peer's choice,
+        // not ours. Stopping early therefore subscribed to whichever descriptor
+        // happened to be first, which for this keyboard was sometimes not the
+        // keyboard report: the link looked healthy, the subscription completed, and
+        // no key ever arrived. Collecting all of them and subscribing to each is
+        // what the note at the top of this module already described; the code did
+        // not do it.
+        let end = SVC_END.load(Ordering::Relaxed);
+        if last != 0 && last < end {
+            NEXT_HANDLE.store(last + 1, Ordering::Relaxed);
+            ISSUE.store(Step::CccdSent as u8, Ordering::Release);
+        } else if CCCD_COUNT.load(Ordering::Relaxed) != 0 {
             CCCD_IDX.store(0, Ordering::Relaxed);
             *STEP.lock() = Step::SubSent;
             ISSUE.store(Step::SubSent as u8, Ordering::Release);
-        } else if last != 0 && last < SVC_END.load(Ordering::Relaxed) {
-            NEXT_HANDLE.store(last + 1, Ordering::Relaxed);
-            ISSUE.store(Step::CccdSent as u8, Ordering::Release);
         } else {
             *STEP.lock() = Step::Idle;
         }
     }
 }
 
-/// Any error response ends the current request. Discovery cannot continue past a
-/// refused step because every later step depends on a handle it would have
-/// returned, so the machine stops and the error is left in the counters.
-fn advance_after_error(_req: u8) {
+/// Handles a refused request.
+///
+/// During discovery an error ends the sequence, because every later step depends
+/// on a handle the refused step would have returned. Subscribing is the exception
+/// and the difference matters: the CCCDs are collected by scanning the whole HID
+/// service, and only some of them accept a write -- a descriptor may be
+/// read-only, or belong to a characteristic that does not notify. Treating a
+/// refusal there as fatal aborted the handshake partway, left the state machine
+/// Idle and never reached Ready, so the link was up, the subscription was
+/// incomplete and no key ever arrived.
+///
+/// A refused CCCD is therefore skipped and the next one is tried. If none of them
+/// takes, the state machine does end up Idle, which is the honest outcome.
+fn advance_after_error(req: u8) {
+    let subscribing = *STEP.lock() == Step::SubSent;
+    if subscribing && req == ATT_WRITE_REQ {
+        let i = CCCD_IDX.load(Ordering::Relaxed) + 1;
+        CCCD_IDX.store(i, Ordering::Relaxed);
+        if i < CCCD_COUNT.load(Ordering::Relaxed) {
+            ISSUE.store(Step::SubSent as u8, Ordering::Release);
+            return;
+        }
+        // Every CCCD refused. Nothing to subscribe to.
+        *STEP.lock() = Step::Idle;
+        return;
+    }
     *STEP.lock() = Step::Idle;
 }
 
@@ -479,14 +522,43 @@ static ISSUE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0
 
 /// Issues whatever the state machine asked for. Called from the net task after
 /// inbound packets have been handled.
+/// Uptime of the last step change, and the step it was, for the stall watchdog.
+static STEP_AT_MS: AtomicU32 = AtomicU32::new(0);
+static STEP_SEEN: AtomicU32 = AtomicU32::new(0);
+
+/// How long a step may go unanswered before the request is re-sent.
+///
+/// Without this the handshake could stop for good: a request that is issued once
+/// and never answered leaves the machine waiting for a response that will not
+/// come, and nothing retries. Two seconds is far longer than any ATT round trip
+/// on this link and short enough that a lost request costs a pause rather than a
+/// dead keyboard.
+const STEP_TIMEOUT_MS: u32 = 2_000;
+
 pub fn service(conn: &mut esp_wifi::ble::controller::BleConnector<'static>, handle: u16) {
-    let want = ISSUE.swap(0, Ordering::AcqRel);
+    let step_now = *STEP.lock() as u8;
+    let mut want = ISSUE.load(Ordering::Acquire);
+
+    // Stall watchdog. If the step has not moved in `STEP_TIMEOUT_MS`, re-issue
+    // whatever the current step needs rather than waiting forever.
+    let now = crate::arch::xtensa::timer::uptime_ms() as u32;
+    if STEP_SEEN.load(Ordering::Relaxed) != step_now as u32 {
+        STEP_SEEN.store(step_now as u32, Ordering::Relaxed);
+        STEP_AT_MS.store(now, Ordering::Relaxed);
+    } else if want == 0 && step_now != Step::Idle as u8 && step_now != Step::Ready as u8 {
+        if now.saturating_sub(STEP_AT_MS.load(Ordering::Relaxed)) > STEP_TIMEOUT_MS {
+            STEP_AT_MS.store(now, Ordering::Relaxed);
+            want = step_now;
+        }
+    }
+
     if want == 0 {
         return;
     }
     let step = *STEP.lock();
     match step {
         Step::SvcSent => {
+            ISSUE.store(0, Ordering::Release);
             let start = NEXT_HANDLE.load(Ordering::Relaxed) as u16;
             let mut req = [0u8; 7];
             req[0] = ATT_READ_BY_GROUP_REQ;
@@ -496,6 +568,7 @@ pub fn service(conn: &mut esp_wifi::ble::controller::BleConnector<'static>, hand
             let _ = send_att(conn, handle, &req);
         }
         Step::CharSent => {
+            ISSUE.store(0, Ordering::Release);
             let start = NEXT_HANDLE.load(Ordering::Relaxed) as u16;
             let end = SVC_END.load(Ordering::Relaxed) as u16;
             let mut req = [0u8; 7];
@@ -506,6 +579,7 @@ pub fn service(conn: &mut esp_wifi::ble::controller::BleConnector<'static>, hand
             let _ = send_att(conn, handle, &req);
         }
         Step::CccdSent => {
+            ISSUE.store(0, Ordering::Release);
             let start = NEXT_HANDLE.load(Ordering::Relaxed) as u16;
             let end = SVC_END.load(Ordering::Relaxed) as u16;
             let mut req = [0u8; 7];
@@ -516,6 +590,7 @@ pub fn service(conn: &mut esp_wifi::ble::controller::BleConnector<'static>, hand
             let _ = send_att(conn, handle, &req);
         }
         Step::SubSent => {
+            ISSUE.store(0, Ordering::Release);
             let i = CCCD_IDX.load(Ordering::Relaxed) as usize;
             if i < CCCD_COUNT.load(Ordering::Relaxed) as usize {
                 let h = CCCDS.lock()[i];

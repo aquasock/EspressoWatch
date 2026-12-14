@@ -731,8 +731,8 @@ pub fn net_task(_arg: usize) {
     // paced interval from here on.
     crate::drivers::ble_hci::set_scan_suppressed(false);
     println!(
-        "[ble] scanning resumed ({}s cadence) after association",
-        crate::drivers::ble_hci::WATCH_RETRY_SECS
+        "[net] scanning resumed at uptime {} ms (net main loop starting)",
+        uptime_ms()
     );
 
     let mac = device.mac_address();
@@ -825,7 +825,9 @@ pub fn net_task(_arg: usize) {
     let ntp_handle = sockets_set.add(ntp_sock);
 
     let mut hw_rng = HwRng::new(rng);
+    println!("[net] host key step at uptime {} ms", uptime_ms());
     let host_key = HostKey::load_or_generate(&mut hw_rng);
+    println!("[net] host key ready at uptime {} ms", uptime_ms());
     crate::drivers::ssh::announce_host_key(&host_key);
 
     let mut ssh_conn = Connection::new(hw_rng);
@@ -884,6 +886,22 @@ pub fn net_task(_arg: usize) {
             // Drains queued HCI events while a scan is running. Bounded per call,
             // so a device flooding advertising cannot starve wi-fi or SSH.
             crate::drivers::ble_hci::poll();
+            // Heartbeat: proves the net task is iterating and not stalled.
+            // If BLE events are unread for a minute, the first question is whether
+            // the loop that reads them is running at all, and this answers it
+            // without inference.
+            {
+                static ITERS: core::sync::atomic::AtomicU32 =
+                    core::sync::atomic::AtomicU32::new(0);
+                let n = ITERS.fetch_add(1, Ordering::Relaxed);
+                if n % 300 == 0 {
+                    println!(
+                        "[net] loop iter {} at uptime {} ms",
+                        n,
+                        uptime_ms()
+                    );
+                }
+            }
 
             let mut cmds = Vec::new();
             {
