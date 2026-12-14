@@ -117,7 +117,6 @@ The intermittent BLE bring-up fault is closed on this evidence, with 60 of 60 ha
 - README.md
 - THIRD_PARTY.md
 - vendor/xtensa-lx-rt/.cargo_vcs_info.json
-- vendor/xtensa-lx-rt/CHANGELOG.md
 - vendor/xtensa-lx-rt/Cargo.toml
 - vendor/xtensa-lx-rt/Cargo.toml.orig
 - vendor/xtensa-lx-rt/README.md
@@ -139,5 +138,35 @@ The intermittent BLE bring-up fault is closed on this evidence, with 60 of 60 ha
 - Build: PASS
 - Deployment: PASS
 - User Test: PASS
+
+---
+
+## 5 COMMIT Unreleased 2026-12-14T13:25:44-07:00
+
+#### Coming From:
+
+Unreleased 31fba40
+
+#### Purpose:
+
+Restore conformance after entry 4 listed a vendor file that the commit did not contain, by adding the file and correcting the entry's Files Modified.
+
+#### Outcome:
+
+Entry 4's Files Modified listed `vendor/xtensa-lx-rt/CHANGELOG.md`, but the repository's bare `CHANGELOG.md` rule in `.gitignore` excluded that file from commit 31fba40, so the list named a path the commit did not contain. This commit force-adds `vendor/xtensa-lx-rt/CHANGELOG.md` so the vendored crate is complete, removes the line from entry 4's Files Modified as a mechanical correction, and records the correction here in a new entry as the syntax requires. No code, build, deployment or test result changed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry five of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The intermittent BLE bring-up fault remains closed on the entry 4 evidence and the full 16 MiB backup at `backups/espressowatch-2026-12-14T1321.bin` remains verified and untracked. Remaining open work is unchanged from entry 4: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in the prior log's entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply on the 4 MB pool and PID 1 reaping, and the README's untested-on-this-board items (coredumps, `passwd`/PBKDF2, `chroot`, `flock`, OTA slot switching, interactive `rnsh` on a pseudoterminal and job control over a pty). The watch is running the entry 4 image with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- vendor/xtensa-lx-rt/CHANGELOG.md
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
 
 ---
