@@ -2464,3 +2464,33 @@ The next display step is the shared framebuffer mapping for userland (Phase 2): 
 - User Test: NOT RUN
 
 ---
+
+## 79 COMMIT Unreleased 2026-12-14T09:36:09-07:00
+
+#### Coming From:
+
+Unreleased a8d3b94
+
+#### Purpose:
+
+Record the operator's hardware acceptance of the DMA panel present path from entry 78, which that entry left as `User Test: NOT RUN`.
+
+#### Outcome:
+
+The operator confirmed the DMA present path build on the watch: display and keyboard typing work correctly, which closes the visual acceptance for entry 78. No code changed in this cycle and no image was flashed; the watch is running the entry 78 image with the CO5300 pixel path on DMA through the 16 KB DRAM staging chunks and the full-frame present at 32 to 33 ms. Entry 78 is superseded only in its User Test value by this entry, which records the operator's reported pass. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as seventy-nine of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, `None` for Files Modified since no engineering file changed, and allowed Status values.
+
+#### Next Steps:
+
+Phase 1 of the display speed-up plan (DMA on the present path) is accepted. The next cycle is Phase 2: a shared framebuffer mapping for userland and a band-present ioctl so an animation client can draw directly and push only dirty regions, keeping the framebuffer generation guard so the console's shadow stays valid, with an animation demo/benchmark to measure it. Direct PSRAM DMA remains a recorded hang on this board, so the DRAM staging copy stays unless a later investigation finds the cause. Remaining open work elsewhere is unchanged from entry 78: the clock ladder edge where GPS loses its fix long enough for SNTP to reclaim it (operator parked it), the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, the CST9217 touch controller, the unused edge strips of the glass, and the README's untested-on-this-board items (coredumps, `passwd`/PBKDF2, `chroot`, `flock`, OTA slot switching, interactive `rnsh` on a pseudoterminal and job control over a pty). The watch is running the entry 78 image with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
