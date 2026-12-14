@@ -34,7 +34,7 @@
 //! now. If it ever becomes the bottleneck the answer is a shared mapping, not a
 //! faster copy.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::arch::xtensa::sync::Mutex;
 use crate::prelude::*;
@@ -74,6 +74,24 @@ static PIXELS: Mutex<Option<&'static mut [u8]>> = Mutex::new(None);
 
 /// Set once `present` has pushed at least one frame. Diagnostics only.
 pub static PRESENTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Bumped whenever any pixel in the frame is modified.
+///
+/// The panel console keeps a shadow of what it last drew, and uses this to
+/// notice when somebody else -- a direct `/dev/fb0` client such as `fbdraw`, or
+/// an ioctl fill -- has changed the frame behind its back. When the generation
+/// it last recorded no longer matches, its shadow is no longer a description of
+/// the glass and it repaints every row.
+static GENERATION: AtomicU32 = AtomicU32::new(0);
+
+/// Read the current framebuffer generation.
+pub fn generation() -> u32 {
+    GENERATION.load(Ordering::Acquire)
+}
+
+fn bump_generation() {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+}
 
 /// Allocates the frame from the heap (which is mostly PSRAM) and clears it.
 pub fn init() -> KResult<()> {
@@ -115,6 +133,7 @@ pub fn put_pixel(x: usize, y: usize, colour: u16) {
         p[off] = (colour >> 8) as u8;
         p[off + 1] = colour as u8;
     });
+    bump_generation();
 }
 
 /// Fills the whole frame with one colour.
@@ -129,6 +148,7 @@ pub fn fill(colour: u16) {
             i += 2;
         }
     });
+    bump_generation();
 }
 
 /// Fills one horizontal run.
@@ -148,6 +168,7 @@ pub fn fill_row(y: usize, colour: u16) {
             i += 2;
         }
     });
+    bump_generation();
 }
 
 /// Paints equal horizontal bands, top to bottom, one colour each.
@@ -193,7 +214,7 @@ pub fn draw_text_page(lines: &[&str], fg: u16, bg: u16) -> usize {
     let cols = FB_WIDTH / FONT_CELL_W;
     let max_rows = FB_HEIGHT / FONT_CELL_H;
 
-    with_pixels(|p| {
+    let rows = with_pixels(|p| {
         let bgh = (bg >> 8) as u8;
         let bgl = bg as u8;
         let mut i = 0;
@@ -240,7 +261,9 @@ pub fn draw_text_page(lines: &[&str], fg: u16, bg: u16) -> usize {
         }
         row
     })
-    .unwrap_or(0)
+    .unwrap_or(0);
+    bump_generation();
+    rows
 }
 
 /// Draws one text row into the frame, one Lumen dot per pixel.
@@ -315,6 +338,7 @@ pub fn draw_text_row_cp(
         }
     })
     .unwrap_or(());
+    bump_generation();
     Ok(())
 }
 
@@ -344,6 +368,18 @@ pub const TEXT_ROWS: usize = FB_HEIGHT / crate::drivers::font_lumen::FONT_CELL_H
 /// Sends the frame to the panel. No-op if there is no frame or no panel.
 pub fn present() -> KResult<()> {
     let sent = with_pixels_ref(|p| crate::drivers::co5300::present(p));
+    match sent {
+        Some(Ok(())) => {
+            PRESENTS.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        Some(Err(_)) => Err(KError::IoError),
+        None => Err(KError::NotSupported),
+    }
+}
+
+pub fn present_band(y_px: usize, h_px: usize) -> KResult<()> {
+    let sent = with_pixels_ref(|p| crate::drivers::co5300::present_band(p, y_px, h_px));
     match sent {
         Some(Ok(())) => {
             PRESENTS.fetch_add(1, Ordering::Relaxed);
@@ -386,7 +422,10 @@ impl Device for FramebufferDevice {
         match with_pixels(|p| {
             p[start..start + count].copy_from_slice(&buf[..count]);
         }) {
-            Some(()) => Ok(count),
+            Some(()) => {
+                bump_generation();
+                Ok(count)
+            }
             None => Err(KError::NotSupported),
         }
     }
@@ -409,6 +448,7 @@ impl Device for FramebufferDevice {
                         *b = !*b;
                     }
                 });
+                bump_generation();
                 Ok(0)
             }
             FBIO_PRESENT => {

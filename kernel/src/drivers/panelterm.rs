@@ -246,14 +246,29 @@ static REDRAWS: AtomicU32 = AtomicU32::new(0);
 /// says whether a redraw is fast enough for whatever is refreshing the display, and
 /// it costs two clock reads.
 ///
-/// There was a shadow of the whole visible grid here, used to skip rows that had not
-/// changed. It was removed: on this panel a skipped row sometimes stayed stale, and
-/// the saving was small -- one redraw is about 20 ms at the clock the panel now runs
-/// at, and a refresher that draws once a second spends two percent of its time on it.
-/// Repainting everything is the behaviour that is easy to reason about, and the
-/// counters that proved the skip was working (`panel_rows_drawn` and
-/// `panel_rows_skipped`) went with it rather than being left to report nothing.
+/// Row skipping is back now on a different foundation: what is on the glass is a
+/// whole framebuffer, so a row is skipped when the text and colour it would draw
+/// are identical to what was last composed into that framebuffer row, and the
+/// framebuffer's generation counter proves nobody else has overwritten the frame
+/// in the meantime. When the generation moved, the shadow is invalidated and every
+/// row is repainted.
 static LAST_REDRAW_MS: AtomicU32 = AtomicU32::new(0);
+
+/// What was last composed into each visible text row, so an unchanged row need not
+/// be composed or sent again.
+static SHADOW: crate::arch::xtensa::sync::Mutex<[Line; TEXT_ROWS]> =
+    crate::arch::xtensa::sync::Mutex::new([[SPACE; GRID_COLS]; TEXT_ROWS]);
+static SHADOW_FG: crate::arch::xtensa::sync::Mutex<[LineFg; TEXT_ROWS]> =
+    crate::arch::xtensa::sync::Mutex::new([[FG_WHITE; GRID_COLS]; TEXT_ROWS]);
+/// True once the shadow describes the whole visible grid.
+static SHADOW_VALID: AtomicBool = AtomicBool::new(false);
+/// Framebuffer generation observed right after the last present this shadow matches.
+static SHADOW_GEN: AtomicU32 = AtomicU32::new(0);
+/// Rows composed and rows skipped since boot, so the skip is visible in /proc/panel.
+static ROWS_DRAWN: AtomicU32 = AtomicU32::new(0);
+static ROWS_SKIPPED: AtomicU32 = AtomicU32::new(0);
+/// Number of present calls made by the panel since boot.
+static PRESENT_BANDS: AtomicU32 = AtomicU32::new(0);
 
 /// The welcome banner, drawn into the scroll ring before the shell starts.
 ///
@@ -761,8 +776,17 @@ fn redraw() {
     // duration in milliseconds, which is what a refresh rate is actually limited by.
     let started = crate::arch::xtensa::timer::uptime_ms();
     REDRAWS.fetch_add(1, Ordering::Relaxed);
+    let gen_before = fb::generation();
+    let valid = SHADOW_VALID.load(Ordering::Acquire)
+        && SHADOW_GEN.load(Ordering::Acquire) == gen_before;
+    if !valid {
+        SHADOW_VALID.store(false, Ordering::Release);
+    }
     let h = HEAD.load(Ordering::Relaxed) as usize;
     let visible = core::cmp::min(TEXT_ROWS, SCROLL_ROWS);
+    let mut first_changed: Option<usize> = None;
+    let mut last_changed: Option<usize> = None;
+    let mut drawn_rows: u32 = 0;
 
     for i in 0..visible {
         let row = TEXT_FIRST_ROW + i;
@@ -797,6 +821,21 @@ fn redraw() {
             }
         };
 
+        // Skip a row identical to what the shadow says is already in the
+        // framebuffer. Only trusted when the framebuffer generation still matches
+        // what it was after the previous present.
+        if valid {
+            let same = {
+                let sh = SHADOW.lock();
+                let shfg = SHADOW_FG.lock();
+                sh[i] == line && shfg[i] == fg
+            };
+            if same {
+                ROWS_SKIPPED.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+        }
+
         // Resolved from palette indices to panel colours here, so the ring stays one
         // byte per cell and the driver keeps owning the colour values.
         let mut colours = [C_WHITE; GRID_COLS];
@@ -810,19 +849,44 @@ fn redraw() {
             C_WHITE,
             C_BLACK,
         );
+        {
+            let mut sh = SHADOW.lock();
+            let mut shfg = SHADOW_FG.lock();
+            sh[i] = line;
+            shfg[i] = fg;
+        }
+        ROWS_DRAWN.fetch_add(1, Ordering::Relaxed);
+        drawn_rows = drawn_rows.wrapping_add(1);
+        if first_changed.is_none() {
+            first_changed = Some(row);
+        }
+        last_changed = Some(row);
     }
-    // One present for the whole grid, after every row is composed.
-    //
-    // This is the difference the framebuffer buys: on the direct-to-panel path
-    // each row was its own bus transaction, so a redraw was 40 transfers and the
-    // glass showed a partially updated screen for the duration. Here the rows are
-    // memory writes and a single transfer puts the finished frame up, which on
-    // this panel measures 42 ms for 320x400.
-    //
-    // The cost is that a redraw is now all-or-nothing rather than progressive.
-    // For a console that is the right trade: a half-drawn terminal looks like a
-    // fault, and 42 ms is below the threshold where anyone sees a gap.
-    let _ = fb::present();
+
+    // Present only the rows that changed, as one band. A full repaint (first
+    // frame, or after another client wrote the framebuffer) naturally spans the
+    // whole grid, while a keystroke changes one text row -- ten pixel rows out
+    // of four hundred.
+    if let (Some(first), Some(last)) = (first_changed, last_changed) {
+        let cell_h = crate::drivers::font_lumen::FONT_CELL_H;
+        let y_px = first * cell_h;
+        let h_px = (last - first + 1) * cell_h;
+        // Each composed row bumps the framebuffer generation by one. If the
+        // generation after composing is anything other than that count added to
+        // where this redraw started, somebody else wrote the frame mid-redraw
+        // and the shadow no longer describes the whole grid.
+        let expected_gen = gen_before.wrapping_add(drawn_rows);
+        let ok = fb::present_band(y_px, h_px).is_ok();
+        PRESENT_BANDS.fetch_add(1, Ordering::Relaxed);
+        if ok && fb::generation() == expected_gen {
+            // The shadow describes the frame only once the frame was actually
+            // pushed; if the transfer failed, force a full repaint next time.
+            SHADOW_VALID.store(true, Ordering::Release);
+            SHADOW_GEN.store(expected_gen, Ordering::Release);
+        } else {
+            SHADOW_VALID.store(false, Ordering::Release);
+        }
+    }
 
     let elapsed = crate::arch::xtensa::timer::uptime_ms().wrapping_sub(started);
     LAST_REDRAW_MS.store(elapsed as u32, Ordering::Relaxed);
@@ -942,7 +1006,7 @@ fn ring_lines(n: usize) -> alloc::string::String {
 
 pub fn render() -> alloc::string::String {
     let mut out = alloc::format!(
-        "panel_running: {}\npanel_session: {}\npanel_head: {}\npanel_bytes_fed: {}\npanel_redraws: {}\npanel_keys_taken: {}\npanel_keys_dropped: {}\npanel_line_span: {}\npanel_rows_up: {}\npanel_redraw_ms: {}\n",
+        "panel_running: {}\npanel_session: {}\npanel_head: {}\npanel_bytes_fed: {}\npanel_redraws: {}\npanel_keys_taken: {}\npanel_keys_dropped: {}\npanel_line_span: {}\npanel_rows_up: {}\npanel_redraw_ms: {}\npanel_rows_drawn: {}\npanel_rows_skipped: {}\npanel_present_bands: {}\n",
         RUNNING.load(Ordering::Acquire),
         session::PANEL_SESSION,
         HEAD.load(Ordering::Relaxed),
@@ -953,6 +1017,9 @@ pub fn render() -> alloc::string::String {
         SPAN.load(Ordering::Relaxed),
         ROWS_UP.load(Ordering::Relaxed),
         LAST_REDRAW_MS.load(Ordering::Relaxed),
+        ROWS_DRAWN.load(Ordering::Relaxed),
+        ROWS_SKIPPED.load(Ordering::Relaxed),
+        PRESENT_BANDS.load(Ordering::Relaxed),
     );
     // A pixel count is the only thing that can distinguish "the console drew
     // nothing" from "the console drew into the wrong place". Both look identical

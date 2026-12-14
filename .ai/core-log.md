@@ -2368,3 +2368,36 @@ None.
 - User Test: PASS
 
 ---
+
+## 76 COMMIT Unreleased 2026-12-14T08:46:47-07:00
+
+#### Coming From:
+
+Unreleased 6cc98d4
+
+#### Purpose:
+
+Cut the panel console's keystroke redraw cost from the full-frame 78 to 123 ms by composing and presenting only the text rows that changed.
+
+#### Outcome:
+
+Keystroke redraws on the watch dropped from 84 to 130 ms to 2 to 3 ms, with a full repaint still available for the cases that need it and guarded against being fooled by another client. The change has three parts. `kernel/src/drivers/fb.rs` gained a framebuffer generation counter bumped by every mutation -- `put_pixel`, `fill`, `fill_row`, `draw_text_page`, `draw_text_row_cp`, `/dev/fb0` write and the clear/fill/invert ioctls -- plus `fb::present_band(y_px, h_px)`. `kernel/src/drivers/co5300.rs` gained `present_band(buf, y, h)`, which sets the controller address window to `(ORIGIN_X, ORIGIN_Y + y, DRAW_W, h)` and sends only those rows, with `present` now a call to it for the whole frame. `kernel/src/drivers/panelterm.rs` regained a shadow of the visible grid (`SHADOW`, `SHADOW_FG`, `SHADOW_VALID`, `SHADOW_GEN`) that `redraw()` compares row by row: unchanged rows are skipped, changed rows are composed, and the span from the first to the last changed row is presented as one band. The shadow is recorded valid with the expected framebuffer generation only after a successful present and only if the generation after composing matched the starting count plus the rows composed, so a concurrent writer forces a full repaint on the next redraw; `/proc/panel` now also reports `panel_rows_drawn`, `panel_rows_skipped` and `panel_present_bands`. Profiling before the change measured 128 keys across 18 redraws in the 84 to 130 ms range with a full-frame present of 43 ms and 400-row composition of 83 ms; after the change, typing 15 keys over the sampled window produced 2 to 3 ms redraws with one row drawn and 39 skipped per key, drawn rising 44 to 59, skipped 156 to 741, and present bands 4 to 19. The guard was then exercised: `fbtest` wrote the framebuffer and presented bands, and the next keystroke detected the generation mismatch, drew all 40 rows (59 to 99, skipped unchanged at 741) in 80 ms and restored the console screen. The build passed with no new warnings, the host suite is 634 of 634 with one skipped, and the image is 2680896 bytes at 63.92 percent of the slot with sha256 `b18c8c1363222f644624a32ff271e8b503aaf8a1f8051714db82552853c8b89c`, written at `0x20000` with esptool reporting a verified hash. The operator pressed keys for both measurement passes, which is the hardware evidence for the timing; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as seventy-six of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Incremental redraw is measured and the stale-row case is guarded; the remaining display work is the longer-term items the README names: DMA on the present path and a shared mapping of the frame for animation and an emulator, both only worth doing once something needs them, plus the pending display items -- the CST9217 touch controller and the unused edge strips of the glass. Remaining open work elsewhere is unchanged from entry 75: the clock ladder edge where GPS loses its fix long enough for SNTP to reclaim it (operator parked it), the LittleFS region missing from `partitions.csv`, the scheduler's deferred ticks on esp-wifi heap stacks, the intermittent `IllegalInstruction` seen once at boot in entry 72, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path that failed in entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, and the README's untested-on-this-board items. The watch is running the image from this cycle with Wi-Fi associated, GPS at a fix, Sideband's identity allowed (`allow_mode: list`) and the panel console rendering incrementally; the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- kernel/src/drivers/fb.rs
+- kernel/src/drivers/co5300.rs
+- kernel/src/drivers/panelterm.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

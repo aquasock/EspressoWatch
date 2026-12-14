@@ -349,13 +349,29 @@ pub fn dump_routing() {
 /// peripheral splits each one into its two nibbles across the four lanes, which
 /// is the same transformation `quad_byte` does by hand.
 pub fn present(buf: &[u8]) -> Result<(), esp_hal::spi::Error> {
-    const WANT: usize = (DRAW_W as usize) * (DRAW_H as usize) * 2;
-    if buf.len() < WANT {
+    present_band(buf, 0, DRAW_H as usize)
+}
+
+/// Sends `h` rows starting at row `y` of the 320x400 framebuffer.
+///
+/// Sets the controller's address window to exactly that band so only those
+/// rows cross the bus. The caller passes the whole framebuffer; the offset
+/// arithmetic lives here because this is where the row layout and the window
+/// geometry belong.
+pub fn present_band(buf: &[u8], y: usize, h: usize) -> Result<(), esp_hal::spi::Error> {
+    let row_bytes = (DRAW_W as usize) * 2;
+    let full = row_bytes * (DRAW_H as usize);
+    if buf.len() < full {
         return Ok(());
     }
+    if h == 0 || y.saturating_add(h) > DRAW_H as usize {
+        return Ok(());
+    }
+    let start = y * row_bytes;
+    let want = h * row_bytes;
 
-    // Window once for the whole drawable rectangle.
-    set_window(ORIGIN_X, ORIGIN_Y, DRAW_W, DRAW_H)?;
+    // Window once for the band being sent, in controller coordinates.
+    set_window(ORIGIN_X, ORIGIN_Y + y as u16, DRAW_W, h as u16)?;
 
     let mut guard = BUS.lock();
     let bus = match guard.as_mut() {
@@ -380,14 +396,14 @@ pub fn present(buf: &[u8]) -> Result<(), esp_hal::spi::Error> {
     }
 
     let mut sent = 0usize;
-    while sent < WANT {
-        let n = core::cmp::min(CHUNK, WANT - sent);
+    while sent < want {
+        let n = core::cmp::min(CHUNK, want - sent);
         let r = bus.half_duplex_write(
             DataMode::Quad,
             Command::None,
             Address::None,
             0,
-            &buf[sent..sent + n],
+            &buf[start + sent..start + sent + n],
         );
         if let Err(e) = r {
             cs_high();
