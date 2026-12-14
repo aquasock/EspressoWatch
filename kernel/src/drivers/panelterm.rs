@@ -31,7 +31,23 @@
 //! a display for a shell that prints plain text -- and it is stated here so the
 //! limit is visible rather than discovered.
 
-use crate::drivers::st7789::{self, GRID_COLS, TEXT_FIRST_ROW, TEXT_LAST_ROW, TEXT_ROWS};
+use crate::drivers::fb;
+
+/// The text grid: whatever the framebuffer holds at one Lumen dot per pixel.
+///
+/// These used to come from `st7789`, the other board's panel -- 24 columns by a
+/// 30-row band between two bezel-clipped rows. Neither number applies here: this
+/// console draws into the 320x400 framebuffer through Lumen, so the grid is 45 by
+/// 40 and every row is fully visible. Taking the geometry from `fb` rather than
+/// restating it is what keeps the two from drifting apart.
+const GRID_COLS: usize = fb::TEXT_COLS;
+const GRID_ROWS: usize = fb::TEXT_ROWS;
+/// Every row is usable here, so the band is the whole grid. Kept as named
+/// constants because the drawing loops below read better against them, and
+/// because a future bezel-inset panel would only have to move these numbers.
+const TEXT_FIRST_ROW: usize = 0;
+const TEXT_LAST_ROW: usize = GRID_ROWS - 1;
+const TEXT_ROWS: usize = GRID_ROWS;
 use crate::prelude::*;
 use crate::session::{self, ChannelKind, SessionConsole};
 use crate::scheduler;
@@ -73,15 +89,27 @@ const FG_CYAN: u8 = 4;
 const FG_BLUE: u8 = 5;
 const FG_MAGENTA: u8 = 6;
 
+/// RGB565. Green is a 6-bit field here, so a naive `0xF800`-style maximum per
+/// channel is wrong: full white is `0xFFFF` with green at 63, and a "white" built
+/// from 31,31,31 comes out pink (Escapement's LCD-008 hit exactly that).
+const C_BLACK: u16 = 0x0000;
+const C_WHITE: u16 = 0xFFFF;
+const C_YELLOW: u16 = 0xFFE0;
+const C_GREEN: u16 = 0x07E0;
+const C_RED: u16 = 0xF800;
+const C_BLUE: u16 = 0x001F;
+const C_CYAN: u16 = 0x07FF;
+const C_MAGENTA: u16 = 0xF81F;
+
 fn palette(i: u8) -> u16 {
     match i {
-        FG_GREEN => st7789::COLOUR_GREEN,
-        FG_YELLOW => st7789::COLOUR_YELLOW,
-        FG_RED => st7789::COLOUR_RED,
-        FG_CYAN => 0x07FF,
-        FG_BLUE => st7789::COLOUR_BLUE,
-        FG_MAGENTA => 0xF81F,
-        _ => st7789::COLOUR_WHITE,
+        FG_GREEN => C_GREEN,
+        FG_YELLOW => C_YELLOW,
+        FG_RED => C_RED,
+        FG_CYAN => C_CYAN,
+        FG_BLUE => C_BLUE,
+        FG_MAGENTA => C_MAGENTA,
+        _ => C_WHITE,
     }
 }
 
@@ -296,8 +324,10 @@ fn panel_task(arg: usize) {
 
     // Clear once so a previous frame is not mistaken for output, and bring the
     // backlight up here rather than at boot: the panel is this task's hardware.
-    let _ = st7789::fill(st7789::COLOUR_BLACK);
-    let _ = st7789::set_backlight(true);
+    fb::fill(0x0000);
+    // The panel has no backlight GPIO on this board: brightness is a controller
+    // command. Fully on for now, because nothing dims the panel yet.
+    let _ = crate::drivers::co5300::set_brightness(0xFF);
 
     // The shell is started on this session in a child task so this one can keep
     // drawing. `sh` blocks on read, and if it ran here the display would freeze
@@ -769,18 +799,31 @@ fn redraw() {
 
         // Resolved from palette indices to panel colours here, so the ring stays one
         // byte per cell and the driver keeps owning the colour values.
-        let mut colours = [st7789::COLOUR_WHITE; GRID_COLS];
+        let mut colours = [C_WHITE; GRID_COLS];
         for c in 0..GRID_COLS {
             colours[c] = palette(fg[c]);
         }
-        let _ = st7789::draw_text_row_cp(
+        let _ = fb::draw_text_row_cp(
             row,
             &line,
             Some(&colours),
-            st7789::COLOUR_WHITE,
-            st7789::COLOUR_BLACK,
+            C_WHITE,
+            C_BLACK,
         );
     }
+    // One present for the whole grid, after every row is composed.
+    //
+    // This is the difference the framebuffer buys: on the direct-to-panel path
+    // each row was its own bus transaction, so a redraw was 40 transfers and the
+    // glass showed a partially updated screen for the duration. Here the rows are
+    // memory writes and a single transfer puts the finished frame up, which on
+    // this panel measures 42 ms for 320x400.
+    //
+    // The cost is that a redraw is now all-or-nothing rather than progressive.
+    // For a console that is the right trade: a half-drawn terminal looks like a
+    // fault, and 42 ms is below the threshold where anyone sees a gap.
+    let _ = fb::present();
+
     let elapsed = crate::arch::xtensa::timer::uptime_ms().wrapping_sub(started);
     LAST_REDRAW_MS.store(elapsed as u32, Ordering::Relaxed);
 }
@@ -790,17 +833,17 @@ fn redraw() {
 /// They are the rows that tolerate clipping, and a label that is half behind the
 /// bezel is still the right place for something a person only glances at.
 pub fn draw_status() {
-    let _ = st7789::draw_text_line(
-        st7789::RESERVED_TOP_ROW,
+    let _ = fb::draw_text_line(
+        0,
         "seat0  panel+kbd",
-        st7789::COLOUR_YELLOW,
-        st7789::COLOUR_BLACK,
+        C_YELLOW,
+        C_BLACK,
     );
-    let _ = st7789::draw_text_line(
-        st7789::RESERVED_BOTTOM_ROW,
+    let _ = fb::draw_text_line(
+        GRID_ROWS - 1,
         "serial tty0  ssh pts",
-        st7789::COLOUR_BLUE,
-        st7789::COLOUR_BLACK,
+        C_BLUE,
+        C_BLACK,
     );
 }
 
@@ -852,7 +895,20 @@ fn push_utf8(out: &mut alloc::string::String, cp: u16) {
 /// (core-log entry 87). Two copies of an expression are two chances to disagree;
 /// two calls to one function are none.
 fn window_index(h: usize, visible: usize, i: usize) -> usize {
-    (h + SCROLL_ROWS + 1 - visible + i) % SCROLL_ROWS
+    // Anchor at the top until there is enough output to fill the window.
+    //
+    // The ring always holds the newest `visible` lines, which is the right rule
+    // once the screen is full: that is scrollback. Applied unconditionally it is
+    // wrong at boot, when only a screenful or less has been written -- the first
+    // ten lines were being pushed to the BOTTOM of the glass and the top thirty
+    // rows were blank, which reads as a broken console rather than an empty one.
+    // A terminal grows downward from the top and only starts scrolling once it
+    // has filled, so `h < visible` means every line written so far belongs on
+    // screen from row zero.
+    if h < visible {
+        return i % SCROLL_ROWS;
+    }
+    (h + 1 - visible + i) % SCROLL_ROWS
 }
 
 fn ring_lines(n: usize) -> alloc::string::String {
@@ -898,6 +954,46 @@ pub fn render() -> alloc::string::String {
         ROWS_UP.load(Ordering::Relaxed),
         LAST_REDRAW_MS.load(Ordering::Relaxed),
     );
+    // A pixel count is the only thing that can distinguish "the console drew
+    // nothing" from "the console drew into the wrong place". Both look identical
+    // in the ring and in the counters, and the panel is write-only so it cannot
+    // tell anyone either.
+    let (lit, first_x, first_y, rows_mask) = crate::drivers::fb::with_pixels_ref(|p| {
+        let mut n = 0usize;
+        let mut fx = -1i32;
+        let mut fy = -1i32;
+        let mut mask: u64 = 0;
+        let w = crate::drivers::fb::FB_WIDTH;
+        let mut y = 0usize;
+        while y < crate::drivers::fb::FB_HEIGHT {
+            let mut x = 0usize;
+            while x < w {
+                let o = (y * w + x) * 2;
+                if p[o] != 0 || p[o + 1] != 0 {
+                    n += 1;
+                    if fx < 0 {
+                        fx = x as i32;
+                        fy = y as i32;
+                    }
+                    let r = y / crate::drivers::font_lumen::FONT_CELL_H;
+                    if r < 64 {
+                        mask |= 1u64 << r;
+                    }
+                }
+                x += 1;
+            }
+            y += 1;
+        }
+        (n, fx, fy, mask)
+    })
+    .unwrap_or((0, -1, -1, 0));
+    out.push_str(&alloc::format!(
+        "panel_lit_pixels: {}\npanel_first_lit: x={} y={}\npanel_lit_rows: {:#018x}\n",
+        lit,
+        first_x,
+        first_y,
+        rows_mask
+    ));
     out.push_str("--- panel screen ---\n");
     out.push_str(&ring_lines(TEXT_ROWS));
     out

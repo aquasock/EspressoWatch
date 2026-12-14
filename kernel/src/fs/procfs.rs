@@ -94,6 +94,9 @@ impl Inode for ProcFsRoot {
         if name == "watchdog" {
             return Ok(Arc::new(ProcFsFile::Watchdog));
         }
+        if name == "panel" {
+            return Ok(Arc::new(ProcFsFile::Panel));
+        }
         if name == "devices" {
             return Ok(Arc::new(ProcFsFile::Devices));
         }
@@ -915,6 +918,7 @@ enum ProcFsFile {
     CpuInfo,
     Mounts,
     Watchdog,
+    Panel,
     Devices,
     Interrupts,
     Partitions,
@@ -1006,6 +1010,7 @@ RES: {:10}          0   context switches performed\n\
                     crate::scheduler::repaired_switches()
                 )
             }
+            ProcFsFile::Panel => crate::drivers::panelterm::render(),
             ProcFsFile::Partitions => {
                 alloc::format!(
                     "major minor  #blocks  name\n\

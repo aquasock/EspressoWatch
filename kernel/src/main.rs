@@ -409,6 +409,69 @@ fn main() -> ! {
     // to draw, and the fault is then known to be in the transfer rather than in
     // the panel or the wiring.
     const LCD_BITBANG: bool = false;
+    /// Text instead of colour bars, to judge Lumen on this glass.
+    ///
+    /// A write-only panel cannot tell you whether a font is readable; only the
+    /// person wearing it can. This asks that question directly, at the smallest
+    /// the font goes and with nothing scaled.
+    /// The console owns the screen now, so neither boot pattern is drawn.
+    ///
+    /// Both exist to answer questions that are answered: the bands proved the
+    /// transfer path, and the page proved the font is readable at 45x40. Leaving
+    /// them on would paint over the console at every boot.
+    const LCD_TEST_TEXT: bool = false;
+    /// Colour bars instead of a text page, if the page is ever wanted back.
+    const LCD_BOOT_BARS: bool = false;
+
+    /// One page of Lumen at one font dot per pixel inside the 320x400 window.
+    ///
+    /// Deliberately ordinary content. A page of lorem ipsum says less than a page
+    /// of the things a shell actually prints -- commands, paths, a table with
+    /// columns, a line of every ASCII character -- because the question is
+    /// whether this is usable to read, not whether it is legible in principle.
+    const PAGE: &[&str] = &[
+        "Lumen 1x in the 320x400 window",
+        "45 cols x 40 rows, cell 7x10",
+        "---------------------------------------------",
+        "123456789012345678901234567890123456789012345",
+        "The quick brown fox jumps over the lazy",
+        "THE QUICK BROWN FOX JUMPS OVER THE LAZY",
+        "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ +-_",
+        "---------------------------------------------",
+        "esp32s3:~$ uname -a",
+        "EspressoOS esp32s3 0.2.0-dev #1 PREEMPT",
+        "esp32s3:~$ ls /",
+        "bin/  etc/  home/  root/  sbin/  var/  dev/",
+        "tmp/  run/  proc/  sys/  mnt/",
+        "esp32s3:~$ cat /proc/interrupts",
+        "           CPU0       CPU1   source",
+        "  1:       5807          0   SYSTIMER",
+        "  4:        122          0   RTC_WDT feeds",
+        "---------------------------------------------",
+        "ASCII 32..126:",
+        " !\"#$%&'()*+,-./01234567",
+        "89:;<=>?@ABCDEFGHIJKLMNO",
+        "PQRSTUVWXYZ[\\]^_`abcdefg",
+        "hijklmnopqrstuvwxyz{|}~",
+        "---------------------------------------------",
+        "Row numbers to check the full 40-row height:",
+        "  0    1    2    3    4",
+        "  012345678901234567890123456789012345678901234",
+        "row 27  ............................",
+        "row 28  ............................",
+        "row 29  ............................",
+        "row 30  ............................",
+        "row 31  ............................",
+        "row 32  ............................",
+        "row 33  ............................",
+        "row 34  ............................",
+        "row 35  ............................",
+        "row 36  ............................",
+        "row 37  ............................",
+        "row 38  ............................",
+        "row 39  ............................",
+    ];
+
 
     // Six bars so a wrong colour or a wrong order is visible by name.
     const BARS: [u16; 6] = [0xF800, 0x07E0, 0x001F, 0xFFFF, 0x0000, 0x8410];
@@ -438,18 +501,39 @@ fn main() -> ! {
                 // and blank, which is a better state than not initialising it.
                 match drivers::fb::init() {
                     Ok(()) => {
-                        drivers::fb::bands(&BARS);
                         let t0 = arch::xtensa::timer::uptime_ms();
-                        match drivers::fb::present() {
-                            Ok(()) => println!(
-                                "[lcd] frame presented from framebuffer ({}x{}, {} KiB) in {} ms",
+                        if LCD_TEST_TEXT {
+                            let rows = drivers::fb::draw_text_page(PAGE, 0xFFFF, 0x0000);
+                            println!(
+                                "[lcd] Lumen page: {} cols x {} rows of {}x{} cells",
+                                drivers::fb::TEXT_COLS,
+                                rows,
+                                drivers::font_lumen::FONT_CELL_W,
+                                drivers::font_lumen::FONT_CELL_H
+                            );
+                        } else if LCD_BOOT_BARS {
+                            drivers::fb::bands(&BARS);
+                        }
+                        if LCD_TEST_TEXT || LCD_BOOT_BARS {
+                            match drivers::fb::present() {
+                                Ok(()) => println!(
+                                    "[lcd] frame presented from framebuffer ({}x{}, {} KiB) in {} ms",
+                                    drivers::fb::FB_WIDTH,
+                                    drivers::fb::FB_HEIGHT,
+                                    drivers::fb::FB_BYTES / 1024,
+                                    arch::xtensa::timer::uptime_ms().saturating_sub(t0)
+                                ),
+                                Err(e) => println!("[lcd] present failed: {:?}", e),
+                            }
+                        } else {
+                            println!(
+                                "[lcd] framebuffer {}x{} ({} KiB) ready; the console owns it",
                                 drivers::fb::FB_WIDTH,
                                 drivers::fb::FB_HEIGHT,
-                                drivers::fb::FB_BYTES / 1024,
-                                arch::xtensa::timer::uptime_ms().saturating_sub(t0)
-                            ),
-                            Err(e) => println!("[lcd] present failed: {:?}", e),
+                                drivers::fb::FB_BYTES / 1024
+                            );
                         }
+
                     }
                     Err(e) => println!("[lcd] framebuffer allocation failed: {:?}", e),
                 }

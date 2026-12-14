@@ -1349,3 +1349,36 @@ None.
 - User Test: N/A
 
 ---
+
+## 44 COMMIT Unreleased 2026-12-13T17:39:55-07:00
+
+#### Coming From:
+
+Unreleased a98c4f5
+
+#### Purpose:
+
+Put the console on the glass by drawing it into the framebuffer through Lumen instead of pushing text at a panel driver for a board this is not.
+
+#### Outcome:
+
+The panel console now renders into the 320x400 framebuffer in Lumen at one font dot per pixel, 45 columns by 40 rows, and presents once per redraw. That is a backend swap rather than a rewrite, and the size of the seam is the interesting part: panelterm needed exactly three things from a display -- fill, draw_text_row_cp and draw_text_line -- plus a backlight call, so the whole change is three call sites and a palette that stopped borrowing the ST7789 driver's colour constants. The grid constants moved with it: panelterm used to take GRID_COLS from `st7789` (24 columns, a 30-row band between two bezel-clipped rows), and now takes 45 by 40 from `fb`, which is what keeps the console's idea of the grid from drifting away from the surface it draws on. The two reserved bezel rows are gone because they do not exist on this panel; every row is visible, so the status labels moved to the first and last rows of the real grid. A redraw is now one present instead of forty bus transactions, which costs the progressive update it used to have and buys a frame that is either fully drawn or not drawn at all -- the right trade for a terminal, where a half-drawn screen reads as a fault. Measured on the board: redraws take 112 to 127 ms, of which 42 is the present. Two defects were found and fixed while verifying, and both had been hiding behind the same blind spot. The visible window was anchored to the bottom of the scroll ring unconditionally, so the first ten lines of output were drawn at rows 29 to 39 with thirty blank rows above them; a terminal grows downward and only scrolls once full, so the window now anchors at the top while fewer lines have been written than fit. And the verification itself was wrong twice: pixel samples taken at offsets that were multiples of the row stride always landed on scanline zero of a glyph cell, which in Lumen is always blank, so a working console read as a black screen; and one set of offsets was ten times too large through a plain arithmetic slip. The fix was to stop sampling and measure, so `/proc/panel` now reports the count of non-background pixels, the coordinates of the first one, and a bitmask of which text rows contain any -- which is what finally distinguished "drew nothing" from "drew it somewhere else" and immediately showed 1777 lit pixels at x=2,y=1 across rows 0 to 9. The console is display-only for now and that is a hardware limit rather than a missing feature: panel input comes through `att::read_char`, the BLE keyboard, and no keyboard is paired. The boot colour bands and the Lumen test page are both still in the tree behind constants and both default off, because both questions they answered are answered and either would paint over the console at every boot. The host suite stayed at 619 passing and SSH still answers on 10.10.0.18. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at forty-four of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and allowed Status values.
+
+#### Next Steps:
+
+Two things are owed before this is a console somebody can use, and neither is large. The first is input: with no BLE keyboard paired there is nothing to type on, so either the CST9217 touch driver at `0x1a` gets written and an on-screen keyboard follows, or a keyboard gets paired, and until one of those happens the seat can only show output. The second is partial redraw: a redraw currently rebuilds all forty rows and presents the whole frame for 112 to 127 ms, when a shell typically changes one line, so tracking dirty rows and presenting only the changed band would cut a keystroke's cost by roughly an order of magnitude -- and the present path already takes a window, so the driver work is small. Beyond that the console wants the character settler from this cycle's design discussion, which settled on Lumen 1x at 45x40 inside the 320x400 window with the four edge strips left alone, and the edge API itself, which is specified and deliberately not built: one `paint_rect` in panel coordinates, an ioctl on `/dev/fb0`, with the top strip for a clock and the other three for slow app slots and buttons. That waits for touch.
+
+#### Files Modified:
+
+- kernel/src/drivers/fb.rs
+- kernel/src/drivers/panelterm.rs
+- kernel/src/fs/procfs.rs
+- kernel/src/main.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

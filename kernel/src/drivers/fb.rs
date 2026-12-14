@@ -169,6 +169,174 @@ pub fn bands(colours: &[u16]) {
     }
 }
 
+/// Draws one page of Lumen text, one font dot per pixel, and returns the number
+/// of text rows written.
+///
+/// # Why whole-page rather than per-glyph
+///
+/// This composes inside a single `with_pixels` closure and writes pixels straight
+/// into the frame. A per-glyph API would take and release the lock once per
+/// character -- 2,900 times for a full page -- and every one of those is a
+/// spinlock taken with interrupts masked. One lock for the whole page costs
+/// nothing and keeps the frame consistent while it is being built.
+///
+/// # The cell is the contract
+///
+/// Lumen is a 5x7 dot-matrix glyph in a 7x10 cell with the side bearing in
+/// columns 0 and 6, so a cell is exactly `FONT_CELL_W` by `FONT_CELL_H` pixels and
+/// nothing here scales. At this size a 410x502 panel holds 58 columns by 50 rows.
+/// Scaling is a separate decision, and doing it in the blit rather than here is
+/// what allows one font table to serve both.
+pub fn draw_text_page(lines: &[&str], fg: u16, bg: u16) -> usize {
+    use crate::drivers::font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FONT_LAST};
+
+    let cols = FB_WIDTH / FONT_CELL_W;
+    let max_rows = FB_HEIGHT / FONT_CELL_H;
+
+    with_pixels(|p| {
+        let bgh = (bg >> 8) as u8;
+        let bgl = bg as u8;
+        let mut i = 0;
+        while i + 1 < p.len() {
+            p[i] = bgh;
+            p[i + 1] = bgl;
+            i += 2;
+        }
+
+        let fgh = (fg >> 8) as u8;
+        let fgl = fg as u8;
+        let mut row = 0usize;
+        for line in lines {
+            if row >= max_rows {
+                break;
+            }
+            let y0 = row * FONT_CELL_H;
+            for (ci, ch) in line.as_bytes().iter().take(cols).enumerate() {
+                let cp = *ch as u16;
+                let glyph = if (FONT_FIRST as u16..=FONT_LAST as u16).contains(&cp) {
+                    &FONT[(cp - FONT_FIRST as u16) as usize]
+                } else {
+                    &FONT[(b'?' - FONT_FIRST) as usize]
+                };
+                let x0 = ci * FONT_CELL_W;
+                for gy in 0..FONT_CELL_H {
+                    let bits = glyph[gy];
+                    if bits == 0 {
+                        continue;
+                    }
+                    let py = y0 + gy;
+                    if py >= FB_HEIGHT {
+                        break;
+                    }
+                    for gx in 0..FONT_CELL_W {
+                        // Bit 6 is the leftmost of the seven columns.
+                        if bits & (1 << (FONT_CELL_W - 1 - gx)) != 0 {
+                            let px = x0 + gx;
+                            if px < FB_WIDTH {
+                                let off = (py * FB_WIDTH + px) * 2;
+                                p[off] = fgh;
+                                p[off + 1] = fgl;
+                            }
+                        }
+                    }
+                }
+            }
+            row += 1;
+        }
+        row
+    })
+    .unwrap_or(0)
+}
+
+/// Draws one text row into the frame, one Lumen dot per pixel.
+///
+/// This is the console's backend call and mirrors `st7789::draw_text_row_cp`
+/// exactly in shape, because that is the seam panelterm already draws through.
+/// The difference is the destination: this writes into the framebuffer instead of
+/// pushing a scanline at a panel, so a whole grid can be composed and then
+/// presented once.
+///
+/// `fgs` supplies a foreground colour per cell for lines that mix colours -- a
+/// shell prompt against default-coloured input. A cell with no entry uses
+/// `fg_default`, and a cell with no glyph uses a space.
+///
+/// Rows outside the grid are ignored rather than clamped: a console that asked to
+/// draw row 41 has an off-by-one, and silently drawing it at row 39 would hide
+/// that.
+pub fn draw_text_row_cp(
+    row: usize,
+    chars: &[u16],
+    fgs: Option<&[u16]>,
+    fg_default: u16,
+    bg: u16,
+) -> KResult<()> {
+    use crate::drivers::font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FONT_LAST};
+
+    if row >= TEXT_ROWS {
+        return Err(KError::InvalidArgument);
+    }
+
+    let bgh = (bg >> 8) as u8;
+    let bgl = bg as u8;
+    let y0 = row * FONT_CELL_H;
+
+    with_pixels(|p| {
+        // Background across the row first, so cells the caller did not supply are
+        // cleared rather than left holding the previous frame.
+        for py in 0..FONT_CELL_H {
+            let base = ((y0 + py) * FB_WIDTH) * 2;
+            let mut x = 0;
+            while x < FB_WIDTH {
+                p[base + x * 2] = bgh;
+                p[base + x * 2 + 1] = bgl;
+                x += 1;
+            }
+        }
+
+        for ci in 0..TEXT_COLS {
+            let cp = chars.get(ci).copied().unwrap_or(b' ' as u16);
+            let glyph = if (FONT_FIRST as u16..=FONT_LAST as u16).contains(&cp) {
+                &FONT[(cp - FONT_FIRST as u16) as usize]
+            } else {
+                &FONT[(b'?' - FONT_FIRST) as usize]
+            };
+            let fg = fgs.and_then(|f| f.get(ci).copied()).unwrap_or(fg_default);
+            let fgh = (fg >> 8) as u8;
+            let fgl = fg as u8;
+            let x0 = ci * FONT_CELL_W;
+            for py in 0..FONT_CELL_H {
+                let bits = glyph[py];
+                if bits == 0 {
+                    continue;
+                }
+                let base = ((y0 + py) * FB_WIDTH + x0) * 2;
+                for px in 0..FONT_CELL_W {
+                    // Bit 6 is the leftmost of the seven columns.
+                    if bits & (1 << (FONT_CELL_W - 1 - px)) != 0 {
+                        p[base + px * 2] = fgh;
+                        p[base + px * 2 + 1] = fgl;
+                    }
+                }
+            }
+        }
+    })
+    .unwrap_or(());
+    Ok(())
+}
+
+/// Draws one row from a `&str`, padded as needed. Convenience over the above.
+pub fn draw_text_line(row: usize, text: &str, fg: u16, bg: u16) -> KResult<()> {
+    let mut cps = [b' ' as u16; TEXT_COLS];
+    for (i, b) in text.as_bytes().iter().take(TEXT_COLS).enumerate() {
+        cps[i] = *b as u16;
+    }
+    draw_text_row_cp(row, &cps, None, fg, bg)
+}
+
+/// Columns and rows a Lumen page holds at one font dot per pixel.
+pub const TEXT_COLS: usize = FB_WIDTH / crate::drivers::font_lumen::FONT_CELL_W;
+pub const TEXT_ROWS: usize = FB_HEIGHT / crate::drivers::font_lumen::FONT_CELL_H;
+
 /// Sends the frame to the panel. No-op if there is no frame or no panel.
 pub fn present() -> KResult<()> {
     let sent = with_pixels_ref(|p| crate::drivers::co5300::present(p));
