@@ -1446,3 +1446,33 @@ None.
 - User Test: N/A
 
 ---
+
+## 47 COMMIT Unreleased 2026-12-13T17:59:44-07:00
+
+#### Coming From:
+
+Unreleased 0b27342
+
+#### Purpose:
+
+Verify that the BLE keyboard reaches the panel console, which was the one thing standing between a display and a usable terminal.
+
+#### Outcome:
+
+The keyboard works and nothing needed changing to make it work. That is worth stating plainly, because the expectation going in -- that it would just work once a keyboard was in pairing mode -- was half right: the stack was already complete and the two earlier failures were both the operator switching the keyboard off, not the software. The first attempt reported no link and two disconnects with reason `0x08`, which is CONNECTION_TIMEOUT and is exactly what a keyboard being powered down mid-session looks like; the second attempt held a link at handle 0x0001 for the rest of the session. The measured chain is complete and lossless end to end: 37 ATT notifications received, 19 keys taken out of the HID report ring with 0 dropped, and 19 arriving at the panel with 0 dropped there, after which they appear in the shell's line buffer as typed characters. The GATT handshake ran unattended -- `att_step: 6` is the final state, the HID service was discovered at `0x0011..0x0034`, three CCCDs were found with the first at `0x0016`, and all three were subscribed rather than just the first, which is what makes a keyboard whose report characteristic is not the first CCCD still work. Encryption counters stayed at zero throughout, so this keyboard sends its HID reports unencrypted and the driver never needed pairing or bonding; that is a property of this device rather than of the driver, and a keyboard that requires encryption would not connect here. Two diagnostic gaps were found while looking for a fault that was not there, and both are worth fixing before the next BLE problem: `ble status` reports only advertising state, so a connected link reads as "inactive"; and the ATT, HID and panel counters are printed to the serial console rather than returned through the ioctl, so they cannot be read back with the shell when the serial console is the thing that is busy. Neither blocked this verification because the counters were reachable on the serial port, but they made it slower than it needed to be. No code was changed by this entry: it records a verified state, and the only file it touches is the log itself. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, confirmed `.ai/core.md` unchanged, and validated this entry at forty-seven of a permitted hundred with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose and `None` for Files Modified, which is what a cycle with no engineering change requires.
+
+#### Next Steps:
+
+The watch is now a self-contained terminal: a shell on its own glass, typed on a wireless keyboard, with no host involved. The next work is the one measured cost still in the way, which is partial redraw: every keystroke currently rebuilds all forty rows and presents the whole 320x400 frame, costing 78 to 123 ms, when a keystroke changes one line. Tracking which rows changed and presenting only that band would cut the cost by roughly an order of magnitude and make typing feel immediate rather than merely correct, and the present path already takes a window, so the work is in the console rather than in the driver. Two BLE diagnostics are owed from what this cycle exposed: `ble status` should report link state and not only advertising state, and the ATT and HID counters should be reachable through the shell rather than only printed to a serial port that may itself be the console in use. And the pairing question is now answered for this keyboard but not in general -- a device requiring encryption would need SMP, which this driver does not implement.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
