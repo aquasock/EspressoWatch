@@ -356,3 +356,33 @@ The bottom-strip labels are raised and accepted; the two side columns of labels 
 - User Test: PASS
 
 ---
+
+## 12 COMMIT Unreleased 2026-12-14T14:19:10-07:00
+
+#### Coming From:
+
+Unreleased 3e84cfb
+
+#### Purpose:
+
+Add 2x bright green "ABC" labels rotated 90 degrees clockwise to all five left-column margin buttons, positioned like the bottom labels.
+
+#### Outcome:
+
+`kernel/src/drivers/margins.rs` gained `LEFT_LABELS: [&str; 5] = ["ABC"; 5]` and, in `column_pixel` for the left column only, a `column_label_pixel` overlay gated on `COL_FILL`. `column_label_origin` centres the rotated bounding box (20 px wide by 42 px tall at 2x, since rotation swaps the cell dimensions) in the face inset by the corner radius and shifts it by a quarter of its 20 px thickness -- 5 px -- toward the right, the side the glyph's top edge faces, mirroring the bottom labels' quarter-height raise. `column_label_pixel` uses TinyDesk's LABEL_CW mapping: glyph rows become pixel columns with row 0 on the right, glyph columns become pixel rows with bit 6 (leftmost dot) at the top, and characters run top to bottom. Release build passed with image 2,892,992 bytes, sha256 `640940416d06d9e9516b11e24b96b12d03c3f72d21069a634921a98610ae3725`, flashed at `0x20000` with the hash verified; the watch rebooted and answered over rnsh (`up 0:00:29`). The operator looked at the glass and reported the labels looked good and passed. README's display bullet and reference record DEV-011 (statement, verification and quick-index entry) were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry twelve of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The left column's labels are accepted; the right column of labels, touch hit-testing for the buttons and the top status strip remain in the margin design from TinyDesk's `display.c`, `edges.h` and `statusbar.c`. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running this image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/drivers/margins.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
