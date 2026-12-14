@@ -60,3 +60,34 @@ The deferred-tick item is closed. Remaining open work is unchanged: the clock la
 - User Test: PASS
 
 ---
+
+## 3 COMMIT Unreleased 2026-12-14T12:25:54-07:00
+
+#### Coming From:
+
+Unreleased d64ffca
+
+#### Purpose:
+
+Mask every interrupt level for the duration of the level-1 interrupt handler so esp-wifi's level-2 and level-3 handlers cannot nest inside it and corrupt esp-wifi's switched context.
+
+#### Outcome:
+
+`__level_1_interrupt` in `kernel/src/arch/xtensa/interrupts.rs` now calls `disable()` before recording the interrupted stack pointer, keeping PS.INTLEVEL at 15 for the whole handler; the interrupted PS is restored from the trap frame by the exception assembly's `RESTORE_CONTEXT` and `rfe`, including after a `preempt_switch`, so no manual restore is needed and the reason is recorded in the comment. Before the change, 20 hard-reset boots captured on the serial port produced two faults during BLE bring-up: a `LoadProhibited` at PC `0x40380aae` in `r_lld_scan_frm_eof_isr_eco` with a corrupt `EXCVADDR`, and an `IllegalInstruction` at `retw.n` in `esp_wifi::common_adapter::semphr_take` with a heap address in A0. After the change, 60 hard-reset boots produced 59 shells reached and one fault: an `IllegalInstruction` at PC `0x40379e5a`, the `retw.n` at the end of `handle_interrupts`, with `A0=0x00000000` and `PS=0x00060e1f`. The release build passed, the image is 2889408 bytes with sha256 `7c6e4e50158405055ee13b417ec9e67c35a6812b07c8416537e08840aa24002c` and was flashed at `0x20000` with the hash verified, and the host suite passed 634 of 634. The operator was told the masking reduced the fault rate but did not eliminate the fault class and chose to keep, log and commit the change and investigate the residual `retw.n` return-address corruption next, so User Test is NOT RUN for this build. README's BLE known-limits bullet was updated to describe the masking and the residual fault. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry three of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Investigate the residual `IllegalInstruction` at the `retw.n` ending `handle_interrupts`, where `A0` read zero under `PS.INTLEVEL` 15: on Xtensa `retw.n` raises IllegalInstruction when the return-address register's top two bits encode window increment 0 or disagree with the live window state, which points at register-window or window-start corruption rather than the nesting just masked. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in the prior log's entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply on the 4 MB pool and PID 1 reaping, and the README's untested-on-this-board items (coredumps, `passwd`/PBKDF2, `chroot`, `flock`, OTA slot switching, interactive `rnsh` on a pseudoterminal and job control over a pty). The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- kernel/src/arch/xtensa/interrupts.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

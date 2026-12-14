@@ -18,6 +18,22 @@ unsafe extern "C" fn __level_1_interrupt(
     level: u32,
     save_frame: &mut esp_hal::xtensa_lx_rt::exception::Context,
 ) {
+    // Mask every interrupt level for the whole handler.
+    //
+    // The exception entry assembly sets PS.INTLEVEL to 1 before calling this,
+    // which leaves esp-wifi's own level-2 timeslice timer and level-3
+    // Software1 yield handler enabled. Either of those can then nest inside a
+    // level-1 handler (the systimer tick, the BLE radio ISRs) and switch
+    // esp-wifi's task context through its trap frame while this handler's
+    // windows are live on the interrupted stack -- corrupting its return
+    // address or data pointers, which showed up as an intermittent
+    // IllegalInstruction in semphr_take and a LoadProhibited in the BLE scan
+    // ISR during bring-up. `__exception` already runs at INTLEVEL 3 for the
+    // same reason. The interrupted PS comes back from the trap frame when the
+    // assembly runs `RESTORE_CONTEXT` and `rfe`, so there is nothing to restore
+    // here, including when `preempt_switch` swaps in another task's frame.
+    let _ = disable();
+
     crate::scheduler::note_isr_sp(save_frame.A1 as usize);
     handle_interrupts(level, save_frame);
 
