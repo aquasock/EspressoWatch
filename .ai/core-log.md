@@ -91,3 +91,53 @@ Investigate the residual `IllegalInstruction` at the `retw.n` ending `handle_int
 - User Test: NOT RUN
 
 ---
+
+## 4 COMMIT Unreleased 2026-12-14T13:25:24-07:00
+
+#### Coming From:
+
+Unreleased 1dbdd32
+
+#### Purpose:
+
+Eliminate the remaining intermittent BLE bring-up fault by making the level-1 interrupt entry enter fully masked, and take the full 16 MiB flash backup before committing.
+
+#### Outcome:
+
+xtensa-lx-rt 0.18.0 is vendored at `vendor/xtensa-lx-rt` and selected through `[patch.crates-io]` in `Cargo.toml`, with one patch in `src/exception/asm.rs`: the `.Level1Interrupt` arm now writes `(15 | PS_WOE)` into PS instead of `(1 | PS_WOE)`, so `__level_1_interrupt` enters with every interrupt level masked and esp-wifi's level-2 timeslice timer and level-3 Software1 handler can no longer nest in the pre-entry window before the handler's own `disable()`. The disassembly confirmed `movi a0, (15 | PS_WOE)` followed by `wsr.ps` before `call4 __level_1_interrupt`. The release build passed, the host suite passed 634 of 634, and the image is 2889296 bytes with sha256 `e10dae7a80e108651a5200665c8f45a3332322fba28969906303877496d99363`, written at `0x20000` with the hash verified. A 60-boot hard-reset serial capture then reached the shell on 60 of 60 boots with no Exception or fault lines, against 2 faults in 20 boots before masking and 1 in 60 with in-handler masking alone; afterwards the watch reported `sched_deferred 0`, `sched_repaired 0` and `sched_foreign_ticks 82` over rnsh, with `sleep 2` timing normal and 5 of 32 slots used. The operator tested the build on the watch and reported pass. The full 16 MiB flash backup was then taken with `esptool --chip esp32s3 -p /dev/ttyACM0 -b 1500000 --before default_reset --after no_reset read_flash 0x0 0x1000000` to `backups/espressowatch-2026-12-14T1321.bin`, 16777216 bytes in 180.6 seconds at 743.2 kbit/s, sha256 `9af650825a39c0051d397464f4fcf4a7b778c90fe34717a8e30c3c8edd8b652a`; its app region at 0x20000 compared byte for byte with the flashed image and its partition table at 0x8000 began with the `aa50` magic, and `.gitignore` excludes the file. The backup work turned up a tool fact recorded in reference record TOL-005: esptool 4.12.0 can land in a slow state at one third of the configured link speed (about 15 KB/s at 460800 instead of 44 KB/s, confirmed on repeated 64 KB reads and on 921600 and 1500000 as well), which made the first 460800 attempt take over 13 minutes and reach only 71 percent before it was cancelled. README's known-limits bullet, THIRD_PARTY.md's vendoring entry and reference records API-018 (new) and TOL-005 (revised) were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry four of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The intermittent BLE bring-up fault is closed on this evidence, with 60 of 60 hard-reset boots passing after the vendored runtime patch; the full 16 MiB backup at `backups/espressowatch-2026-12-14T1321.bin` is verified and untracked. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing whose frame-loss measurement was deferred on 2026-12-13, the `wifi forget` console path that failed in the prior log's entry 69, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, the CST9217 touch controller, the unused edge strips of the glass, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply on the 4 MB pool and PID 1 reaping, and the README's untested-on-this-board items (coredumps, `passwd`/PBKDF2, `chroot`, `flock`, OTA slot switching, interactive `rnsh` on a pseudoterminal and job control over a pty). The watch is running the image from this cycle with the console up, Wi-Fi associated, the GNSS at a fix and Sideband's identity allowed (`allow_mode: list`); the next hardware build follows TOL-001 and TOL-002, flashes the app only at `0x20000` per TOL-006, and should pulse reset through the same serial handle it will read because the USB-Serial-JTAG endpoint re-enumerates on reset.
+
+#### Files Modified:
+
+- Cargo.lock
+- Cargo.toml
+- README.md
+- THIRD_PARTY.md
+- vendor/xtensa-lx-rt/.cargo_vcs_info.json
+- vendor/xtensa-lx-rt/CHANGELOG.md
+- vendor/xtensa-lx-rt/Cargo.toml
+- vendor/xtensa-lx-rt/Cargo.toml.orig
+- vendor/xtensa-lx-rt/README.md
+- vendor/xtensa-lx-rt/build.rs
+- vendor/xtensa-lx-rt/config/xtensa_esp32.toml
+- vendor/xtensa-lx-rt/config/xtensa_esp32s2.toml
+- vendor/xtensa-lx-rt/config/xtensa_esp32s3.toml
+- vendor/xtensa-lx-rt/exception-esp32.x.jinja
+- vendor/xtensa-lx-rt/interrupt_level_masks.rs.jinja
+- vendor/xtensa-lx-rt/src/exception.rs
+- vendor/xtensa-lx-rt/src/exception/asm.rs
+- vendor/xtensa-lx-rt/src/exception/context.rs
+- vendor/xtensa-lx-rt/src/interrupt.rs
+- vendor/xtensa-lx-rt/src/lib.rs
+- vendor/xtensa-lx-rt/xtensa.in.x
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

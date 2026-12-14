@@ -104,6 +104,17 @@ change adds an SGR blink mode bit (5/6 set, 25 clear) and `Cell::blink()`.
 - `vte`: Apache-2.0 OR MIT (https://github.com/alacritty/vte)
 - `itoa`, `unicode-width`, `arrayvec`: MIT OR Apache-2.0
 
+## Xtensa runtime
+
+`xtensa-lx-rt` 0.18.0 provides the startup and exception entry for the Xtensa
+LX7. A locally patched copy lives at `vendor/xtensa-lx-rt` (MIT OR Apache-2.0,
+see the crate's `Cargo.toml`) and is selected with `[patch.crates-io]`; the
+only change makes the level-1 interrupt entry set `PS.INTLEVEL` to 15 instead
+of 1 so esp-wifi's level-2 and level-3 handlers cannot nest inside a kernel
+level-1 handler.
+
+- `xtensa-lx-rt`: MIT OR Apache-2.0 (https://github.com/esp-rs/esp-hal)
+
 ## Lumen typeface (SIL OFL 1.1)
 
 The panel font in `kernel/src/drivers/font_lumen.rs` is a bitmap table derived
