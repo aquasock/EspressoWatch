@@ -22,6 +22,7 @@ pub const USER_IBUS_BASE: u32 = 0x4380_0000;
 
 pub const USER_REGION_SIZE: u32 = 0x40_0000;
 
+use crate::arch::xtensa::interrupts;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 static DATA_BASE: AtomicU32 = AtomicU32::new(0);
@@ -66,6 +67,8 @@ extern "C" {
 
     fn Cache_WriteBack_All();
     fn Cache_Invalidate_ICache_All();
+    fn Cache_Suspend_DCache_Autoload() -> u32;
+    fn Cache_Resume_DCache_Autoload(autoload: u32);
 }
 
 pub fn map_instruction(phys_page0: u32, num_pages: u32) -> Result<(), i32> {
@@ -245,11 +248,47 @@ pub fn slot_data(idx: SlotIndex) -> *mut u8 {
     (user_data_base() + TEXT_REGION_SIZE + idx.0 * SLOT_SIZE) as *mut u8
 }
 
+/// Flushes since boot, and the longest one in microseconds.
+static SYNCS: AtomicU32 = AtomicU32::new(0);
+static SYNC_MAX_US: AtomicU32 = AtomicU32::new(0);
+
+/// `(flushes since boot, longest one in microseconds)`.
+pub fn sync_stats() -> (u32, u32) {
+    (SYNCS.load(Ordering::Relaxed), SYNC_MAX_US.load(Ordering::Relaxed))
+}
+
+/// Writes the data cache back to PSRAM and drops the instruction cache.
+///
+/// Every interrupt is masked throughout, and that is a correctness requirement.
+/// The ESP32-S3 can return wrong data for a cache line the CPU touches while a
+/// software-triggered write-back is in flight. Task stacks live in PSRAM, so an
+/// interrupt taken during the flush saves its frame into lines being written
+/// back and may reload it corrupted. That was an intermittent crash or hang at
+/// boot, where programs are launched while the BLE controller is interrupting
+/// constantly. ESP-IDF documents the erratum, and the mask, in
+/// `esp_rom/patches/esp_rom_cache_writeback_esp32s3.S`; it also suspends the
+/// data cache's autoload around the flush, as here. Its cache freeze guards
+/// against the other core, which this kernel does not run by default; building
+/// with `smp` would need that as well.
+#[inline(never)]
+#[link_section = ".rwtext"]
 pub fn sync_caches() {
+    let prev = interrupts::disable();
+    let start = now_us();
     unsafe {
+        let autoload = Cache_Suspend_DCache_Autoload();
         Cache_WriteBack_All();
+        Cache_Resume_DCache_Autoload(autoload);
         Cache_Invalidate_ICache_All();
     }
+    let took = now_us().wrapping_sub(start) as u32;
+    SYNCS.fetch_add(1, Ordering::Relaxed);
+    SYNC_MAX_US.fetch_max(took, Ordering::Relaxed);
+    interrupts::restore(prev);
+}
+
+fn now_us() -> u64 {
+    esp_hal::time::now().duration_since_epoch().to_micros()
 }
 
 core::arch::global_asm!(

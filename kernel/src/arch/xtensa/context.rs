@@ -11,6 +11,8 @@ pub struct Context {
 
 const STACK_ALIGN_MASK: usize = 0xF;
 
+/// Set by hardware on every exception and interrupt, cleared by `rfe`.
+const PS_EXCM: u32 = 1 << 4;
 const PS_UM: u32 = 1 << 5;
 const PS_WOE: u32 = 1 << 18;
 const PS_CALLINC1: u32 = 1 << 16;
@@ -21,10 +23,21 @@ pub fn init_task_stack(stack_top: *mut u8, entry: fn(usize), arg: usize, is_user
 
     let mut frame = ExceptionContext::default();
     frame.PC = entry as usize as u32;
+    // PS_EXCM is what keeps the first dispatch of a task atomic.
+    //
+    // The level-1 restore path writes this PS to the live register, then loads
+    // EPC1 with the task's entry point, then runs `rfe`. A frame saved from an
+    // interrupted task carries EXCM, because the hardware set it on the way in,
+    // so interrupts stay masked until `rfe` clears it. A frame built by hand
+    // without it opens interrupts a few instructions early: esp-wifi's level-2
+    // or level-3 handler can then switch to a BLE task, whose window exceptions
+    // overwrite EPC1, and the new task later starts at a BLE address with an
+    // empty register file. That was the intermittent IllegalInstruction at
+    // boot. FreeRTOS's Xtensa port sets PS_EXCM in its initial frame too.
     frame.PS = if is_user {
-        PS_UM | PS_WOE | PS_CALLINC1
+        PS_UM | PS_EXCM | PS_WOE | PS_CALLINC1
     } else {
-        PS_WOE | PS_CALLINC1
+        PS_EXCM | PS_WOE | PS_CALLINC1
     };
     frame.A0 = 0;
     frame.A1 = top;

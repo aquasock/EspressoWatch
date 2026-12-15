@@ -708,3 +708,39 @@ Documentation and backup are current; the next actionable work is wiring touch c
 - User Test: N/A
 
 ---
+
+## 23 COMMIT Unreleased 2026-12-15T12:19:40-07:00
+
+#### Coming From:
+
+Unreleased 253d98c
+
+#### Purpose:
+
+Find and fix the intermittent crash or hang about four seconds into boot that entries 3 and 4 reduced but did not end.
+
+#### Outcome:
+
+Two defects were fixed and a new deterministic tool, `tools/boot_soak.py`, hard-resets the watch repeatedly, observes a fixed window and classifies each boot. Baselines over 60 boots with a 35 s window were 3 faults for the entry 21 image and 1 fault for the entry 4 image, so entry 4's statement that its 60 of 60 result closed the fault is superseded. The first defect was that `init_task_stack` in `kernel/src/arch/xtensa/context.rs` built a task's first frame without `PS_EXCM`, which let esp-wifi's interrupts nest between the PS write and `rfe` and overwrite EPC1, so a new task started at a BLE address; both task kinds now set it. That image (2,916,080 bytes, sha256 `db83e45179d4660c079225b790679955d38b7338d7da4b51b323e0923379ab1b`) still failed 7 of 300 boots with a 12 s window, 4 faults and 3 hangs, so the first defect was not the whole cause. The second defect was that `sync_caches` in `kernel/src/mm/psram_exec.rs` wrote the data cache back to PSRAM with interrupts enabled on every program launch, while ESP-IDF documents that the ESP32-S3 can return wrong data for a line touched during a write-back and this kernel's task stacks are in PSRAM; one of the seven failures was a LoadProhibited inside the ROM's `Cache_WriteBack_Items` itself. The flush now runs at INTLEVEL 15 with the data cache autoload suspended, and `/proc/stat` reports `cache_syncs` and `cache_sync_max_us`, which read at most 1,996 us. The release build passed, the host suite passed 641 tests of 641 including the new `tools/tests/context_tests.py` and `tools/tests/cache_sync_tests.py`, the image (2,916,272 bytes, sha256 `71ff73a844992df87df45c9486d323d7619d3eaa2042d31708797489dcb1636e`) was flashed at `0x20000` with its hash verified, and 300 of 300 boots were clean. Reviewing those logs exposed a separate defect from entry 21: automatic compaction erases only as far as it copies and `append` never erases, so once the log reached flash `0xda0000`, where old data remained, new records were programmed over it. Since about 10:05 on 2026-12-15 files written to the root filesystem read back as garbage and are lost on reset, including `/etc/rc`, which is rewritten every boot; both 300-boot runs were made in that state, so they are comparable with each other but launched fewer programs at startup than a healthy boot. The partition was saved to the gitignored `backups/espfs-partition-2026-12-15T1215.bin`, sha256 `fcdf50dc9c1ab9800757d274edb1189f7b6e4b79af2280d7dc52efe5752d6fca`. Reference records API-019 and API-020 were added, API-018 was revised, and the SOC-002 index line and DEV-011 slot height were corrected; entry 21's size of 2,916,016 bytes for `af17f9d3` is also wrong, the backup showing 2,916,080. The operator directed that the result be logged, committed and pushed before the filesystem repair, without reporting a hands-on test. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry against the template.
+
+#### Next Steps:
+
+Fix the espfs defect, which the operator has approved: erase or verify blank flash ahead of every append, compact at mount when the log ends in a damaged record, add host tests, flash, confirm that `/etc/rc` runs and files survive a reset, and repeat the 300-boot run with a healthy startup; until then nothing written to the root filesystem should be relied on. After that the next work is wiring touch coordinates into the margin buttons and then the top status strip. Remaining open work is otherwise as listed in entry 22, without the BLE blob fault unless the repeat run shows it again. The watch is running the image recorded here.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/arch/xtensa/context.rs
+- kernel/src/fs/procfs.rs
+- kernel/src/mm/psram_exec.rs
+- tools/boot_soak.py
+- tools/tests/cache_sync_tests.py
+- tools/tests/context_tests.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

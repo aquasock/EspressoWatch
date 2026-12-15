@@ -1334,7 +1334,9 @@ type         : rng\n"
                      procs_blocked 0\n\
                      sched_deferred {}\n\
                      sched_repaired {}\n\
-                     sched_foreign_ticks {}\n",
+                     sched_foreign_ticks {}\n\
+                     cache_syncs {}\n\
+                     cache_sync_max_us {}\n",
                     busy,
                     idle,
                     busy,
@@ -1346,7 +1348,9 @@ type         : rng\n"
                     running,
                     crate::scheduler::deferred_switches(),
                     crate::scheduler::repaired_switches(),
-                    crate::scheduler::foreign_ticks()
+                    crate::scheduler::foreign_ticks(),
+                    crate::mm::psram_exec::sync_stats().0,
+                    crate::mm::psram_exec::sync_stats().1
                 )
             }
             ProcFsFile::SysKernelHostname => {
