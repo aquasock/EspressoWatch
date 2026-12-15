@@ -280,6 +280,29 @@ fn panel_task(arg: usize) {
     }
 }
 
+
+/// Delivers one accepted margin-button press to the panel console.
+///
+/// Called from the touch poll task as soon as a fresh press is decoded, so the
+/// key and its haptic click do not wait for this task's next wakeup. The touch
+/// driver accepts only the initial down of a gesture, so holding or sliding
+/// cannot repeat here.
+pub fn margin_button_pressed(button: crate::drivers::margins_geom::MarginButton) {
+    let Some(key) = crate::drivers::margins::button_key(button) else {
+        return;
+    };
+    if let Some(chan) = session::get(session::PANEL_SESSION) {
+        let pushed = chan.push_input(key);
+        if pushed > 0 {
+            KEYS_TAKEN.fetch_add(pushed as u32, Ordering::Relaxed);
+        }
+        if pushed < key.len() {
+            KEYS_DROPPED.fetch_add((key.len() - pushed) as u32, Ordering::Relaxed);
+        }
+    }
+    let _ = crate::drivers::haptic::tap();
+}
+
 /// Starts `sh` as a process whose fds point at the panel session.
 ///
 /// This mirrors `ssh/channel.rs` and the reason is the defect it fixes: a task

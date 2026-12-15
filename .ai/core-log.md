@@ -808,3 +808,44 @@ The next actionable work is making the margin buttons respond to touch, for whic
 - User Test: N/A
 
 ---
+
+## 26 COMMIT Unreleased 2026-12-15T16:47:20-07:00
+
+#### Coming From:
+
+Unreleased a2496db
+
+#### Purpose:
+
+Fix the PID 1 orphan-zombie slot leak and wire the glass margin buttons to touch, panel keys and haptic feedback.
+
+#### Outcome:
+
+The PID 1 leak was reproduced before it was changed: with the entry 25 image, a shell running `sleep 8 &` and then `exit` left the adopted sleep child as a PID 1 zombie, and the blocking `run_program("init")` wait mistook that child's exit for `/bin/init` exiting, announced a second Micro-Systemd supervisor and leaked a PSRAM slot; `init_supervisor_task` in `kernel/src/main.rs` now runs a non-blocking loop that drains adopted zombies with `reap_zombie_children_except` and `reap_orphans`, tracks only the supervised init pid, and restarts it after a 250 ms backoff, with `reap_zombie_child`, shared `release_resources` and `shell::commands::spawn_program` added for the path. Margin-button geometry and gesture rules moved into `kernel/src/drivers/margins_geom.rs`, with `hit_test` covering the painted faces minus the 2-pixel gaps and a `TapTracker` accepting only the first down of a gesture; Next sends Tab, Enter sends Enter, Quit sends Ctrl+C, and the four right-column arrows send their escape sequences through the keyboard driver's `hid_escape`, while ABCD and the blank right slot are Noop. `drivers::touch` queues actionable fresh presses and `drivers::panelterm` delivers them to the panel session, each with one `haptic::tap()`; the first flash was usable but the operator reported laggy, occasionally missed presses, fixed by polling on the 10 ms tick, reading the bus only when INT is asserted, reviving a stale release only when a new contact arrives after the quiet gap, and dispatching presses immediately from the touch task; the operator then reported that holding a button kept registering, because held contact reports can be spaced farther apart than a 50 ms release timeout, so the timeout was restored to 100 ms and any report that still counts a finger now refreshes the gesture, after which the operator said `it works. pass`. Host tests in `tools/tests/margin_input_tests.py` and `tools/tests/margin_host/main.rs` cover edges, gaps, Noop buttons, tap, hold and slide; the host suite passed 654 of 654 tests with one existing skip, the release build passed, the final image (2,918,864 bytes, sha256 `420d096f1776b5c47b0d6d8eb0cbac822ed6e1c18d60d9f972122387eef993d2`) was flashed at `0x20000` with its hash verified, boot was healthy with one init and touch ready, and the same orphan sequence after the fix left one init, no mismatch warnings and slots back at 4. README was updated for the wired buttons and test count, DEV-011, DEV-013 and DEV-014 were revised, and API-021 was added with routing and quick-index entries. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry twenty-six with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The touch-operated margin buttons and PID 1 orphan-zombie fix are closed on the operator's pass; the next actionable work is the top status strip as its own cycle. Remaining open work is the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/att.rs
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/margins_geom.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/panelterm.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/main.rs
+- kernel/src/scheduler/process.rs
+- kernel/src/shell/commands/mod.rs
+- tools/tests/margin_host/main.rs
+- tools/tests/margin_input_tests.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

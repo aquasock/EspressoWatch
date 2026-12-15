@@ -35,13 +35,12 @@
 //! at their true coordinates whether or not the drop happens.
 
 use crate::drivers::co5300;
+use crate::drivers::margins_geom::{
+    btn_face_x, col_face_y, MarginButton, BTN_N, BTN_RADIUS, COL_N,
+};
 use crate::prelude::*;
 
 const BTN_BORDER: i32 = 2;
-const BTN_RADIUS: i32 = 10;
-const BTN_SEP: i32 = 2;
-const COL_N: i32 = 5;
-const BTN_N: i32 = 3;
 
 /// The violet outline and the dark grey face, in RGB565.
 ///
@@ -71,25 +70,9 @@ const RIGHT_ARROWS: [Option<u16>; COL_N as usize] = [
 ];
 const BTN_LABEL_SCALE: i32 = 2;
 
-const FB_X0: i32 = 45;
-const FB_Y0: i32 = 45;
-const FB_W: i32 = 320;
-const FB_H: i32 = 400;
-const FB_X1: i32 = FB_X0 + FB_W - 1;
-const FB_Y1: i32 = FB_Y0 + FB_H - 1;
-const PANEL_W: i32 = 410;
-const PANEL_H: i32 = 502;
-
-const COL_Y0: i32 = FB_Y0;
-const COL_Y1: i32 = FB_Y1;
-const LEFT_X0: i32 = 0;
-const LEFT_X1: i32 = FB_X0 - 1;
-const RIGHT_X0: i32 = FB_X1 + 1;
-const RIGHT_X1: i32 = PANEL_W - 1;
-const BTN_X0: i32 = FB_X0;
-const BTN_X1: i32 = FB_X1;
-const BTN_Y0: i32 = FB_Y1 + 1;
-const BTN_Y1: i32 = PANEL_H - 1;
+use crate::drivers::margins_geom::{
+    BTN_X0, BTN_X1, BTN_Y0, BTN_Y1, COL_Y0, COL_Y1, LEFT_X0, LEFT_X1, RIGHT_X0, RIGHT_X1,
+};
 
 #[derive(Clone, Copy, Default)]
 struct Corners {
@@ -167,14 +150,6 @@ fn button_pixel(
     COL_FILL
 }
 
-fn col_slot_y(i: i32) -> i32 {
-    COL_Y0 + (i * (COL_Y1 - COL_Y0 + 1)) / COL_N
-}
-
-fn btn_slot_x(i: i32) -> i32 {
-    BTN_X0 + (i * (BTN_X1 - BTN_X0 + 1)) / BTN_N
-}
-
 fn bar_corners(s: i32) -> Corners {
     Corners {
         tl: true,
@@ -207,8 +182,7 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool) -> u16 {
         return 0x0000;
     }
     for s in 0..COL_N {
-        let g0 = if s == 0 { COL_Y0 } else { col_slot_y(s) + BTN_SEP };
-        let g1 = col_slot_y(s + 1) - 1;
+        let (g0, g1) = col_face_y(s);
         if y < g0 || y > g1 {
             continue;
         }
@@ -320,8 +294,7 @@ fn bottom_pixel(x: i32, y: i32) -> u16 {
         return 0x0000;
     }
     for s in 0..BTN_N {
-        let g0 = if s == 0 { BTN_X0 } else { btn_slot_x(s) + BTN_SEP };
-        let g1 = btn_slot_x(s + 1) - 1;
+        let (g0, g1) = btn_face_x(s);
         if x < g0 || x > g1 {
             continue;
         }
@@ -340,8 +313,7 @@ fn bottom_pixel(x: i32, y: i32) -> u16 {
 /// Top-left of the 2x label inside bottom-strip slot `s`, centred in the face
 /// inset by the corner radius (TinyDesk's label_place bounds).
 fn label_origin(s: i32) -> (i32, i32) {
-    let g0 = if s == 0 { BTN_X0 } else { btn_slot_x(s) + BTN_SEP };
-    let g1 = btn_slot_x(s + 1) - 1;
+    let (g0, g1) = btn_face_x(s);
     let label = BTN_LABELS[s as usize];
     let n = label.len() as i32;
     let w = n * (FONT_CELL_W as i32) * BTN_LABEL_SCALE;
@@ -380,6 +352,23 @@ fn label_pixel(s: i32, x: i32, y: i32) -> Option<u16> {
         Some(COL_LABEL)
     } else {
         None
+    }
+}
+
+
+/// The key bytes a margin button sends to the panel console, matching what the
+/// BLE keyboard produces for the equivalent key. Noop buttons send nothing.
+pub fn button_key(button: MarginButton) -> Option<&'static [u8]> {
+    use crate::drivers::att::hid_escape;
+    match button {
+        MarginButton::Next => Some(b"\t"),
+        MarginButton::Enter => Some(b"\n"),
+        MarginButton::Quit => Some(&[0x03]),
+        MarginButton::Left => hid_escape(0x50),
+        MarginButton::Right => hid_escape(0x4F),
+        MarginButton::Up => hid_escape(0x52),
+        MarginButton::Down => hid_escape(0x51),
+        MarginButton::Noop => None,
     }
 }
 

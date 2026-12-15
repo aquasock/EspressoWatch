@@ -152,6 +152,74 @@ pub fn take_zombie_child(parent: Pid) -> Option<(Pid, i32, Option<crate::mm::psr
     take_zombie_child_matching(parent, 0)
 }
 
+/// Reaps one named zombie child of `parent`, releasing its resources.
+///
+/// The wakeup path in `init_supervisor_task` uses this to wait for `/bin/init`
+/// without a blocking `sys_wait`: `sys_wait` with target 0 reaps whichever
+/// child is a zombie, and PID 1 also adopts children whose parent exited, so a
+/// reparented child exiting would otherwise be mistaken for init exiting.
+pub fn reap_zombie_child(parent: Pid, target: Pid) -> bool {
+    let removed = {
+        let mut pt = PROCESS_TABLE.lock();
+        let is_zombie = pt
+            .table
+            .get(&parent)
+            .map(|p| p.children.contains(&target))
+            .unwrap_or(false)
+            && pt
+                .table
+                .get(&target)
+                .map(|p| p.state == ProcessState::Zombie)
+                .unwrap_or(false);
+        if is_zombie {
+            pt.remove_process(target)
+        } else {
+            None
+        }
+    };
+    match removed {
+        Some(proc) => {
+            release_resources(proc.pid, proc.slot);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Reaps zombie children of `parent` other than `keep`.
+///
+/// PID 1 accumulates adopted children when their own parent exits; while
+/// `/bin/init` runs, nobody is waiting on those, so the supervisor drains them
+/// here. `keep` is the supervised init child whose exit has its own path, or 0.
+pub fn reap_zombie_children_except(parent: Pid, keep: Pid) -> usize {
+    let mut count = 0usize;
+    loop {
+        let next = {
+            let pt = PROCESS_TABLE.lock();
+            pt.table.get(&parent).and_then(|p| {
+                p.children.iter().copied().find(|&c| {
+                    c != keep
+                        && pt
+                            .table
+                            .get(&c)
+                            .map(|p| p.state == ProcessState::Zombie)
+                            .unwrap_or(false)
+                })
+            })
+        };
+        match next {
+            Some(pid) => {
+                if !reap_zombie_child(parent, pid) {
+                    break;
+                }
+                count += 1;
+            }
+            None => break,
+        }
+    }
+    count
+}
+
 pub fn take_zombie_child_matching(
     parent: Pid,
     target_pid: Pid,
@@ -725,7 +793,11 @@ pub fn reap(pid: Pid) {
     // Both maps and the parent's child list move together inside remove_process; the
     // guard is released before the cleanup below, which takes other locks.
     let slot = PROCESS_TABLE.lock().remove_process(pid).and_then(|p| p.slot);
+    release_resources(pid, slot);
+}
 
+/// Returns a removed process's image slot, heap and fd table to their owners.
+fn release_resources(pid: Pid, slot: Option<crate::mm::psram_exec::SlotIndex>) {
     // Give the image's slot back. There are 32, so leaking one per exec would run
     // the system out of them without ever reporting anything.
     if let Some(s) = slot {

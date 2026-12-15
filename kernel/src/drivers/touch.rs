@@ -35,6 +35,7 @@ use esp_hal::delay::Delay;
 use esp_println::println;
 
 use crate::arch::xtensa::sync::Mutex;
+use crate::drivers::margins_geom::{MarginButton, TapTracker};
 use crate::prelude::*;
 
 pub const ADDR: u8 = 0x1A;
@@ -61,11 +62,13 @@ const CHIP_9217: u16 = 0x9217;
 const CHIP_9220: u16 = 0x9220;
 
 /// A pressed finger that stops reporting is released after this, because the
-/// controller never sends a release event. 100 ms tolerates several missed
-/// polls at the 20 ms active cadence.
+/// controller never sends a release event. While a finger is held still the
+/// controller keeps producing press reports at a slow cadence, so the timeout
+/// has to sit above that cadence or each held report looks like a new touch;
+/// 100 ms is the value TinyDesk uses and tolerates the held-report gaps.
 const RELEASE_MS: u64 = 100;
-const ACTIVE_MS: u64 = 20;
-const IDLE_MS: u64 = 50;
+const ACTIVE_MS: u64 = 10;
+const IDLE_MS: u64 = 10;
 
 pub const TOUCH_IOC_STATUS: u32 = 0x4901;
 pub const TOUCH_IOC_CLEAR: u32 = 0x4902;
@@ -83,12 +86,15 @@ struct TouchState {
     reports: u32,
     presses: u32,
     releases: u32,
-    down: bool,
+    tap: TapTracker,
     x: i32,
     y: i32,
     last_ms: u64,
     last_block: [u8; REPORT_LEN],
     last_error: bool,
+    pending: [MarginButton; 8],
+    pending_head: u8,
+    pending_tail: u8,
 }
 
 impl TouchState {
@@ -105,13 +111,36 @@ impl TouchState {
             reports: 0,
             presses: 0,
             releases: 0,
-            down: false,
+            tap: TapTracker::new(),
             x: -1,
             y: -1,
             last_ms: 0,
             last_block: [0; REPORT_LEN],
             last_error: false,
+            pending: [MarginButton::Noop; 8],
+            pending_head: 0,
+            pending_tail: 0,
         }
+    }
+
+    fn queue_button(&mut self, button: MarginButton) {
+        let len = self.pending.len() as u8;
+        if self.pending_tail.wrapping_sub(self.pending_head) < len {
+            let slot = (self.pending_tail % len) as usize;
+            self.pending[slot] = button;
+            self.pending_tail = self.pending_tail.wrapping_add(1);
+        }
+    }
+
+    fn pop_button(&mut self) -> Option<MarginButton> {
+        if self.pending_head == self.pending_tail {
+            return None;
+        }
+        let len = self.pending.len() as u8;
+        let slot = (self.pending_head % len) as usize;
+        let button = self.pending[slot];
+        self.pending_head = self.pending_head.wrapping_add(1);
+        Some(button)
     }
 }
 
@@ -243,8 +272,8 @@ pub fn service() {
     let mut st = STATE.lock();
     st.last_error = !got;
     if !got {
-        if st.down && now.wrapping_sub(st.last_ms) >= RELEASE_MS {
-            st.down = false;
+        if st.tap.is_down() && now.wrapping_sub(st.last_ms) >= RELEASE_MS {
+            st.tap.release();
             st.releases = st.releases.saturating_add(1);
         }
         return;
@@ -254,18 +283,22 @@ pub fn service() {
 
     let idle_block = b.iter().all(|&v| v == 0xFF);
     let fingers = b[5] & 0x7F;
-    let press = b[0] != ACK_BYTE
-        && b[0] != 0x00
-        && b[6] == ACK_BYTE
-        && fingers >= 1
-        && fingers <= MAX_FINGERS
-        && b[0] == EVENT_DOWN;
+    let valid = !idle_block && b[0] != ACK_BYTE && b[6] == ACK_BYTE;
+    let contact = valid && fingers >= 1 && fingers <= MAX_FINGERS;
+    let press = contact && b[0] == EVENT_DOWN;
 
     if press {
+        // A new down arriving after a quiet gap is a new gesture even if the
+        // release check has not run yet; otherwise the press would be dropped
+        // into the previous hold.
+        if st.tap.is_down() && now.wrapping_sub(st.last_ms) >= RELEASE_MS {
+            st.tap.release();
+            st.releases = st.releases.saturating_add(1);
+        }
         let x = ((b[1] as i32) << 4) | ((b[3] >> 4) as i32);
         let y = ((b[2] as i32) << 4) | ((b[3] & 0x0F) as i32);
-        let was_down = st.down;
-        st.down = true;
+        let was_down = st.tap.is_down();
+        let hit = st.tap.press(x, y);
         st.x = x;
         st.y = y;
         st.last_ms = now;
@@ -273,30 +306,64 @@ pub fn service() {
         if !was_down {
             st.presses = st.presses.saturating_add(1);
         }
-    } else if st.down && (idle_block || now.wrapping_sub(st.last_ms) >= RELEASE_MS) {
-        st.down = false;
+        if let Some(button) = hit {
+            if button.is_actionable() {
+                st.queue_button(button);
+            }
+        }
+    } else if st.tap.is_down() {
+        if idle_block || (valid && fingers == 0) {
+            st.tap.release();
+            st.releases = st.releases.saturating_add(1);
+        } else if contact {
+            // Any report that still counts a finger is evidence the gesture is
+            // held, even when its event byte is not a fresh down. Keep the
+            // gesture alive so held reports cannot be mistaken for new taps.
+            st.last_ms = now;
+        } else if now.wrapping_sub(st.last_ms) >= RELEASE_MS {
+            st.tap.release();
+            st.releases = st.releases.saturating_add(1);
+        }
+    }
+}
+
+/// Releases a press whose reports have stopped, without touching the bus.
+///
+/// The controller never sends a release event and NACKs reads with nothing to
+/// report, so when INT is quiet there is nothing to read; the release is timed
+/// from the last press report. Skipping the NACK read also keeps the I2C driver
+/// quiet between reports while a finger is held.
+fn release_if_stale() {
+    let now = crate::arch::xtensa::timer::uptime_ms();
+    let mut st = STATE.lock();
+    if st.tap.is_down() && now.wrapping_sub(st.last_ms) >= RELEASE_MS {
+        st.tap.release();
         st.releases = st.releases.saturating_add(1);
     }
 }
 
-/// Poll task. The INT line is consulted first: the controller pulls it low
-/// when it has a report, and reading only then keeps the bus quiet at rest --
-/// the controller NACKs reads when it has nothing to hand over, and repeated
-/// idle reads are what wedged esp-hal's blocking I2C driver.
+/// Poll task. INT gates every bus read: the controller pulls it low when it
+/// has a report, and reading only then keeps the bus quiet -- the controller
+/// NACKs reads when it has nothing to hand over, and repeated idle reads are
+/// what wedged esp-hal's blocking I2C driver. Polling at the 100 Hz tick keeps
+/// a tap from waiting behind a longer idle sleep while still leaving the bus
+/// untouched at rest.
 pub fn task(_arg: usize) {
     loop {
         let asserted = crate::drivers::gpio::read(INT_PIN).map(|v| !v).unwrap_or(false);
-        let down = STATE.lock().down;
-        // While a finger is down the controller sends no release event of its
-        // own, so keep polling at the active cadence even when INT is quiet:
-        // that is the only way to see the reports stop and time the release.
-        // At rest, INT gates the reads so the bus stays quiet.
-        if asserted || down {
+        if asserted {
             service();
-            crate::scheduler::sleep_ms(ACTIVE_MS);
-        } else {
-            crate::scheduler::sleep_ms(IDLE_MS);
+        } else if STATE.lock().tap.is_down() {
+            release_if_stale();
         }
+        // Accepted presses are dispatched immediately so a margin button does
+        // not wait for the panel task's next poll, and the haptic click lands
+        // with the key press.
+        while let Some(button) = take_button() {
+            crate::drivers::panelterm::margin_button_pressed(button);
+        }
+        let down = STATE.lock().tap.is_down();
+        crate::scheduler::sleep_ms(if down { ACTIVE_MS } else { IDLE_MS });
     }
 }
 
@@ -307,8 +374,13 @@ pub fn last_point() -> Option<(bool, i32, i32)> {
     if st.x < 0 || st.y < 0 {
         None
     } else {
-        Some((st.down, st.x, st.y))
+        Some((st.tap.is_down(), st.x, st.y))
     }
+}
+
+/// Pops the next margin button accepted from a fresh touch-down, if any.
+pub fn take_button() -> Option<MarginButton> {
+    STATE.lock().pop_button()
 }
 
 fn status_text() -> String {
@@ -334,7 +406,7 @@ fn status_text() -> String {
         st.reports,
         st.presses,
         st.releases,
-        st.down,
+        st.tap.is_down(),
         st.x,
         st.y,
         st.last_ms,

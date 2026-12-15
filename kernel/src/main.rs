@@ -828,25 +828,44 @@ fn banner() {
 fn init_supervisor_task(_arg: usize) {
     // Consola primaria de userland: corre /bin/init de forma permanente. Si init sale,
     // se reinicia automáticamente sin necesidad del shell del kernel.
+    //
+    // This loop is deliberately non-blocking. `run_program("init")` used to park
+    // PID 1 in `sys_wait(0)` until any child became a zombie, including children
+    // reparented to PID 1 when their own parent exited. When one of those exited
+    // first, its zombie was mistaken for init exiting: the slot was not reaped
+    // while init kept running, and another `/bin/init` was started alongside the
+    // live one. Draining adopted zombies every pass and checking only the
+    // supervised init pid keeps slots returning and leaves init alone.
+    let mut init_pid: Option<scheduler::process::Pid> = None;
+    let mut restart_at: u64 = 0;
+
     loop {
-        // Drena zombies huérfanos adoptados por PID 1 y limpia huérfanos sin padre
-        while let Some((child_pid, _, slot)) = scheduler::process::take_zombie_child(1) {
-            if let Some(s) = slot {
-                mm::psram_exec::slot_free(s);
-            }
-            mm::user_heap::free_all(child_pid);
-            vfs::cleanup_process_fds(child_pid);
-        }
+        // Drain zombies adopted by PID 1 (and any parentless zombies), never the
+        // live /bin/init child whose exit is handled below.
+        let keep = init_pid.unwrap_or(0);
+        scheduler::process::reap_zombie_children_except(1, keep);
         scheduler::process::reap_orphans();
 
-        let _ = shell::commands::run_program("init", &[]);
-        // `run_program` only returns when init has exited, so reaching here means
-        // the supervisor died and is being restarted. Yield alone turned that
-        // into a hot loop that re-forked init as fast as the scheduler would run
-        // it; a short backoff keeps a crash loop from monopolising the CPU while
-        // still restarting promptly.
-        scheduler::yield_now();
-        scheduler::sleep_ms(250);
+        if let Some(pid) = init_pid {
+            if scheduler::process::has_exited(pid) {
+                let _ = scheduler::process::reap_zombie_child(1, pid);
+                init_pid = None;
+                // A crash loop should not re-fork init as fast as the scheduler
+                // runs; 250 ms keeps restarting prompt without monopolising CPU.
+                restart_at = arch::xtensa::timer::uptime_ms().saturating_add(250);
+            }
+        }
+
+        if init_pid.is_none() && arch::xtensa::timer::uptime_ms() >= restart_at {
+            match shell::commands::spawn_program("init", &[]) {
+                Ok(pid) => init_pid = Some(pid),
+                Err(_) => {
+                    restart_at = arch::xtensa::timer::uptime_ms().saturating_add(250);
+                }
+            }
+        }
+
+        scheduler::sleep_ms(40);
     }
 }
 

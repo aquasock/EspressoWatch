@@ -21,6 +21,7 @@ pub mod haptic;
 pub mod gps;
 pub mod i2c;
 pub mod margins;
+pub mod margins_geom;
 pub mod netdiag;
 pub mod netinfo;
 pub mod ntp;

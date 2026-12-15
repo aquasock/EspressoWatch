@@ -150,6 +150,14 @@ pub fn run_program(name: &str, args: &[&str]) -> i32 {
     try_exec(name, args)
 }
 
+/// Starts a program from `/bin` and returns its pid without waiting.
+///
+/// The boot supervisor uses this to supervise `/bin/init` with a non-blocking
+/// loop instead of blocking in `wait_for`.
+pub fn spawn_program(name: &str, args: &[&str]) -> Result<scheduler::process::Pid, i32> {
+    spawn_child(name, args, STDIN, STDOUT, &[])
+}
+
 /// Loads a program and arranges its stdio, without running it.
 ///
 /// `stdin`/`stdout` are fds in THIS shell's table; the child inherits a copy of the

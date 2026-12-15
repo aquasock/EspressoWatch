@@ -914,7 +914,7 @@ pub fn controls() -> u32 {
 /// The mapping is to the standard cursor sequences and not to the application
 /// ones, because the shell matches the standard form and a terminal in cursor
 /// mode would send the other.
-fn hid_escape(code: u8) -> Option<&'static [u8]> {
+pub(crate) fn hid_escape(code: u8) -> Option<&'static [u8]> {
     Some(match code {
         0x52 => b"\x1b[A", // up
         0x51 => b"\x1b[B", // down
