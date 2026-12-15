@@ -616,3 +616,33 @@ Touch coordinates are captured and the driver is stable at the shell; wiring the
 - User Test: PASS
 
 ---
+
+## 20 COMMIT Unreleased 2026-12-14T20:58:58-07:00
+
+#### Coming From:
+
+Unreleased b880014
+
+#### Purpose:
+
+Fix the slow boot and watchdog boot-loop caused by espfs replay rebuilding every file's extent list on every write record, and give the replay loop a watchdog feed.
+
+#### Outcome:
+
+`kernel/src/fs/espfs/mod.rs` had `replay` call `splice_extent` for every Write record, and `splice_extent` drained, rebuilt and re-sorted the whole extent list each time, so replay was quadratic in the number of records. Parsing the 2026-12-14 backup showed the active half held 6704 records (2,726,648 bytes): 4055 Write, 1528 SetAttr and 726 Truncate, dominated by append-only writers (.sh_history 1771 writes, /var/log/messages 1202, /etc/rc 411, /var/log/syslog 355). Replay took roughly 50 s, the RTC watchdog (10 s) reset the board mid-replay before the first boot feed, and because the reset appended nothing the board looped. `splice_extent` now has an O(1) fast path: when the new write starts at or past the end of the last extent (an append, keeping the list sorted and non-overlapping) the extent is pushed directly; overwrites still take the old rebuild path. `replay` also feeds the watchdog every 64 records, on the same principle as the espfs format loop in API-013. After flashing (image 2,914,512 bytes, sha256 `70cf5b26f3e42cfa3c6bf835ae29be4f5bf57e1d8159f2364f53e248805b0197`), a reset brought the board to the shell prompt in 5.7 s instead of 55-70 s: espfs mounted, the RTC seeded at 3.7 s uptime, the touch controller initialized, no exception, and `cat /proc/watchdog` reported reset_reason `Other / Unknown Reset`. The release build passed and the host suite passed 637 tests of 637. The operator confirmed the boot looked right and passed. Reference records FS-018 (new) with routing and quick-index entries and API-013's verification were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry twenty of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Boot is fast again and the watchdog no longer interrupts replay; the espfs log is still large and there is no automatic compaction trigger, so compaction is worth considering before it grows back to the half size. Touch coordinates are captured; wiring the point into the margin buttons and adding the top status strip remain. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, touch hit-testing for the margin buttons, the cursor glyph on the panel, the top status strip, the intermittent BLE blob fault, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running this image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/fs/espfs/mod.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

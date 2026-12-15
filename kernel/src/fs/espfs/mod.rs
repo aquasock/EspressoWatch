@@ -771,6 +771,7 @@ impl FsState {
         let end = base + self.geom.half_size;
         let mut cur = base;
         let mut hbuf = [0u8; HEADER_LEN];
+        let mut records: u32 = 0;
         loop {
             if cur + HEADER_LEN as u32 > end {
                 break;
@@ -896,6 +897,17 @@ impl FsState {
                 self.next_seq = h.seq + 1;
             }
             cur += total;
+            // Replaying a full log is a long boot step: this filesystem
+            // appends a record per write and never compacts on its own, so a
+            // log that has grown over many boots can take longer than the 10 s
+            // RTC watchdog. This loop sits ahead of the first feed in the boot
+            // sequence (the one after the mounts), and without a feed here a
+            // big log turns every boot into a watchdog loop which appends
+            // nothing and so never recovers. Feed every 64 records.
+            records += 1;
+            if records % 64 == 0 {
+                crate::drivers::watchdog::feed();
+            }
         }
         self.cursor = cur;
         Ok(())
@@ -961,6 +973,27 @@ fn splice_extent(f: &mut FileData, off: u32, len: u32, flash_off: u32) {
         return;
     }
     let new_end = off + len;
+    // Fast path: a write that starts at or past the end of the last extent is
+    // an append, and the extent list is kept sorted and non-overlapping, so it
+    // can simply be pushed. This is the common case during replay: both a
+    // sequentially written file and an append-only log (the shell history,
+    // /var/log/messages) arrive as one Write record per chunk or line. The
+    // general path below drains, rebuilds and re-sorts the whole list on every
+    // write, which made replay quadratic in the number of records -- at ~13k
+    // records the boot spent over half a minute in replay alone and outran the
+    // RTC watchdog. Pushing at the end is O(1) and leaves the same list the
+    // general path would have produced.
+    if f.extents.last().map_or(true, |e| e.off + e.len <= off) {
+        f.extents.push(Extent {
+            off,
+            len,
+            flash: flash_off,
+        });
+        if new_end > f.size {
+            f.size = new_end;
+        }
+        return;
+    }
     let mut out: Vec<Extent> = Vec::new();
     for e in f.extents.drain(..) {
         let es = e.off;

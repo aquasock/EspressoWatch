@@ -179,6 +179,7 @@ rules:
 | How does a client ask an LXMF node for telemetry | `RNS-014` |
 | How does a node answer a peer that never announced | `RNS-015` |
 | Why does a board boot-loop when espfs needs formatting | `API-013` |
+| Why did the board take a minute to boot, or boot-loop, with a large espfs log | `FS-018`, `API-013` |
 
 ---
 
@@ -234,6 +235,7 @@ FS-016: "A deletion may answer the client after unpublishing the name and releas
 FS-017: "Free space must be read from the volume's own summary sector rather than from anything cached in memory, so that what the filesystem reports to a client agrees with what a peer checker reports for the same card; and a summary that cannot be read must be reported as a full volume rather than an empty one, because under-reporting free space only refuses work that might have succeeded while over-reporting starts work that will fail"
 FS-006: "Uniqueness in a FAT directory is a property of the 11-byte 8.3 name, not the long name: two long names that differ only past the point where the short name is truncated reduce to the same 8.3 name, and a directory then holds two entries with identical short names, which fsck reports as a duplicate directory entry and resolves by renaming one to FSCK0000.000"
 FS-007: "FSInfo records a free-cluster count at offset 488 of the sector named in BPB_FSInfo, behind the lead signature 0x41615252 and the structure signature 0x61417272 at offset 484; 0xFFFFFFFF means unknown, and a writer that allocates without decrementing it leaves a summary that every checker reports as wrong"
+FS-018: "Espfs is an append-only log whose replay calls splice_extent per Write record; splice_extent drained, rebuilt and re-sorted the whole extent list every time, making replay quadratic in the number of records -- at ~13k records (mostly /var/log/messages, /var/log/syslog and .sh_history appends) replay alone took ~50 s and outran the 10 s RTC watchdog because replay had no feed. An O(1) append fast path when a write starts at or past the last extent, plus a watchdog feed every 64 records in replay, brought boot to the shell down from 55-70 s to 5.7 s on a reset"
 TOL-001: "The image is built with cargo against the esp Rust toolchain and flashed by saving a full image with espflash and writing it at 0x20000 with esptool, because espflash 3.3.0 connects over the native USB port for board-info but has not been confirmed to flash, so esptool remains the writer"
 TOL-002: "The esp toolchain's rust-src is pruned and cannot build a std-using component, which is worked around with a full nightly rust-src at ~/esp-rust/esp-os, and the build must be pointed at that rustc"
 TOL-003: "A userland binary must be named in the APPS list in kernel/build.rs, which rebuilds and embeds it into the espfs image at kernel build time, so a new binary that is not listed never reaches the board"
@@ -1460,7 +1462,7 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "kernel/src/fs/espfs/mod.rs: format, its erase loop, and the added feed"
     - "kernel/src/drivers/flash.rs: erase_sector"
     - "Measurement on this bench 2026-12-11 (core-log entry 43)"
-  verification: "Found by making the condition happen: the espfs partition was erased and the board then failed to boot, stopping at the flash-size line with no further output, and a JTAG halt caught it inside esp_rom_spiflash_erase_sector with the same sector number on two samples a minute apart. The watchdog had reset it each time and the loop restarted. After adding the feed the same blank partition formatted on the first boot, which the console shows reaching the shell and the node then announcing on the network."
+  verification: "Found by making the condition happen: the espfs partition was erased and the board then failed to boot, stopping at the flash-size line with no further output, and a JTAG halt caught it inside esp_rom_spiflash_erase_sector with the same sector number on two samples a minute apart. The watchdog had reset it each time and the loop restarted. After adding the feed the same blank partition formatted on the first boot, which the console shows reaching the shell and the node then announcing on the network. Revised 2026-12-14 (core-log entry 20): the same rule applied to espfs replay, which calls splice_extent per record and on a 6704-record log ran past the 10 s watchdog before the first boot feed; replay now feeds every 64 records, and boot from reset to shell is 5.7 s."
 
 
 
@@ -1675,6 +1677,21 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "esp-hal 0.23.1 src/i2c/master/mod.rs write_read/read_all_from_fifo_blocking and src/delay.rs"
     - "Measurement on this watch 2026-12-14 (core-log entry 19): touchpad status read chip 0x9220, fw 0x01000003, res 410x502, mode 0x09; press/release pairs captured at five corners and a drag"
   verification: "Confirmed on the glass 2026-12-14 with the operator touching the panel: the driver reported ready true, chip 0x9220, checkcode 0xcaca4e20, res 410x502, mode 0x09, int=true, and captured presses and releases at (53,56), (355,43), (378,424), (45,446), (199,247) and a drag (268,373) to (310,383) with presses and releases counting 1..6 and touch_down toggling true/false. The coordinates match the ordered touch points (top-left, top-right, bottom-right, bottom-left, centre), confirming x grows right and y grows down over the 410x502 panel. The INT pull-up and INT-gated polling were confirmed by the clean idle run (touch_reads 0 at rest, no shell corruption) and the earlier failures without them."
+
+- record_id: FS-018
+  kind: PROTOCOL
+  topic_id: FS
+  title: "Replaying an append-only espfs log must not rebuild the extent list per record, and it must feed the watchdog"
+  status: VERIFIED
+  verified_date: 2026-12-14
+  statement: "The espfs root filesystem is an append-only record log whose replay walks the active half from its start and calls splice_extent for each Write record, MkFile, Truncate and Unlink. splice_extent drained the file's whole extent list, copied every non-overlapping extent into a new Vec, pushed the new extent and sorted the result -- O(extents) per write and therefore O(records^2) over a log. By 2026-12-14 the active half held 6704 records (about 2.7 MB: 4055 Write, 1528 SetAttr, 726 Truncate, mostly appends to .sh_history (1771 writes), /var/log/messages (1202), the generated /etc/rc (411) and /var/log/syslog (355)), and replay alone took roughly 50 s. The RTC watchdog is 10 s and replay ran ahead of the first feed after the mounts, so the board was reset mid-replay every boot, which appended no new records and so boot-looped. The same shape applies to any writer that appends sequentially: when a new write's offset is at or past the end of the last extent the extent list stays sorted, so the extent can simply be pushed (O(1)); overwrites still take the rebuild path. Replay also feeds the watchdog every 64 records so a large log can never starve the timer again."
+  consequence: "Splice fast path in kernel/src/fs/espfs/mod.rs; the replay loop also feeds every 64 records. The fix stops the quadratic rebuild and the watchdog starve without changing on-disk format or the general overwrite path, and the log is still large enough that compaction (not yet done automatically) would be worth adding; until then replay is cheap but not free. The log growth is dominated by /var/log/messages and /var/log/syslog appending from the logger and shell history; anything that appends to those in a loop adds records."
+  sources:
+    - "kernel/src/fs/espfs/mod.rs: splice_extent, replay, compact, append"
+    - "kernel/src/fs/espfs/wire.rs: HEADER_LEN, record_total_len, RecType"
+    - "kernel/src/drivers/watchdog.rs and .ai/core-reference.md API-013: 10 s RTC watchdog stage 0 reset-system, boot feed points"
+    - "Measurement on this watch 2026-12-14 (core-log entry 20): backup parse showed 6704 records in the active half; boot before the fix ~55-70 s, after the fix 5.7 s to the shell prompt"
+  verification: "Measured on the watch 2026-12-14: with the fix the boot from reset to the shell prompt took 5.7 s (epfs mounted, RTC seeded at 3.7 s, touch ready, watchdog reset_reason Other/Unknown Reset), where the same board before the fix took about 55-70 s and the RTC watchdog reset it mid-replay as a loop. The backup at backups/espressowatch-2026-12-14T1457.bin was parsed offline to count 6704 records / 2,726,648 bytes in the active half and identify the hot files."
 
 ```
 
