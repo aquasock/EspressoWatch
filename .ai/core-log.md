@@ -778,3 +778,33 @@ The boot crash and the espfs defect are both closed on the evidence above, and t
 - User Test: PASS
 
 ---
+
+## 25 COMMIT Unreleased 2026-12-15T16:23:09-07:00
+
+#### Coming From:
+
+Unreleased d92add4
+
+#### Purpose:
+
+Bring the documentation up to date and hand the project off to the next agent.
+
+#### Outcome:
+
+This was a documentation-only cycle: no firmware was built, flashed or user-tested, and the watch runs the entry 24 image (2,917,184 bytes, sha256 `ebe888f53443ebbe26db599f7c89c8e20445f34a8b4628f6e6b652adee3e0c71`), which the operator passed in normal use. Both defects worked on this session are closed on the evidence in entries 23 and 24: the intermittent crash or hang four seconds into boot (API-018, API-019, API-020) and the espfs loss of files written after a compaction (FS-019, FS-020), with 300 of 300 hard-reset boots clean on the current image and 648 of 648 host tests passing. Reviewing the documents against the tree found and corrected three things: FLS-002 called the espfs root read-only when it is writable and counted 220 binaries where 226 are installed; TOL-007 gave three clock sources and said only NTP was live on this watch, when there are four and the boot logs show the RTC and GNSS setting the clock; and six records, RNS-016 to RNS-019, TOL-007 and TOL-008, had no routing entry. README's espfs description and tools line were updated. An open item had also dropped out of this log without being resolved: entry 1 listed the PID 1 orphan-zombie slot leak, no later entry closed it, and `init_supervisor_task` in `kernel/src/main.rs` still drains PID 1's zombies only before `run_program("init")`, so it is restored below; whether it still leaks was not tested. For bench work, the build, image and flash recipe is in TOL-001, TOL-002 and TOL-006; `tools/boot_soak.py` needs pyserial, which the ESP-IDF Python environment named in TOL-001 has, and 300 boots with a 12 s window take about an hour; the serial port number can change across resets. `backups/` holds three full flash dumps, the newest, `espressowatch-2026-12-14T2120.bin`, predating both fixes, and two espfs partition dumps from 2026-12-15, before and after the repair; they contain credentials and, like the boot logs in `ci-artifacts/`, stay out of version control (TOL-005). The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry against the template.
+
+#### Next Steps:
+
+The next actionable work is making the margin buttons respond to touch, for which a plan was proposed and the operator has not yet approved it, so get approval before changing code: one tap sends one key to the panel console as the BLE keyboard does, with Next sending Tab, Enter sending Enter, Quit sending Ctrl+C and the four arrows sending their cursor sequences, while ABCD and the blank button do nothing; each accepted tap gives one haptic tap, holding does not repeat, sliding onto another button does not press it, hit areas come from the slot geometry in `kernel/src/drivers/margins.rs`, `/dev/touch0` and `touchpad` are unchanged, and host tests cover edges, gaps, tap, hold and slide. The relevant code is `service` in `kernel/src/drivers/touch.rs` for presses, the key loop in `panel_task` in `kernel/src/drivers/panelterm.rs` for input, `hid_escape` in `kernel/src/drivers/att.rs` for the arrow sequences, and `tap` in `kernel/src/drivers/haptic.rs`, with DEV-011, DEV-013 and DEV-014 as the records. The top status strip follows as its own cycle. Remaining open work is the PID 1 orphan-zombie slot leak, which should be reproduced first, the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---

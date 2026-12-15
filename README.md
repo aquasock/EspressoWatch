@@ -308,7 +308,7 @@ The system call ABI spans 52 syscalls (`0..=51` in `kernel/src/syscall/table.rs`
 - **Pipes** (`kernel/src/vfs/pipe.rs`): In-memory IPC pipes supporting blocking reads/writes and task notification.
 - **Sockets** (`kernel/src/vfs/socket.rs`): Userland socket interface over `smoltcp` for TCP and UDP.
 - **Flash & Memory Filesystems**:
-  - **EspFs** (`kernel/src/fs/espfs/`): Log-structured filesystem on NOR flash with atomic superblocks, compaction ping-pong (automatic at 60% active-half use when a quarter of live bytes are dead, erasing only the destination range via 64 KiB ROM block erases), symlinks (`MkSymlink`), DAC attributes (`SetAttr`), and atomic `Rename`.
+  - **EspFs** (`kernel/src/fs/espfs/`): Log-structured filesystem on NOR flash with atomic superblocks, compaction ping-pong (automatic at 60% active-half use when a quarter of live bytes are dead, erasing only the destination range via 64 KiB ROM block erases), blank-checked erase ahead of every append, repair of a damaged log tail at mount, symlinks (`MkSymlink`), DAC attributes (`SetAttr`), and atomic `Rename`.
   - **ramfs** (`kernel/src/fs/ramfs.rs`): In-memory volatile filesystem backing `/tmp`, `/run`, and `/mnt` with symlinks, DAC attributes, and atomic rename.
   - **LittleFs** (`kernel/src/fs/littlefs/`): Persistent NOR flash hierarchical filesystem (`0x0001_1000..0x0002_0000`, `ELFS` header + CRC32) mounted at `/mnt/lfs` supporting files, directories, symlinks, DAC metadata, and atomic rename.
 
@@ -853,7 +853,7 @@ EspressoOS/
 │   │   ├── prelude.rs       # Memory layout, system constants, and prelude imports
 │   │   └── session.rs       # Session channels (UART / SSH)
 │   └── Cargo.toml
-├── tools/                   # Partition generation tools and test scripts (648 host unit tests)
+├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), and tests/ (648 host unit tests)
 ├── userland/                # no_std userland workspace (executes from PSRAM)
 │   ├── apps/src/bin/        # Source code for 226 userland binaries (/bin/*)
 │   ├── libc/                # Userland base library: _start, syscall wrappers, allocator
