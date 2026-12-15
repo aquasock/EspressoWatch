@@ -18,7 +18,19 @@ const ROOT_INO: u32 = 1;
 
 const MAX_NAME: usize = 255;
 
-const COMPACT_CHUNK: usize = 2048;
+// Compaction rewrites each live file in chunks. Larger chunks mean fewer
+// flash writes and reads during the copy; 16 KiB keeps the temporary buffers
+// small against the 4 MB heap while cutting a 1.6 MB compaction from ~790
+// records to ~100.
+const COMPACT_CHUNK: usize = 16384;
+
+// Automatic compaction thresholds. The log compacts once it is 60% full, but
+// only when at least a quarter of the live bytes are dead (overwritten or
+// unlinked records). Without that dead-space guard a filesystem whose live
+// set is already above the threshold would compact on every append.
+const COMPACT_HIGH_WATER_NUM: u64 = 3;
+const COMPACT_HIGH_WATER_DEN: u64 = 5;
+const COMPACT_DEAD_DIV: u64 = 4;
 
 #[derive(Clone, Copy)]
 struct Geom {
@@ -539,9 +551,55 @@ impl FsState {
         self.geom.half_off[half] + self.geom.half_size
     }
 
+    fn erase_to(erased_end: &mut u32, need_end: u32, dend: u32) -> KResult<()> {
+        while *erased_end < need_end {
+            let o = *erased_end;
+            if o as usize % flash::BLOCK_SIZE == 0
+                && dend - o >= flash::BLOCK_SIZE as u32
+            {
+                flash::erase_block(o)?;
+                *erased_end = o + flash::BLOCK_SIZE as u32;
+            } else {
+                flash::erase_sector(o)?;
+                *erased_end = o + SEC;
+            }
+            // Per erase, not per megabyte: a feed is one register write, and
+            // the erase in front of it is orders of magnitude dearer.
+            crate::drivers::watchdog::feed();
+        }
+        Ok(())
+    }
+
+    fn live_bytes(&self) -> u64 {
+        let mut total = 0u64;
+        for node in self.nodes.values() {
+            if let Body::File(f) = &node.body {
+                for e in &f.extents {
+                    total += e.len as u64;
+                }
+            }
+        }
+        total
+    }
+
+    fn should_compact(&self) -> bool {
+        let used = (self.cursor - self.geom.half_off[self.active_half]) as u64;
+        let high_water = self.geom.half_size as u64 * COMPACT_HIGH_WATER_NUM
+            / COMPACT_HIGH_WATER_DEN;
+        if used < high_water {
+            return false;
+        }
+        let live = self.live_bytes();
+        let dead = used.saturating_sub(live);
+        if live == 0 {
+            return dead > 0;
+        }
+        dead >= live / COMPACT_DEAD_DIV
+    }
+
     fn append(&mut self, rtype: RecType, payload: &[u8]) -> KResult<u32> {
         let need = record_total_len(payload.len()) as u32;
-        if self.cursor + need > self.half_end(self.active_half) {
+        if self.cursor + need > self.half_end(self.active_half) || self.should_compact() {
             self.compact()?;
             if self.cursor + need > self.half_end(self.active_half) {
                 return Err(KError::NoSpace);
@@ -568,33 +626,26 @@ impl FsState {
         // and skipped. If trailing sparse holes exist (or the file is completely sparse),
         // a lightweight Truncate record is appended to preserve the logical file size
         // without consuming flash data payload space.
-        crate::println!("[espfs] compacting half {} -> {}", self.active_half, 1 - self.active_half);
+        let compact_start = crate::arch::xtensa::timer::uptime_ms();
+        let src = self.active_half;
         let dst = 1 - self.active_half;
+        crate::println!("[espfs] compacting half {} -> {}", src, dst);
         let dbase = self.geom.half_off[dst];
         let dend = dbase + self.geom.half_size;
 
-        // The watchdog has to be fed through this, and the omission was a real
-        // reset rather than a theoretical one. Compaction erases a whole half --
-        // 999 sectors, 3.9 MB -- and the RTC watchdog is armed at 10 s, so the
-        // erase alone outbids it several times over even at the fastest sector
-        // erase this part could plausibly do. Nothing else can feed either: the
-        // filesystem state is behind a `Mutex` that disables interrupts while it
-        // is held, so no task runs and no periodic feeder gets a turn.
+        // The watchdog has to be fed through this: the filesystem state is
+        // behind a `Mutex` that disables interrupts while it is held, so no task
+        // runs and no periodic feeder gets a turn. A compaction that ran past
+        // the 10 s RTC watchdog without feeding reset the board mid-copy; the
+        // feed is inside `erase_to`, per erase, for that reason.
         //
-        // Reproduced on hardware by writing 600 KB of random data: the console
-        // printed `[espfs] compacting half 1 -> 0` and then the board reset with
-        // `RTC Watchdog Reset` and no panic. `format` already had this feed and
-        // says so in its own comment, having been fixed after the same symptom
-        // boot-looped a node; compaction erases the same amount and never got the
-        // same treatment.
-        let mut o = dbase;
-        while o < dend {
-            flash::erase_sector(o)?;
-            // Per sector, not per megabyte: a feed is one register write, and the
-            // sector erase in front of it is three orders of magnitude dearer.
-            crate::drivers::watchdog::feed();
-            o += SEC;
-        }
+        // Erase lazily, only as far as the records being written actually
+        // reach. A compaction of a 1.6 MB live set touches about 1.6 MB of the
+        // 3.9 MB destination half; erasing the whole half erased 4 MB to write
+        // 1.6 MB and cost about three times the boot wait. Full aligned 64 KiB
+        // blocks use the faster ROM block erase, with sector erases at the
+        // half's unaligned ends.
+        let mut erased_end = dbase;
 
         let plan = self.build_plan();
 
@@ -629,6 +680,7 @@ impl FsState {
             if cur + rec.len() as u32 > dend {
                 return Err(KError::NoSpace);
             }
+            Self::erase_to(&mut erased_end, cur + rec.len() as u32, dend)?;
             flash::write(cur, &rec)?;
             cur += rec.len() as u32;
             seq += 1;
@@ -640,6 +692,7 @@ impl FsState {
                     if cur + arec.len() as u32 > dend {
                         return Err(KError::NoSpace);
                     }
+                    Self::erase_to(&mut erased_end, cur + arec.len() as u32, dend)?;
                     flash::write(cur, &arec)?;
                     cur += arec.len() as u32;
                     seq += 1;
@@ -669,6 +722,7 @@ impl FsState {
                     if cur + rec.len() as u32 > dend {
                         return Err(KError::NoSpace);
                     }
+                    Self::erase_to(&mut erased_end, cur + rec.len() as u32, dend)?;
                     let data_flash = cur + HEADER_LEN as u32 + WRITE_DATA_OFF as u32;
                     flash::write(cur, &rec)?;
                     exts.push(Extent {
@@ -687,6 +741,7 @@ impl FsState {
                     if cur + rec.len() as u32 > dend {
                         return Err(KError::NoSpace);
                     }
+                    Self::erase_to(&mut erased_end, cur + rec.len() as u32, dend)?;
                     flash::write(cur, &rec)?;
                     cur += rec.len() as u32;
                     seq += 1;
@@ -728,6 +783,14 @@ impl FsState {
                 f.extents = exts;
             }
         }
+        let msg = alloc::format!(
+            "[espfs] compacted half {} -> {} in {} ms ({} bytes used)",
+            src,
+            dst,
+            crate::arch::xtensa::timer::uptime_ms().saturating_sub(compact_start),
+            cur - dbase
+        );
+        crate::println!("{}", msg);
         Ok(())
     }
 
@@ -1193,10 +1256,17 @@ pub struct EspFs {
 impl EspFs {
     pub fn mount() -> KResult<Arc<EspFs>> {
         let geom = geometry();
-        let st = match FsState::load(geom)? {
+        let mut st = match FsState::load(geom)? {
             Some(s) => s,
             None => FsState::format(geom)?,
         };
+        if st.should_compact() {
+            if let Err(e) = st.compact() {
+                // A failed compaction leaves the old half intact; keep the
+                // mounted filesystem rather than dropping to ramfs.
+                crate::println!("[espfs] automatic compaction at mount failed: {:?}", e);
+            }
+        }
         Ok(Arc::new(EspFs {
             inner: Arc::new(EspFsInner {
                 state: Mutex::new(st),

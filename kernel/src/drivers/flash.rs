@@ -8,6 +8,7 @@ use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
 use esp_storage::FlashStorage;
 
 pub const SECTOR_SIZE: usize = 4096;
+pub const BLOCK_SIZE: usize = 64 * 1024;
 
 const WRITE_ALIGN: u32 = 4;
 
@@ -106,6 +107,58 @@ pub fn erase_sector(offset: u32) -> KResult<()> {
         ERASE_OPS.fetch_add(1, Ordering::Relaxed);
         WRITE_OPS.fetch_add(1, Ordering::Relaxed);
         WRITE_SECTORS.fetch_add((SECTOR_SIZE / 512) as u32, Ordering::Relaxed);
+    }
+    res
+}
+
+const ROM_SPIFLASH_ERASE_BLOCK: usize = 0x4000_0a08;
+const ROM_SPIFLASH_UNLOCK: usize = 0x4000_0a2c;
+
+// The ESP32-S3 ROM block erase is the one flash operation that turns a full
+// filesystem rewrite from a minute into a few seconds: a 64 KiB block erase
+// replaces sixteen 4 KiB sector erases. It is called directly from the ROM
+// because esp-storage 0.5 exposes only the sector erase. Both wrappers live in
+// .rwtext, like esp-storage's own ROM wrappers, because the ROM disables the
+// flash cache while the command runs.
+#[inline(never)]
+#[link_section = ".rwtext"]
+fn rom_spiflash_unlock() -> i32 {
+    unsafe {
+        let f: unsafe extern "C" fn() -> i32 =
+            core::mem::transmute(ROM_SPIFLASH_UNLOCK);
+        f()
+    }
+}
+
+#[inline(never)]
+#[link_section = ".rwtext"]
+fn rom_spiflash_erase_block(block: u32) -> i32 {
+    unsafe {
+        let f: unsafe extern "C" fn(u32) -> i32 =
+            core::mem::transmute(ROM_SPIFLASH_ERASE_BLOCK);
+        f(block)
+    }
+}
+
+pub fn erase_block(offset: u32) -> KResult<()> {
+    if offset as usize % BLOCK_SIZE != 0 {
+        return Err(KError::InvalidArgument);
+    }
+    check_range(offset, BLOCK_SIZE)?;
+    let block = offset / BLOCK_SIZE as u32;
+    let res = with_flash(|_fs| {
+        if rom_spiflash_unlock() != 0 {
+            return Err(KError::IoError);
+        }
+        if rom_spiflash_erase_block(block) != 0 {
+            return Err(KError::IoError);
+        }
+        Ok(())
+    });
+    if res.is_ok() {
+        ERASE_OPS.fetch_add(1, Ordering::Relaxed);
+        WRITE_OPS.fetch_add(1, Ordering::Relaxed);
+        WRITE_SECTORS.fetch_add((BLOCK_SIZE / 512) as u32, Ordering::Relaxed);
     }
     res
 }

@@ -646,3 +646,35 @@ Boot is fast again and the watchdog no longer interrupts replay; the espfs log i
 - User Test: PASS
 
 ---
+
+## 21 COMMIT Unreleased 2026-12-14T21:16:19-07:00
+
+#### Coming From:
+
+Unreleased fc5f472
+
+#### Purpose:
+
+Fix the espfs automatic compaction gap by compacting the log automatically at a high-water mark and making compaction fast enough not to stall the boot watchdog.
+
+#### Outcome:
+
+`kernel/src/fs/espfs/mod.rs` now compacts automatically when the active half is at least 60 percent used and at least a quarter of the used space is dead (live extent bytes), checked at mount after replay and in `append` before writing; the dead-space guard prevents a filesystem whose live set exceeds the threshold from compacting on every write. Compaction no longer erases the whole 3.9 MB destination half: `erase_to` erases lazily only as far as records reach, using the ESP32-S3 ROM 64 KiB block erase at `0x40000a08` (after `0x40000a2c` unlock) for aligned full blocks and 4 KiB sector erases at unaligned ends, with a watchdog feed after each erase. `kernel/src/drivers/flash.rs` adds `erase_block` and the two `.rwtext` ROM wrappers because esp-storage 0.5 exposes only sector erase. `COMPACT_CHUNK` was raised from 2048 to 16384 to cut compaction record count, and compaction logs start and completion lines with duration and resulting used bytes. On the watch, a 220x4096 dd of /dev/urandom to /big drove the active half past the 60 percent mark and deleting it with a small follow-up write triggered `[espfs] compacting half 0 -> 1` then `[espfs] compacted half 0 -> 1 in 10446 ms (1602584 bytes used)`, versus 18,865 ms with a full-half block erase and much longer with sector erases alone; `df /` returned to 39 percent used and the shell and `/bin` continued working. The release build passed, the host suite passed 637 tests of 637, and the flashed image was 2,916,016 bytes, sha256 `af17f9d3eade614fff0c1c005a48cda35976874bc490a1fb67db793f45f41d8d`; after a comment-only cleanup the source rebuilt to 2,916,080 bytes, sha256 `32331ecb9164fef5ff21b379df45fa4b6464740fc34e85d27cffd70d7ab923cb`, with the watch left monitoring the flashed build. README's EspFs entry and reference record FS-019 (new) with routing and quick-index entries were added, and FS-018's consequence and verification were revised. The operator passed with `pass. i will monitor.` The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry twenty-one of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The espfs log now self-compacts at the threshold and the watch is monitored; the next actionable work is wiring touch coordinates into the margin buttons and adding the top status strip. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, touch hit-testing for the margin buttons, the cursor glyph on the panel, the top status strip, the intermittent BLE blob fault, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch runs the entry 21 image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/drivers/flash.rs
+- kernel/src/fs/espfs/mod.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
