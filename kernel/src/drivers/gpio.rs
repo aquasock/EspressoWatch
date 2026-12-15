@@ -402,6 +402,26 @@ pub fn configure(pin: u8, mode: PinMode) -> KResult<()> {
     Ok(())
 }
 
+/// Configures a pin as an input with its internal pull-up enabled.
+///
+/// Needed by any line a peripheral drives open-drain and releases: without a
+/// pull-up the level floats, and either no edge is seen or edges arrive
+/// continuously. FUN_WPU is bit 8 of the IO_MUX pin register, FUN_WPD bit 7.
+pub fn input_pullup(pin: u8) -> KResult<()> {
+    check_pin(pin)?;
+    set_enable(pin, false);
+    mark_output(pin, false);
+    io_mux_configure(pin, false);
+    let reg = IO_MUX_PIN0 + (pin as usize) * 4;
+    unsafe {
+        let mut v = reg_read(reg);
+        v |= 1 << 8; // FUN_WPU: internal pull-up on
+        v &= !(1 << 7); // FUN_WPD: pull-down off
+        reg_write(reg, v);
+    }
+    Ok(())
+}
+
 pub fn write(pin: u8, high: bool) -> KResult<()> {
     check_pin(pin)?;
     if !is_output(pin) {

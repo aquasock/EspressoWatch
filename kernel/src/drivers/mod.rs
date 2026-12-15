@@ -37,6 +37,7 @@ pub mod sensors;
 pub mod spi;
 pub mod statusled;
 pub mod st7789;
+pub mod touch;
 pub mod ssh;
 pub mod uart;
 pub mod watchdog;

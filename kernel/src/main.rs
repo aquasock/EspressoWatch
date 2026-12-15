@@ -582,6 +582,12 @@ fn main() -> ! {
         }
     }
 
+    // The CST9217 touch controller at I2C 0x1A. Its reset line (XL9555 P08)
+    // was pulsed and released before the panel came up; the attribute reads in
+    // init need command mode, and the poll task updates the shared point that
+    // /dev/touch0 reports.
+    drivers::touch::init();
+
     // The RGB driver is NOT initialised on this board, and that is a
     // correctness decision rather than a simplification. It drives a WS2812B
     // bead on GPIO 38, which is the Waveshare board's wiring; on the T-Watch
@@ -701,6 +707,20 @@ fn main() -> ! {
     ) {
         Ok(tid) => println!("[kernel] task 'gnss' created (tid={})", tid),
         Err(e) => println!("[kernel] warning: could not create gnss: {:?}", e),
+    }
+
+    if drivers::touch::is_ready() {
+        match scheduler::spawn(
+            "touch",
+            drivers::touch::task,
+            0,
+            layout::DEFAULT_STACK_SIZE,
+            PRIO_DEFAULT,
+            false,
+        ) {
+            Ok(_) => println!("[kernel] task 'touch' created"),
+            Err(e) => println!("[kernel] warning: could not create touch: {:?}", e),
+        }
     }
 
     match scheduler::spawn(

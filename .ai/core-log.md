@@ -578,3 +578,41 @@ The haptic amplifier is up and buzzing on a tap; wiring it to the margin buttons
 - User Test: PASS
 
 ---
+
+## 19 COMMIT Unreleased 2026-12-14T20:58:37-07:00
+
+#### Coming From:
+
+Unreleased ee2a5fe
+
+#### Purpose:
+
+Bring up the CST9217/CST9220 touch controller at I2C 0x1A with its reset pulse, INT-gated polling, a /dev/touch0 node and a touchpad userland command.
+
+#### Outcome:
+
+`kernel/src/drivers/touch.rs` was added following TinyDesk's `touch.c`: two-byte command `0xD1 0x01` to enter command mode, reads of 0xD1FC checkcode (0xCACA4E20), 0xD1F8 resolution (410x502), 0xD204 chip type (0x9220; the driver accepts 0x9217 and 0x9220) and 0xD208 firmware (0x01000003), then `0xD1 0x09` to normal mode. A report is the 15-byte block at 0xD000, acknowledged with 0xD000 = 0xAB; press requires byte 0 = 0x06, byte 6 = 0xAB and 1 to 2 fingers; coordinates decode as x = (b1 << 4) | (b3 >> 4), y = (b2 << 4) | (b3 & 0x0F); release is inferred after 100 ms without reports. `xl9555::touch_reset_release` now pulses P08 low 20 ms, high, then waits 60 ms; `gpio::input_pullup` sets FUN_WPU for the open-drain INT line on GPIO 12, and the poll task reads only while INT is asserted or a finger is down, because esp-hal 0.23's blocking `write_read` spins forever in its RX-FIFO wait with interrupts masked when the controller NACKs an idle read, and repeated idle reads wedged the board. The driver is exposed as `/dev/touch0` (ioctls 0x4901..0x4903), `main.rs` calls `drivers::touch::init()` and spawns the `touch` task, the `touchpad` app (`status`, `clear`, `last`) was added to `APPS` in `kernel/build.rs`, and `vfs/devfs.rs` registers the node. Hardware testing captured press/release pairs at (53,56), (355,43), (378,424), (45,446), (199,247) and a drag (268,373) to (310,383) with presses and releases counting 1..6, confirming the coordinate orientation. Release build passed and the host suite passed 637 tests of 637; the image built for this cycle was 2,914,464 bytes, sha256 `1a69f9bb3ae003855676cb6b5bee9fa78bbe3b78255ace9967b723c2fc06e4ce`. During bring-up the boot was also found to loop (separately fixed in entry 20) and the intermittent BLE blob `IllegalInstruction` was confirmed not to be caused by touch (reproduced with touch init and task disabled). README's status list, known issues and device table, and reference record DEV-014 (new) with routing and quick-index entries, were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry nineteen of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Touch coordinates are captured and the driver is stable at the shell; wiring the point into the margin buttons and the panel console, and the top status strip, remain. The espfs replay slowness that caused the boot loop is fixed in entry 20. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, touch hit-testing for the margin buttons, the cursor glyph on the panel, the top status strip, the intermittent BLE blob fault, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running the entry 20 image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- kernel/src/drivers/touch.rs
+- kernel/src/drivers/gpio.rs
+- kernel/src/drivers/xl9555.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/main.rs
+- kernel/src/vfs/devfs.rs
+- kernel/build.rs
+- userland/apps/src/bin/touchpad.rs
+- README.md
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

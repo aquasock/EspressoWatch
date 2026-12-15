@@ -237,8 +237,32 @@ pub fn touch_reset_release() -> bool {
         Err(_) => return false,
     };
     if cfg & 1 != 0 {
-        let _ = write_reg_verified(CONFIG1, cfg & !(1u8 << TOUCH_RST_BIT));
+        if write_reg_verified(CONFIG1, cfg & !(1u8 << TOUCH_RST_BIT)).is_err() {
+            return false;
+        }
     }
+
+    // Pulse the reset line: assert (active low) for 20 ms, release high, then
+    // give the controller 60 ms before the first I2C transfer, matching
+    // TinyDesk's power.c. On a cold boot every expander pin is an input and its
+    // level is the board pull-up rather than something this code chose, so a
+    // pulse makes the starting state irrelevant.
+    let delay = esp_hal::delay::Delay::new();
+    let _ = write_reg_verified(OUTPUT1, out & !(1u8 << TOUCH_RST_BIT));
+    delay.delay_millis(20);
     let _ = write_reg_verified(OUTPUT1, out | (1u8 << TOUCH_RST_BIT));
-    read_reg(CONFIG1).map(|c| c & 1 == 0).unwrap_or(false)
+    delay.delay_millis(60);
+
+    let cfg_after = read_reg(CONFIG1).unwrap_or(0xFF);
+    let out_after = read_reg(OUTPUT1).unwrap_or(0);
+    let is_output = cfg_after & 1 == 0;
+    let is_high = out_after & 1 != 0;
+    println!(
+        "[xl9555] touch reset: config1={:#010b} output1={:#010b} -> P08 {} {}",
+        cfg_after,
+        out_after,
+        if is_output { "output" } else { "STILL INPUT" },
+        if is_high { "high" } else { "STILL LOW" }
+    );
+    is_output && is_high
 }
