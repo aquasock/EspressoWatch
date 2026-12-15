@@ -744,3 +744,37 @@ Fix the espfs defect, which the operator has approved: erase or verify blank fla
 - User Test: NOT RUN
 
 ---
+
+## 24 COMMIT Unreleased 2026-12-15T16:21:01-07:00
+
+#### Coming From:
+
+Unreleased 059df33
+
+#### Purpose:
+
+Fix the espfs defect found in entry 23, in which files written after a compaction were corrupted and lost on reset, and repeat the boot test with a healthy startup.
+
+#### Outcome:
+
+Entry 21's compaction erased the destination half only as far as it copied, and `append` never erased, so once the log reached flash still holding an older log, new records were programmed over it, failed their CRC and were dropped with everything after them at the next boot. `kernel/src/fs/espfs/mod.rs` now tracks how far the flash ahead of the log is blank, checks each sector before an append needs it and erases it only if it is not, including one record header past the record so replay cannot continue into an older log. At mount a log that ends in a damaged record, whether from this defect or from a write cut short, is repaired by compacting into the other half, and if that fails writes return an error instead of being silently lost. The new `tools/tests/espfs_flash_tests.py` compiles the kernel's own espfs source for the host over simulated NOR flash and covers old data ahead of the log, an unerased half, power loss mid-record and mid-compaction, a failed write, long random use and needless erases; six of its seven tests fail on the previous code. The repair was rehearsed on the saved partition dump before flashing. The release build passed, the host suite passed 648 tests of 648 with one internal skip as before, and the image (2,917,184 bytes, sha256 `ebe888f53443ebbe26db599f7c89c8e20445f34a8b4628f6e6b652adee3e0c71`) was flashed at `0x20000` with its hash verified. Its first boot reported the damaged record and compacted half 1 to 0 in 10,613 ms, after which `/etc/rc` ran again and a test file survived resets; by the dump, the only files affected by the defect were `/etc/rc`, `/var/log/messages` and `/var/log/syslog`. `tools/boot_soak.py` then ran 300 hard-reset boots with a 12 s window and all 300 were clean with the startup script running, which repeats entry 23's result without its broken startup. During that run the log grew through 34 sectors that all held old data, and the partition read back with 3,323 valid records and a clean tail. The operator passed with `pass. works perfect.`, which also covers entry 23's crash fix, whose image differs only by this change. Reference record FS-020 was added with routing and index entries, and FS-019 and API-019 were revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry against the template.
+
+#### Next Steps:
+
+The boot crash and the espfs defect are both closed on the evidence above, and the next actionable work is wiring touch coordinates into the margin buttons, for which a plan needs the operator's approval, followed by the top status strip. Remaining open work is the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is running the image recorded here; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/fs/espfs/mod.rs
+- tools/tests/espfs_flash_tests.py
+- tools/tests/espfs_host/main.rs
+- tools/tests/espfs_host/smoltcp.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

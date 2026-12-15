@@ -183,6 +183,7 @@ rules:
 | Why does a board boot-loop when espfs needs formatting | `API-013` |
 | Why did the board take a minute to boot, or boot-loop, with a large espfs log | `FS-018`, `API-013` |
 | When does espfs compact automatically, and how long does compaction take | `FS-019` |
+| Why did files read back as garbage and vanish on reset after a compaction | `FS-020`, `FS-019` |
 
 ---
 
@@ -240,6 +241,7 @@ FS-006: "Uniqueness in a FAT directory is a property of the 11-byte 8.3 name, no
 FS-007: "FSInfo records a free-cluster count at offset 488 of the sector named in BPB_FSInfo, behind the lead signature 0x41615252 and the structure signature 0x61417272 at offset 484; 0xFFFFFFFF means unknown, and a writer that allocates without decrementing it leaves a summary that every checker reports as wrong"
 FS-018: "Espfs is an append-only log whose replay calls splice_extent per Write record; splice_extent drained, rebuilt and re-sorted the whole extent list every time, making replay quadratic in the number of records -- at ~13k records (mostly /var/log/messages, /var/log/syslog and .sh_history appends) replay alone took ~50 s and outran the 10 s RTC watchdog because replay had no feed. An O(1) append fast path when a write starts at or past the last extent, plus a watchdog feed every 64 records in replay, brought boot to the shell down from 55-70 s to 5.7 s on a reset"
 FS-019: "Espfs compacts automatically when the active half is at least 60% used and at least a quarter of the live bytes are dead, both at mount after replay and in append before writing; compaction erases only the destination range as records reach it (64 KiB ROM block erase at 0x40000a08, unlock 0x40000a2c, sector fallback at unaligned ends) and rewrites files in 16 KiB chunks, bringing a 1.6 MB compaction from ~19 s with a full-half erase to ~10.4 s"
+FS-020: "Espfs must verify or erase the flash ahead of every append, because compaction erases only as far as it copies and the rest of the half still holds an older log; a record programmed over it fails its CRC and hides itself and every later record from replay, so espfs blanks ahead sector by sector and compacts at mount when the log ends in a damaged record"
 TOL-001: "The image is built with cargo against the esp Rust toolchain and flashed by saving a full image with espflash and writing it at 0x20000 with esptool, because espflash 3.3.0 connects over the native USB port for board-info but has not been confirmed to flash, so esptool remains the writer"
 TOL-002: "The esp toolchain's rust-src is pruned and cannot build a std-using component, which is worked around with a full nightly rust-src at ~/esp-rust/esp-os, and the build must be pointed at that rustc"
 TOL-003: "A userland binary must be named in the APPS list in kernel/build.rs, which rebuilds and embeds it into the espfs image at kernel build time, so a new binary that is not listed never reaches the board"
@@ -1566,7 +1568,7 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "ESP32-S3 rev0 ROM ELF: Cache_WriteBack_All at 0x4004eaec, Cache_WriteBack_Items at 0x4004e5a4"
     - "kernel/src/mm/psram_exec.rs: sync_caches, sync_stats"
     - "Measurement on this watch 2026-12-15 (core-log entry 23)"
-  verification: "Measured with tools/boot_soak.py over hard-reset boots with a 12 s window on 2026-12-15. With API-020's fix but no mask: 7 bad of 300 (4 faults, 3 hangs), one of them a LoadProhibited at 0x4004e5e3 inside Cache_WriteBack_Items reached from Cache_WriteBack_All, with a corrupted register where a cache-control address belonged. With the mask: 0 bad of 300. Both runs were made while /etc/rc was unreadable (core-log entry 23), so both launched fewer programs at startup than a healthy boot."
+  verification: "Measured with tools/boot_soak.py over hard-reset boots with a 12 s window on 2026-12-15. With API-020's fix but no mask: 7 bad of 300 (4 faults, 3 hangs), one of them a LoadProhibited at 0x4004e5e3 inside Cache_WriteBack_Items reached from Cache_WriteBack_All, with a corrupted register where a cache-control address belonged. With the mask: 0 bad of 300. Both runs were made while /etc/rc was unreadable (core-log entry 23), so both launched fewer programs at startup than a healthy boot. Revised 2026-12-15 (core-log entry 24): repeated with the filesystem repaired and startup launching everything, 0 bad of 300, and the operator passed the watch in normal use."
 
 - record_id: API-020
   kind: EXTERNAL
@@ -1743,9 +1745,23 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "kernel/src/drivers/flash.rs: erase_block, ROM_SPIFLASH_ERASE_BLOCK 0x40000a08, ROM_SPIFLASH_UNLOCK 0x40000a2c, BLOCK_SIZE 65536"
     - "esp-hal 0.23.1 ld/esp32s3/rom/esp32s3.rom.ld: esp_rom_spiflash_erase_block = 0x40000a08, esp_rom_spiflash_unlock = 0x40000a2c"
     - "Measurement on this watch 2026-12-14 (core-log entry 21): writing and deleting a 900 KB file triggered automatic compaction; console printed compacted half 0 -> 1 in 10446 ms (1602584 bytes used), df / returned to 39% used, shell and /bin worked afterward"
-  verification: "Confirmed on the watch 2026-12-14: after flashing image 2,916,016 bytes sha256 af17f9d3eade614fff0c1c005a48cda35976874bc490a1fb67db793f45f41d8d, a 220x4096 dd of /dev/urandom to /big filled the active half past 60%, deleting /big and writing a small file triggered [espfs] compacting half 0 -> 1 followed by [espfs] compacted half 0 -> 1 in 10446 ms (1602584 bytes used); the shell prompt returned, df / reported 1566 of 3996 1K-blocks used (39%), and commands continued to run. Earlier builds measured 18,865 ms for the full-half erase with block erases and 10,334 ms for lazy erases. Host suite 637/637 OK and release build passed."
+  verification: "Confirmed on the watch 2026-12-14: after flashing image 2,916,016 bytes sha256 af17f9d3eade614fff0c1c005a48cda35976874bc490a1fb67db793f45f41d8d, a 220x4096 dd of /dev/urandom to /big filled the active half past 60%, deleting /big and writing a small file triggered [espfs] compacting half 0 -> 1 followed by [espfs] compacted half 0 -> 1 in 10446 ms (1602584 bytes used); the shell prompt returned, df / reported 1566 of 3996 1K-blocks used (39%), and commands continued to run. Earlier builds measured 18,865 ms for the full-half erase with block erases and 10,334 ms for lazy erases. Host suite 637/637 OK and release build passed. Revised 2026-12-15 (core-log entry 24): the lazy erase left old data ahead of the log and corrupted later appends once they reached it; FS-020 records the defect and the fix. The image size quoted above is wrong, the backup showing 2,916,080 bytes for that digest."
 
 ```
+
+- record_id: FS-020
+  kind: PROTOCOL
+  topic_id: FS
+  title: "Espfs must make the flash ahead of the log blank before every append"
+  status: VERIFIED
+  verified_date: 2026-12-15
+  statement: "NOR flash programming can only clear bits, so a record must be written to erased flash. Compaction (FS-019) erases the destination half only as far as it copies, and a half that has been used before still holds an older log past that point. A record programmed over it becomes the AND of both, fails its CRC, and ends the next replay there, which hides it and every record after it. The next boot appends at the same place and fails the same way, so the filesystem stops keeping anything without reporting an error. A write cut short by a reset leaves the same kind of damaged tail."
+  consequence: "FsState in kernel/src/fs/espfs/mod.rs carries erased_end, the end of the flash known to be blank. append calls extend_blank, which checks each sector ahead and erases only those that are not blank, up to one record header past the record, so that replay can never run on into an older log's records. After replay, inspect_tail checks the rest of the sector holding the end of the log; if it is not blank the sector also holds live records and cannot be erased, so tail_dirty is set and mount compacts into the other half. If that compaction fails, append retries it and returns its error rather than accepting data it would lose. A failed flash write sets tail_dirty too."
+  sources:
+    - "kernel/src/fs/espfs/mod.rs: extend_blank, inspect_tail, blank_need, is_blank, append, compact, EspFs::mount"
+    - "tools/tests/espfs_flash_tests.py and tools/tests/espfs_host/main.rs: the kernel's own espfs compiled for the host over simulated NOR flash"
+    - "Partition dumps of this watch, 2026-12-14 and 2026-12-15 (core-log entries 23 and 24)"
+  verification: "Found on this watch 2026-12-15: the log was stuck at flash 0xd9ffcc on a record with a bad CRC that crossed 0xda0000, where the previous day's backup shows old data beginning, and /etc/rc, rewritten every boot, read back as garbage. After the fix the first boot reported the damaged record and compacted half 1 to 0 in 10,613 ms, /etc/rc ran again and a test file survived resets. Over the following 300 hard-reset boots the log grew through 34 sectors from 0x9b0000 that all held old data, and the partition read back with 3,323 valid records and no damaged tail. Six of the seven host tests fail on the code before the fix."
 
 ---
 

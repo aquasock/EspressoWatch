@@ -100,6 +100,14 @@ struct FsState {
     next_ino: u32,
     active_half: usize,
     cursor: u32,
+    /// Flash from `cursor` up to here is known to be blank. Always a sector
+    /// boundary or the end of the half, except that it equals `cursor` while
+    /// `tail_dirty` is set.
+    erased_end: u32,
+    /// The sector holding `cursor` has something after the log's last good
+    /// record, so nothing can be appended there: the sector also holds live
+    /// records and cannot be erased. Only compaction clears this.
+    tail_dirty: bool,
     next_seq: u32,
     generation: u32,
     super_slot: usize,
@@ -124,6 +132,8 @@ impl FsState {
             next_ino: 2,
             active_half: active,
             cursor: geom.half_off[active],
+            erased_end: geom.half_off[active],
+            tail_dirty: false,
             next_seq: 1,
             generation,
             super_slot,
@@ -570,6 +580,66 @@ impl FsState {
         Ok(())
     }
 
+    fn is_blank(from: u32, to: u32) -> KResult<bool> {
+        let mut buf = [0u8; 256];
+        let mut o = from;
+        while o < to {
+            let n = core::cmp::min((to - o) as usize, buf.len());
+            flash::read(o, &mut buf[..n])?;
+            if buf[..n].iter().any(|&b| b != 0xFF) {
+                return Ok(false);
+            }
+            o += n as u32;
+        }
+        Ok(true)
+    }
+
+    /// The end of the blank flash a record ending at `rec_end` needs.
+    ///
+    /// One header beyond the record: replay stops at the first thing that is not
+    /// a record, so whatever follows the log has to be blank even when a record
+    /// ends exactly on a sector boundary. Otherwise an old log's records could
+    /// be read as a continuation of this one.
+    fn blank_need(rec_end: u32, dend: u32) -> u32 {
+        core::cmp::min(rec_end + HEADER_LEN as u32, dend)
+    }
+
+    /// Makes the flash ahead of the log blank up to `need_end`.
+    ///
+    /// Compaction erases only as far as it copies, and the half it copies into
+    /// has usually been used before, so past that point lie the records of an
+    /// older log. Programming flash can only clear bits: a record written there
+    /// without an erase becomes the AND of both, fails its CRC, and hides itself
+    /// and every later record from the next replay. Sectors found blank are not
+    /// erased again, which spares both the wait and the wear.
+    fn extend_blank(&mut self, need_end: u32) -> KResult<()> {
+        let dend = self.half_end(self.active_half);
+        while self.erased_end < need_end {
+            let o = self.erased_end;
+            let next = core::cmp::min(o + SEC, dend);
+            if !Self::is_blank(o, next)? {
+                flash::erase_sector(o)?;
+                crate::drivers::watchdog::feed();
+            }
+            self.erased_end = next;
+        }
+        Ok(())
+    }
+
+    /// Looks at what follows the log once replay has found its end.
+    fn inspect_tail(&mut self) -> KResult<()> {
+        let base = self.geom.half_off[self.active_half];
+        let used = self.cursor - base;
+        let sector_end = base + (used + SEC - 1) / SEC * SEC;
+        self.tail_dirty = !Self::is_blank(self.cursor, sector_end)?;
+        self.erased_end = if self.tail_dirty {
+            self.cursor
+        } else {
+            sector_end
+        };
+        Ok(())
+    }
+
     fn live_bytes(&self) -> u64 {
         let mut total = 0u64;
         for node in self.nodes.values() {
@@ -599,7 +669,13 @@ impl FsState {
 
     fn append(&mut self, rtype: RecType, payload: &[u8]) -> KResult<u32> {
         let need = record_total_len(payload.len()) as u32;
-        if self.cursor + need > self.half_end(self.active_half) || self.should_compact() {
+        // A dirty tail that mount could not compact away is retried here, and if
+        // it still fails the append fails: an error is better than a record that
+        // reads back as garbage and vanishes at the next boot.
+        if self.tail_dirty
+            || self.cursor + need > self.half_end(self.active_half)
+            || self.should_compact()
+        {
             self.compact()?;
             if self.cursor + need > self.half_end(self.active_half) {
                 return Err(KError::NoSpace);
@@ -607,7 +683,12 @@ impl FsState {
         }
         let rec = encode_record(rtype, self.next_seq, payload);
         let off = self.cursor;
-        flash::write(off, &rec)?;
+        self.extend_blank(Self::blank_need(off + need, self.half_end(self.active_half)))?;
+        if let Err(e) = flash::write(off, &rec) {
+            // Some of it may have been programmed.
+            self.tail_dirty = true;
+            return Err(e);
+        }
         self.cursor += rec.len() as u32;
         self.next_seq += 1;
         Ok(off)
@@ -644,7 +725,8 @@ impl FsState {
         // 3.9 MB destination half; erasing the whole half erased 4 MB to write
         // 1.6 MB and cost about three times the boot wait. Full aligned 64 KiB
         // blocks use the faster ROM block erase, with sector erases at the
-        // half's unaligned ends.
+        // half's unaligned ends. Past that the half still holds whatever an
+        // older log left there, which `extend_blank` clears ahead of `append`.
         let mut erased_end = dbase;
 
         let plan = self.build_plan();
@@ -680,7 +762,7 @@ impl FsState {
             if cur + rec.len() as u32 > dend {
                 return Err(KError::NoSpace);
             }
-            Self::erase_to(&mut erased_end, cur + rec.len() as u32, dend)?;
+            Self::erase_to(&mut erased_end, Self::blank_need(cur + rec.len() as u32, dend), dend)?;
             flash::write(cur, &rec)?;
             cur += rec.len() as u32;
             seq += 1;
@@ -692,7 +774,7 @@ impl FsState {
                     if cur + arec.len() as u32 > dend {
                         return Err(KError::NoSpace);
                     }
-                    Self::erase_to(&mut erased_end, cur + arec.len() as u32, dend)?;
+                    Self::erase_to(&mut erased_end, Self::blank_need(cur + arec.len() as u32, dend), dend)?;
                     flash::write(cur, &arec)?;
                     cur += arec.len() as u32;
                     seq += 1;
@@ -722,7 +804,7 @@ impl FsState {
                     if cur + rec.len() as u32 > dend {
                         return Err(KError::NoSpace);
                     }
-                    Self::erase_to(&mut erased_end, cur + rec.len() as u32, dend)?;
+                    Self::erase_to(&mut erased_end, Self::blank_need(cur + rec.len() as u32, dend), dend)?;
                     let data_flash = cur + HEADER_LEN as u32 + WRITE_DATA_OFF as u32;
                     flash::write(cur, &rec)?;
                     exts.push(Extent {
@@ -741,7 +823,7 @@ impl FsState {
                     if cur + rec.len() as u32 > dend {
                         return Err(KError::NoSpace);
                     }
-                    Self::erase_to(&mut erased_end, cur + rec.len() as u32, dend)?;
+                    Self::erase_to(&mut erased_end, Self::blank_need(cur + rec.len() as u32, dend), dend)?;
                     flash::write(cur, &rec)?;
                     cur += rec.len() as u32;
                     seq += 1;
@@ -770,6 +852,8 @@ impl FsState {
 
         self.active_half = dst;
         self.cursor = cur;
+        self.erased_end = erased_end;
+        self.tail_dirty = false;
         self.next_seq = seq;
         self.generation = new_gen;
         self.super_slot = new_slot;
@@ -1002,6 +1086,7 @@ impl FsState {
         };
         let mut st = FsState::empty(geom, active, chosen.generation, slot);
         st.replay(active)?;
+        st.inspect_tail()?;
         Ok(Some(st))
     }
 
@@ -1027,7 +1112,9 @@ impl FsState {
             active_half: 0,
         });
         flash::write(geom.super_off[0], &enc)?;
-        Ok(FsState::empty(geom, 0, 1, 0))
+        let mut st = FsState::empty(geom, 0, 1, 0);
+        st.erased_end = end;
+        Ok(st)
     }
 }
 
@@ -1260,7 +1347,11 @@ impl EspFs {
             Some(s) => s,
             None => FsState::format(geom)?,
         };
-        if st.should_compact() {
+        if st.tail_dirty {
+            // A write cut short by a reset, or a record programmed over old data.
+            crate::println!("[espfs] damaged record at the end of the log; compacting to repair");
+        }
+        if st.tail_dirty || st.should_compact() {
             if let Err(e) = st.compact() {
                 // A failed compaction leaves the old half intact; keep the
                 // mounted filesystem rather than dropping to ramfs.
