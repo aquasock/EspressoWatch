@@ -678,3 +678,33 @@ The espfs log now self-compacts at the threshold and the watch is monitored; the
 - User Test: PASS
 
 ---
+
+## 22 COMMIT Unreleased 2026-12-14T21:23:18-07:00
+
+#### Coming From:
+
+Unreleased 3f06092
+
+#### Purpose:
+
+Refresh the project documentation to match the current firmware state and take a verified full 16 MiB flash backup.
+
+#### Outcome:
+
+README.md was corrected against the live tree and recent cycles: the touch hardware row now names the CST9220/CST9217; the test count moved from 626 to 637; the userland count moved from 220 to 226 built and deployed binaries (the APPS list has 227 entries with `sdread` listed twice, so 226 unique binaries), updating every count occurrence, the build tree comments, and the sample boot output; the boot sequence numbering was fixed (PSRAM-Exec Verification is step 3) and the scheduler bring-up list now names `gnss` and `touch` and describes `heartbeat` as the watchdog feeder rather than a GPIO2 LED blinker; the known-issues section was revised so the BLE-bring-up fault is described as reduced but not eliminated (residual `IllegalInstruction` in `semphr_take` and `ble_try_turn_on_pll_track` during scan windows, unchanged with touch disabled) and the glass-edge note now says only the top status strip is unused; the command reference gained entries 213 through 226 for the previously undocumented binaries (`sdread`, `sdbench`, `netmon`, `rns`, `fbdraw`, `fbanim`, `ptytest`, `clock`, `sdprobe`, `button`, `lcd`, `led`, `haptic`, `touchpad`), and the touchpad sentence expanded. Reference record API-018's verification was revised to note the residual BLE fault observed on 2026-12-14. A full 16 MiB flash backup was read with `esptool --chip esp32s3 -p /dev/ttyACM1 -b 1500000 --before default_reset --after no_reset read_flash 0x0 0x1000000` to `backups/espressowatch-2026-12-14T2120.bin`, 16,777,216 bytes in 183.8 seconds at 730.1 kbit/s, sha256 `675ef71191eecf5355d278e1887b2e6d10abc6619abec5500b48f654e6bb6e26`; its app region at 0x20000 matched the flashed 2,916,080-byte image (`/tmp/espressowatch-autocompact5.img`, sha256 `af17f9d3eade614fff0c1c005a48cda35976874bc490a1fb67db793f45f41d8d`) byte for byte, its partition table at 0x8000 began with the `aa50` magic, and `.gitignore` excludes the file. No firmware was built, flashed, or user-tested in this documentation cycle. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry twenty-two of the rolled-over log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Documentation and backup are current; the next actionable work is wiring touch coordinates into the margin buttons and adding the top status strip. Remaining open work is unchanged: the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, the stale `rnsh` hash in older log entries, double-buffering if tearing shows up, touch hit-testing for the margin buttons, the cursor glyph on the panel, the top status strip, the residual intermittent BLE blob fault, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, and the README's untested-on-this-board items. The watch is still running the entry 21 image with the console up; the next hardware build follows TOL-001 and TOL-002 and flashes the app only at `0x20000` per TOL-006.
+
+#### Files Modified:
+
+- README.md
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---

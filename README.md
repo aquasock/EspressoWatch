@@ -54,7 +54,7 @@ All runtime output and shells are in **English**, identifying the system as **Es
 | Console | Native USB Serial/JTAG (`303a:1001`), no UART bridge fitted |
 | Display | CO5300 AMOLED 410x502, four-lane QSPI (SCLK 40, D0-D3 38/39/42/45, CS 41, RST 37, TE 6) |
 | Display window | 320x400 at origin 45,45; controller RAM is 22 columns left of the glass |
-| Touch | CST9217 at I2C `0x1A`, interrupt GPIO 12, reset via XL9555 P08 |
+| Touch | CST9220/CST9217 at I2C `0x1A`, interrupt GPIO 12, reset via XL9555 P08 |
 | Power | AXP2101 at I2C `0x34` — ALDO1 SD, ALDO2 display, ALDO3 LoRa, BLDO1 GNSS, BLDO2 speaker, DLDO1 NFC |
 | Expander | XL9555 at I2C `0x20` — P07 panel power, P06 haptics, P05 LoRa switch |
 | Haptics | DRV2605 at I2C `0x5A` — ERM vibration motor, rail on XL9555 P06 |
@@ -82,10 +82,10 @@ EspressoOS boots on a physical T-Watch Ultra, acquires an IP address over Wi-Fi,
 
 Everything below was exercised on the watch itself, not carried over from the board this port came from.
 
-- **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **626 host unit tests passing** across 11 harnesses (`python3 tools/tests/run_all.py`).
+- **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **637 host unit tests passing** across 11 harnesses (`python3 tools/tests/run_all.py`).
 - **Boot**: kernel initialisation, 128 KB SRAM heap plus 4194304 bytes (4 MB) of QUAD PSRAM added, and the full VFS mounted — espfs on `/`, ramfs on `/tmp`, `/run` and `/mnt`, procfs, sysfs, devfs and littlefs on `/mnt/lfs`.
 - **PSRAM Execution**: the instruction-bus window at `0x43800000` maps the reserved region and the boot selftest reports `code EXECUTED from PSRAM returned 42`; userland ELFs then load and run from that pool.
-- **Userland**: **220 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
+- **Userland**: **226 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
 - **Shells**: an interactive userland shell on the serial console and over SSH. Verified: `uname -a` reports `EspressoOS esp32s3 0.2.0-dev`, `ls /` lists the twelve root directories, and command output round-trips.
 - **Wi-Fi + TCP/IP**: `wifi scan` returns visible access points, `wifi connect` associates and DHCP assigns an address, and `netstat -l` then shows listeners.
 - **SSH-2.0 Server**: `SSH-2.0-EspressoOS_0.1` with curve25519-sha256, ssh-ed25519 and chacha20-poly1305@openssh.com. The Ed25519 host key is generated from the hardware TRNG on first boot and persisted to NVS. Public-key login from a host is verified against `/etc/authorized_keys`.
@@ -97,7 +97,7 @@ Everything below was exercised on the watch itself, not carried over from the bo
 - **Expander**: driver for the XL9555, which reads and writes the direction and latch registers for the port that switches panel power.
 - **Panel console**: seat0 draws Lumen text into the 320x400 framebuffer at one dot per pixel, 45x40, and presents once per redraw. Typed on a BLE keyboard (Rii K06) end to end. The watch pairs with it as soon as the link is up (LE legacy pairing, Just Works), bonds, and only then discovers the HID service and subscribes to every CCCD; after a reset it recognises the keyboard by its stored address and encrypts with the stored key. Measured 2026-12-13 with Wi-Fi up: first key 4.8 s after boot, Wi-Fi associated at 7.3 s, typing uninterrupted through association, and a keyboard switched off and on is back in about 10 s without re-pairing.
 - **Display**: the CO5300 AMOLED is driven over **SPI3** — opcode `0x32` and address `0x002C00` single-lane, then a four-lane pixel payload — from a 320x400 RGB565 framebuffer that lives in PSRAM. The payload now goes out by **DMA** in 16 KB chunks staged through internal DRAM (a direct DMA from PSRAM hangs on this board), so a full 250 KiB frame presents in **32–33 ms** (~30 fps), down from 43–44 ms through the old 64-byte FIFO loop and against seconds for the bit-banged bring-up that came before it. The same six bands, drawn from the framebuffer, appear in the correct order and position. The panel is written on demand and never on a timer. At bring-up the whole 410x502 glass is cleared to black once (`co5300::clear_panel`), and then `drivers::margins::paint` draws the three groups of rounded button outlines into the margins the framebuffer never writes, following TinyDesk's geometry: five violet (`0x58CB`) 2-pixel outlines with a 10-pixel corner radius down each side column and three across the bottom strip, filled with dark grey (`0x10A2`), rounded where a button faces the console and capped at the ends of each group. The three bottom-strip buttons are labelled "Next", "Enter" and "Quit" in Lumen at 2x scale, bright green (`0x07E0`), centred in their faces (raised a quarter of the label height), the left column's five buttons are labelled "ABCD" at 2x in the same green, rotated 90 degrees clockwise to read top to bottom, and the right column carries the arrow keys upright at 2x in the same green from top to bottom — blank, left, right, up, down — drawn from a custom arrow table (`font_symbol`) because Lumen's own arrows collapse at this cell size, with no touch functionality yet.
-- **Touch**: the CST9220/CST9217 controller at I2C `0x1A` is brought up and polled as `/dev/touch0`. Its reset line (XL9555 P08) is pulsed at boot; the driver identifies the part (`CST0x9220`, 410x502, fw `0x01000003`), reads the 15-byte report block at `0xD000` (acknowledging each with `0xD000 = 0xAB`), decodes `x = (b1 << 4) | (b3 >> 4)` and `y = (b2 << 4) | (b3 & 0x0F)` in panel coordinates, and infers a release when reports stop for 100 ms. GPIO 12 (the controller's INT line, open-drain with the pad's pull-up) gates the polling so the bus is only read when there is a report. A run over the serial console captured press/release pairs at (53,56), (355,43), (378,424), (45,446), (199,247) and a drag (268,373) to (310,383) with presses and releases counting 1..6. The `touchpad` command reads the status.
+- **Touch**: the CST9220/CST9217 controller at I2C `0x1A` is brought up and polled as `/dev/touch0`. Its reset line (XL9555 P08) is pulsed at boot; the driver identifies the part (`CST0x9220`, 410x502, fw `0x01000003`), reads the 15-byte report block at `0xD000` (acknowledging each with `0xD000 = 0xAB`), decodes `x = (b1 << 4) | (b3 >> 4)` and `y = (b2 << 4) | (b3 & 0x0F)` in panel coordinates, and infers a release when reports stop for 100 ms. GPIO 12 (the controller's INT line, open-drain with the pad's pull-up) gates the polling so the bus is only read when there is a report. A run over the serial console captured press/release pairs at (53,56), (355,43), (378,424), (45,446), (199,247) and a drag (268,373) to (310,383) with presses and releases counting 1..6. The `touchpad` command (`touchpad status|clear|last`) reads the driver state, clears counters, or decodes the last point.
 
 > **Verified on hardware (serial console):**
 > ```text
@@ -122,8 +122,8 @@ These are honest gaps, not feature gates. Each was observed here.
 - **One bonded keyboard, LE legacy pairing only.** `drivers::smp` pairs with Just Works and stores one bond (settings tag 2). A device that insists on LE Secure Connections is refused and carries on unencrypted; pairing the keyboard with another host invalidates the stored key, which is then dropped, and the keyboard needs its pairing button pressed once. `ble forget` drops the bond and the remembered keyboard address from the console and disconnects, so the watch returns to the state it was in before it ever paired; the name watch is left running, and a keyboard put back into pairing mode is found by name.
 - **A dropped keyboard waits for the paced scan.** With Wi-Fi up the watch scans 1 s in every 15 s, because scanning costs Wi-Fi airtime, so a reconnect takes up to about 16 s.
 - **The scheduler skips a tick that lands on an esp-wifi heap stack.** Esp-wifi runs parts of its own code on stacks this scheduler does not own. `__level_1_interrupt` now records the interrupted stack pointer before dispatching, and `tick` checks whether it lies inside any task stack; if it does not, the tick is counted in `sched_foreign_ticks` (in `/proc/stat` and `/proc/interrupts`) and the whole scheduler body is skipped, so nothing allocates on that stack and no reschedule is requested that `preempt_switch` would have to refuse. Sleepers use absolute tick deadlines, so the next tick on an owned stack catches up. On the watch after the change `sched_foreign_ticks` climbed from 124 to 403 over several minutes including a `wifi scan`, while `sched_deferred` stayed flat at its 8 boot-time deferrals and `sched_repaired` stayed 0. Before the change, measured over nine boots on 2026-12-13, `sched_deferred` ran zero to five per boot with every logged PC decoding into esp-wifi or the ESP-IDF blob; the `preempt_switch` foreign-stack guard remains as a backstop.
-- **Fixed: the intermittent BLE-bring-up fault.** The exception entry left PS.INTLEVEL at 1 for `__level_1_interrupt`, which let esp-wifi's level-2 timeslice timer and level-3 Software1 yield handler nest inside a kernel level-1 handler and switch esp-wifi's context while the kernel handler's windows were live on the interrupted stack. That produced intermittent faults in the BLE blob during bring-up: two in 20 hard-reset boots before masking (`LoadProhibited` in `r_lld_scan_frm_eof_isr_eco`, `IllegalInstruction` at `retw.n` in `semphr_take`). Masking inside the handler closed the body but not the assembly's pre-entry window, leaving one fault in 60 boots. The kernel now vendors `xtensa-lx-rt` 0.18.0 at `vendor/xtensa-lx-rt` (selected through `[patch.crates-io]`) with `.Level1Interrupt` entering at `PS.INTLEVEL` 15, and 60 of 60 hard-reset boots after that reached the shell with no fault.
-- **The edges of the glass are unused.** The 45–57 px strips around the framebuffer have no owner yet: the design calls for a clock on the top strip and touch buttons on the other three, painted in panel coordinates outside `fb0`, and none of it is built.
+- **The intermittent BLE-bring-up fault is reduced but not eliminated.** The exception entry left PS.INTLEVEL at 1 for `__level_1_interrupt`, which let esp-wifi's level-2 timeslice timer and level-3 Software1 yield handler nest inside a kernel level-1 handler and switch esp-wifi's context while the kernel handler's windows were live on the interrupted stack. That produced intermittent faults in the BLE blob during bring-up: two in 20 hard-reset boots before masking (`LoadProhibited` in `r_lld_scan_frm_eof_isr_eco`, `IllegalInstruction` at `retw.n` in `semphr_take`). Masking inside the handler closed the body but not the assembly's pre-entry window, leaving one fault in 60 boots. The kernel now vendors `xtensa-lx-rt` 0.18.0 at `vendor/xtensa-lx-rt` (selected through `[patch.crates-io]`) with `.Level1Interrupt` entering at `PS.INTLEVEL` 15, and 60 of 60 hard-reset boots after that reached the shell with no fault. Residual intermittent faults were still observed on 2026-12-14 during BLE scan windows (roughly one boot in five to ten), with `IllegalInstruction` in `semphr_take` and `ble_try_turn_on_pll_track`; disabling touch init and its task did not change them, so the touch driver is not the cause and the remaining fault is open.
+- **The top strip of the glass is unused.** The 45–57 px strips around the framebuffer now carry the side and bottom margin buttons painted into panel coordinates outside `fb0`, but the top status/clock strip has no owner yet.
 - **Touch is read but not yet wired to actions.** The CST9220 at `0x1A` is brought up as `/dev/touch0` and reports coordinates and press/release state, but nothing consumes the point yet: the margin buttons do not fire, and keyboard, serial and SSH remain the ways in.
 
 ### The panel console
@@ -144,20 +144,22 @@ Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
 
 1. **HAL Init**: `esp_hal::init` at max clock frequency (`CpuClock::max()`) with `quad-psram` selected, which is the mode this board's PSRAM is wired for; the octal feature does not find the part here.
 2. **PSRAM Carve-up**: 4 MB reserved at the PSRAM base for the userland executable slot pool (`psram_exec::set_data_base`). Remaining ~4 MB added to kernel heap (`mm::heap::add_psram`).
-6. **PSRAM-Exec Verification**: Instruction mapping (`map_instruction`) and `selftest()` execution, copying a `movi a2, 42 / ret` template into a slot, syncing caches, and asserting return value 42.
+3. **PSRAM-Exec Verification**: Instruction mapping (`map_instruction`) and `selftest()` execution, copying a `movi a2, 42 / ret` template into a slot, syncing caches, and asserting return value 42.
 4. **Core Driver Init**: Power management (`power`), UART (`uart`), interrupts (`arch::xtensa::interrupts::init`).
 5. **VFS Mounts**:
    - Mount `/dev` (devfs).
    - Mount root `/` from NOR flash (`EspFs::mount()`). Falls back to `ramfs` if EspFs is unformatted or corrupt.
    - Mount `/tmp` (ramfs, `0o1777`), `/run` (ramfs), `/proc` (procfs), `/sys` (sysfs), `/mnt` (ramfs), and `/mnt/lfs` (`LittleFs` on NOR flash).
 6. **PID 0 File Descriptor Table**: Seed `/dev/console` for standard streams (fd 0, 1, 2).
-7. **Userland Deployment**: `install_userland()` inspects all 220 compacted embedded binaries, deploys or updates `/bin/*` on EspFs, and creates canonical `/bin` symlinks (`[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`).
+7. **Userland Deployment**: `install_userland()` inspects all 226 compacted embedded binaries, deploys or updates `/bin/*` on EspFs, and creates canonical `/bin` symlinks (`[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`).
 8. **System Files & CoreDump Setup**: `coredump::init()` scans `0x00FF_0000` for persisted `ECDP` fault records, and `init_etc_files()` seeds `/etc/rc`, canonical LFS 13.1 configuration files (`/etc/nsswitch.conf`, `/etc/locale.conf`, `/etc/inputrc`, `/etc/services.conf`, `/etc/adjtime`, `/etc/timezone`, `/etc/protocols`, `/etc/services`, `/etc/tmpfiles.d/tmp.conf`), declarative `.service` units under `/etc/services.d/`, and FHS symlinks (`/var/run -> /run`, `/var/lock -> /run/lock`, `/etc/mtab -> /proc/self/mounts`). If `/etc/passwd` exists, the kernel logs a warning noting custom SSH credentials are active.
 9. **I2C and SPI Init**: Initialize `I2C0` and `SPI2`.
 10. **Scheduler & Supervisor Bring-up**: Task creation:
     - `idle` (TID 0): System idle task.
     - `init-sup`: Supervisor task spawning `/bin/init` (which runs `/bin/sh`).
-    - `heartbeat`: Blinks GPIO2 LED at 1 Hz as visual multitasking proof.
+    - `heartbeat`: Feeds the RTC watchdog and runs housekeeping every 500 ms; the RGB status LED is not fitted on this board.
+    - `gnss`: Drains the MIA-M10Q receiver on UART1 every 33 ms.
+    - `touch`: Polls the CST9220 when its INT line is asserted or a finger is down.
     - `net`: Network management task (`smoltcp` & Wi-Fi) with 24 KB stack.
 11. **SYSTIMER & Scheduler Launch**: SYSTIMER started at 100 Hz, transferring execution to `scheduler::run()`.
 
@@ -470,7 +472,7 @@ export RUSTC="$HOME/esp-rust/esp-os/bin/rustc"
 cargo build --release
 ```
 
-`kernel/build.rs` compiles all 220 userland binaries, extracts relocation fixup tables, compacts non-loadable ELF metadata (`compact_elf`), and embeds them into the kernel image. It shells out to `cargo` for each binary, which is why the `esp` toolchain's cargo must come first on `PATH` — the rustup shim resolves instead and the nested build fails with a missing `rust-src` manifest that reads as a dependency problem.
+`kernel/build.rs` compiles all 226 userland binaries, extracts relocation fixup tables, compacts non-loadable ELF metadata (`compact_elf`), and embeds them into the kernel image. It shells out to `cargo` for each binary, which is why the `esp` toolchain's cargo must come first on `PATH` — the rustup shim resolves instead and the nested build fails with a missing `rust-src` manifest that reads as a dependency problem.
 
 Then save an image and write it. The board's console is USB Serial/JTAG and esptool reaches it directly:
 
@@ -504,7 +506,7 @@ The following feature flags are available in `kernel/Cargo.toml`:
 #### Compiling with Custom Profiles:
 
 ```bash
-# Standard Production Build (Single-core ProCpu determinism, baseline memory protection, 220 ELFs):
+# Standard Production Build (Single-core ProCpu determinism, baseline memory protection, 226 ELFs):
 cargo run --release
 
 # Dual-Core SMP Multiprocessing:
@@ -530,7 +532,7 @@ cargo run --release --features "smp pms"
 ========================================
 [kernel] flash: 16 MB usable
 [kernel] / mounted on flash (espfs)
-[kernel] userland: 220 binaries installed/updated in EspFs
+[kernel] userland: 226 binaries installed/updated in EspFs
 [net] connecting to SSID '...'
 [net] associated with AP; negotiating DHCP...
 [net] IP = 192.168.2.146
@@ -544,7 +546,7 @@ esp32s3:~$
 
 ## 5. Complete Command Reference
 
-The system includes **220 userland binaries** in `/bin` (plus 6 canonical symlinks: `[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`) alongside shell built-in commands.
+The system includes **226 userland binaries** in `/bin` (plus 6 canonical symlinks: `[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`) alongside shell built-in commands.
 
 ### Userland Binaries (`/bin/*`)
 
@@ -760,6 +762,20 @@ The system includes **220 userland binaries** in `/bin` (plus 6 canonical symlin
 210. **`awk`**: Pattern scanning and field processing language supporting `-F`, `-v`, `BEGIN`/`END`, regex/relational guards, `$0..$NF`/`NR`/`NF`, arithmetic accumulators, and `print` (`awk [-F SEP] [-v VAR=VAL] 'PROGRAM' [FILE...]`).
 211. **`tui`**: Full-screen terminal UI demo built on `ratatui-core` and `ratatui-widgets` (Block and Paragraph widgets over manually computed rectangles; the activity bar is drawn cell-by-cell with block glyphs) with a custom ANSI backend over `libc::write`; switches to the alternate screen, takes raw input, selects with j/k or arrows, ticks an activity bar and exits on q (`tui`). Runs on the panel, over SSH and over rnsh.
 212. **`tuidemo`**: Widget and attribute showcase built on `ratatui-core` and `ratatui-widgets`: bordered `Block`/`Paragraph` panels, bold/dim/italic/underline/inverse/blink text, 16/256/RGB colour swatches, box and block glyphs, wide characters and an animated block-glyph bar; switches to the alternate screen, takes raw input and exits on q (`tuidemo`). Runs on the panel, over SSH and over rnsh.
+213. **`sdread`**: Diagnostic file reader that prints each read byte count and stops at the first error with its offset (`sdread FILE`).
+214. **`sdbench`**: Hashed microSD/FAT32 read-throughput benchmark (`sdbench PATH [CHUNK]`), reporting elapsed time and a data hash so early or repeated reads cannot inflate the number.
+215. **`netmon`**: Diagnostic sampler that prints `/proc/net/diag` at a fixed interval (`netmon`), used to see whether the net task is still advancing during a stall.
+216. **`rns`**: Reticulum node status and manual announce tool (`rns status|announce|allow ...`), printing identity and destination hashes separately.
+217. **`fbdraw`**: Reference client for the shared framebuffer using `embedded-graphics` primitives and text, then presenting the frame (`fbdraw`).
+218. **`fbanim`**: Framebuffer animation benchmark drawing a moving 32x32 block into the mapped PSRAM frame and presenting only its 32-row band (`fbanim [FRAMES]`, default 120).
+219. **`ptytest`**: End-to-end pseudoterminal probe covering line editing, `isatty`, and raw-mode behaviour through `/dev/ptmx` (`ptytest`).
+220. **`clock`**: Prints the current clock time in a box drawn with the panel font's block and box glyphs (`clock`).
+221. **`sdprobe`**: Userland microSD SPI bring-up probe speaking CMD0/CMD8/ACMD41 over `/dev/spi0` and `/dev/gpio` without the kernel driver or filesystem (`sdprobe`).
+222. **`button`**: Reads the onboard BOOT button through `/dev/btn0`, reporting the driver's press count and state (`button`).
+223. **`lcd`**: Panel bring-up utility for the `/dev/lcd0` node (`lcd info|...`); on this board the CO5300 drive lives behind the framebuffer path.
+224. **`led`**: Sets the WS2812B bead through `/dev/rgb0` (`led <RRGGBB>|status`); not initialised on this board because GPIO 38 is the panel's QSPI data lane.
+225. **`haptic`**: Drives the DRV2605 haptic amplifier through `/dev/haptic0` (`haptic tap|play N|stop|status`).
+226. **`touchpad`**: Queries the CST9220 touch controller through `/dev/touch0` (`touchpad status|clear|last`), reporting chip info, counters and the last decoded point.
 
 ---
 
@@ -819,7 +835,7 @@ EspressoOS/
 │   └── config.toml          # Xtensa target config and espflash runner setup
 ├── bootloader/              # Second-stage bootloader skeleton (future phase)
 ├── kernel/                  # EspressoOS Kernel crate
-│   ├── build.rs             # Build script: compiles & compacts 220 userland ELFs + ESPF fixup tables
+│   ├── build.rs             # Build script: compiles & compacts 226 userland ELFs + ESPF fixup tables
 │   ├── src/
 │   │   ├── arch/xtensa/     # Context switch, ISR vectors, and SYSTIMER driver
 │   │   ├── drivers/         # Drivers: gpio, uart, i2c, spi, crypto, flash, settings, power, ble (ble_hci, att, smp), wifi, ssh
@@ -836,9 +852,9 @@ EspressoOS/
 │   │   ├── prelude.rs       # Memory layout, system constants, and prelude imports
 │   │   └── session.rs       # Session channels (UART / SSH)
 │   └── Cargo.toml
-├── tools/                   # Partition generation tools and test scripts (261 host unit tests)
+├── tools/                   # Partition generation tools and test scripts (637 host unit tests)
 ├── userland/                # no_std userland workspace (executes from PSRAM)
-│   ├── apps/src/bin/        # Source code for 220 userland binaries (/bin/*)
+│   ├── apps/src/bin/        # Source code for 226 userland binaries (/bin/*)
 │   ├── libc/                # Userland base library: _start, syscall wrappers, allocator
 │   └── Cargo.toml
 ├── Cargo.lock               # Cargo workspace lockfile
