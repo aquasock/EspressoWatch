@@ -12,6 +12,7 @@ pub mod device;
 pub mod fb;
 pub mod flash;
 pub mod font;
+pub mod frame_sender;
 pub mod font_box;
 pub mod font_lumen;
 pub mod font_symbol;

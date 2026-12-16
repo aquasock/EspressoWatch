@@ -803,6 +803,8 @@ fn release_resources(pid: Pid, slot: Option<crate::mm::psram_exec::SlotIndex>) {
     if let Some(s) = slot {
         crate::mm::psram_exec::slot_free(s);
     }
+    // Before the heap: the sender may be reading a frame out of it.
+    crate::drivers::frame_sender::release(pid);
     crate::mm::user_heap::free_all(pid);
     crate::vfs::cleanup_process_fds(pid);
     crate::drivers::wifi::emu_process_exit(pid);

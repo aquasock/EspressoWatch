@@ -109,6 +109,24 @@ impl Scheduler {
 
 static SCHED: Mutex<Option<Scheduler>> = Mutex::new(None);
 
+impl Scheduler {
+    /// Whether a ready task on core 0 has a higher priority than the running
+    /// one. The tick asks, so such a task waits at most one tick even if the
+    /// interrupt that announced it landed on an esp-wifi stack, where no switch
+    /// is possible.
+    fn outranked(&self) -> bool {
+        let running = match self.tasks.get(&self.current) {
+            Some(t) => t.priority,
+            None => return false,
+        };
+        self.ready.iter().any(|tid| {
+            self.tasks
+                .get(tid)
+                .map_or(false, |t| t.priority > running && t.affinity != Some(1))
+        })
+    }
+}
+
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 static NEED_RESCHED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
@@ -149,6 +167,20 @@ pub fn set_need_resched() {
 pub fn set_need_resched_core(core: usize) {
     if core < 2 {
         NEED_RESCHED[core].store(true, Ordering::Relaxed);
+    }
+}
+
+/// Makes core 0 reschedule now instead of at its next 10 ms tick.
+///
+/// Waking a task only marks it ready. From core 0 the request is taken on the
+/// way out of the current trap or at the next interrupt; from core 1 it needs
+/// an interrupt, and the one `quiesce` owns does nothing when no hold is asked
+/// for.
+pub fn resched_core0() {
+    set_need_resched_core(0);
+    #[cfg(feature = "smp")]
+    if core_id() != 0 {
+        crate::arch::xtensa::quiesce::interrupt_core0();
     }
 }
 
@@ -464,7 +496,8 @@ pub fn tick() {
         if *remaining > 0 {
             *remaining -= 1;
         }
-        Some((*remaining == 0, on_idle))
+        let expired = *remaining == 0;
+        Some((expired || s.outranked(), on_idle))
     });
 
     let (expired, on_idle) = match state {
@@ -635,6 +668,8 @@ pub const EVENT_SCAN: u32 = 0;
 pub const EVENT_TOUCH: u32 = 1;
 /// The panel session has new output or a decoded key waiting for its task.
 pub const EVENT_PANEL: u32 = 2;
+/// A client has handed a frame to the frame sender.
+pub const EVENT_FRAME: u32 = 3;
 const EVENT_COUNT: usize = 4;
 
 struct EventState {

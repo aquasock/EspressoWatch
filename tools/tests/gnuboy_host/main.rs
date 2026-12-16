@@ -1,10 +1,11 @@
 //! Runs generated Game Boy programs on the real emulator core and checks the
-//! value and flags every arithmetic, rotate, shift and bit instruction leaves.
+//! value and flags every arithmetic, rotate, shift and bit instruction leaves,
+//! and the pictures it draws.
 //!
 //! The expected results are written out here from the documented instruction
-//! set, not taken from the core.
+//! set and display hardware, not taken from the core.
 
-use gnuboy_core::{Gnuboy, HwType, VideoFormat};
+use gnuboy_core::{new_palettes, Frame, Gnuboy, HwType, VideoFormat};
 
 const Z: u8 = 0x80;
 const N: u8 = 0x40;
@@ -86,7 +87,7 @@ fn run(body: &[u8]) -> Vec<(u8, u8)> {
     rom[0x149] = 0x02; // 8 KiB of it
     rom[0x150..0x150 + code.len()].copy_from_slice(&code);
 
-    let mut gb = Box::new(Gnuboy::new(VideoFormat::Rgb565Le, 44100));
+    let mut gb = Box::new(Gnuboy::new(VideoFormat::Rgb565Le, 44100, new_palettes()));
     gb.set_hwtype(HwType::Dmg);
     gb.load_rom(rom).expect("load");
     gb.reset(true);
@@ -111,8 +112,235 @@ fn check(name: &str, got: Vec<(u8, u8)>, want: impl Fn(u8) -> (u8, u8)) -> u32 {
     (bad != 0) as u32
 }
 
+struct Rng(u32);
+
+impl Rng {
+    fn next(&mut self) -> u8 {
+        self.0 = self.0.wrapping_mul(1103515245).wrapping_add(12345);
+        (self.0 >> 16) as u8
+    }
+}
+
+/// Everything the display hardware needs for a still picture.
+struct Scene {
+    vram: Vec<u8>, // two 8 KiB banks
+    oam: Vec<u8>,
+    palettes: Vec<u8>, // background, then object; 64 bytes each
+    lcdc: u8,
+    scy: u8,
+    scx: u8,
+    wy: u8,
+    wx: u8,
+}
+
+impl Scene {
+    fn random(rng: &mut Rng) -> Self {
+        let mut vram: Vec<u8> = (0..0x4000).map(|_| rng.next()).collect();
+        // Blank some tile lines, or sprites would never show what is under them.
+        for line in vram.chunks_mut(2) {
+            if rng.next() & 3 == 0 {
+                line.fill(0);
+            }
+        }
+        let mut oam: Vec<u8> = (0..160).map(|_| rng.next()).collect();
+        for (i, b) in oam.iter_mut().enumerate() {
+            match i & 3 {
+                0 => *b %= 165,
+                1 => *b %= 176,
+                _ => {}
+            }
+        }
+        Scene {
+            vram,
+            oam,
+            palettes: (0..128).map(|_| rng.next()).collect(),
+            lcdc: 0x81 | rng.next() & 0x7E,
+            scy: rng.next(),
+            scx: rng.next(),
+            wy: rng.next() % 160,
+            wx: rng.next() % 175,
+        }
+    }
+
+    /// A cartridge that loads the scene, turns the LCD on and runs `tail`.
+    fn rom(&self, tail: &[u8]) -> Vec<u8> {
+        let ldh = |reg: u8, v: u8| [0x3E, v, 0xE0, reg];
+        let mut code = vec![0xF3];
+        code.extend(ldh(0x40, 0));
+        for bank in 0..2u8 {
+            code.extend(ldh(0x4F, bank));
+            // LD HL,source; LD DE,0x8000; then copy until D is 0xA0
+            code.extend([0x21, 0x00, 0x40 + 0x20 * bank, 0x11, 0x00, 0x80]);
+            code.extend([0x2A, 0x12, 0x13, 0x7A, 0xFE, 0xA0, 0x20, 0xF8]);
+        }
+        // LD HL,0x1000; LD DE,0xFE00; LD B,160; copy
+        code.extend([0x21, 0x00, 0x10, 0x11, 0x00, 0xFE, 0x06, 160]);
+        code.extend([0x2A, 0x12, 0x13, 0x05, 0x20, 0xFA]);
+        for index in [0x68u8, 0x6A] {
+            code.extend(ldh(index, 0x80));
+            // LD B,64; LD A,(HL+); LDH (data),A; DEC B; JR NZ
+            code.extend([0x06, 64, 0x2A, 0xE0, index + 1, 0x05, 0x20, 0xFA]);
+        }
+        for (reg, v) in [(0x42, self.scy), (0x43, self.scx), (0x4A, self.wy), (0x4B, self.wx),
+                         (0x40, self.lcdc)] {
+            code.extend(ldh(reg, v));
+        }
+        code.extend(tail);
+
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+        rom[0x143] = 0x80; // CGB
+        rom[0x150..0x150 + code.len()].copy_from_slice(&code);
+        rom[0x1000..0x10A0].copy_from_slice(&self.oam);
+        rom[0x10A0..0x1120].copy_from_slice(&self.palettes);
+        rom[0x4000..].copy_from_slice(&self.vram);
+        rom
+    }
+
+    /// The tile's colour number at (x, y) with CGB attributes `attr`.
+    fn tile(&self, at: usize, attr: u8, x: usize, y: usize, height: usize) -> u8 {
+        let y = if attr & 0x40 != 0 { height - 1 - y } else { y };
+        let bit = if attr & 0x20 != 0 { x } else { 7 - x };
+        let at = at + y * 2 + if attr & 0x08 != 0 { 0x2000 } else { 0 };
+        (self.vram[at] >> bit & 1) | (self.vram[at + 1] >> bit & 1) << 1
+    }
+
+    /// One pixel, worked out alone from the hardware's documented rules.
+    fn pixel(&self, x: usize, y: usize) -> u16 {
+        let (wx, wy) = (self.wx as i32 - 7, self.wy as usize);
+        let window = self.lcdc & 0x20 != 0 && y >= wy && wy < 144 && x as i32 >= wx;
+        let (map, tx, ty) = if window {
+            (self.lcdc & 0x40, (x as i32 - wx) as usize, y - wy)
+        } else {
+            (self.lcdc & 0x08, (x + self.scx as usize) & 255, (y + self.scy as usize) & 255)
+        };
+        let cell = if map != 0 { 0x1C00 } else { 0x1800 } + (ty / 8) * 32 + tx / 8;
+        let (number, attr) = (self.vram[cell], self.vram[cell + 0x2000]);
+        let at = if self.lcdc & 0x10 != 0 {
+            number as usize * 16
+        } else {
+            (0x1000 + number as i8 as i32 * 16) as usize
+        };
+        let back = self.tile(at, attr, tx & 7, ty & 7, 8);
+        let mut colour = (attr & 7) as usize * 4 + back as usize;
+
+        if self.lcdc & 0x02 != 0 {
+            let height = if self.lcdc & 0x04 != 0 { 16 } else { 8 };
+            let row = |o: &[u8]| y as i32 + 16 - o[0] as i32;
+            let on_line = self.oam.chunks(4).filter(|o| (0..height).contains(&row(o))).take(10);
+            for o in on_line {
+                let column = x as i32 + 8 - o[1] as i32;
+                if !(0..8).contains(&column) {
+                    continue;
+                }
+                let number = if height == 16 { o[2] & 0xFE } else { o[2] } as usize;
+                let front = self.tile(number * 16, o[3], column as usize, row(o) as usize,
+                                      height as usize);
+                if front == 0 {
+                    continue;
+                }
+                // On the hardware the first opaque sprite takes the pixel even
+                // if the background then covers it. gnuboy, in C as here, lets
+                // the next sprite show instead.
+                if back == 0 || (o[3] | attr) & 0x80 == 0 {
+                    colour = 32 + (o[3] & 7) as usize * 4 + front as usize;
+                    break;
+                }
+            }
+        }
+        let c = self.palettes[colour * 2] as u16 | (self.palettes[colour * 2 + 1] as u16) << 8;
+        (c & 0x1F) << 11 | (c >> 5 & 0x1F) << 6 | (c >> 10 & 0x1F)
+    }
+}
+
+fn boot(rom: Vec<u8>) -> Box<Gnuboy> {
+    let mut gb = Box::new(Gnuboy::new(VideoFormat::Rgb565Le, 44100, new_palettes()));
+    gb.set_hwtype(HwType::Cgb);
+    gb.load_rom(rom).expect("load");
+    gb.reset(true);
+    gb
+}
+
+/// Random still pictures, against `Scene::pixel`.
+fn pictures() -> u32 {
+    let mut rng = Rng(1);
+    let mut failed = 0;
+    for n in 0..300 {
+        let scene = Scene::random(&mut rng);
+        let mut gb = boot(scene.rom(&[0x18, 0xFE])); // JR self
+        for _ in 0..24 {
+            gb.run_frame(true);
+        }
+        let wrong: Vec<_> = (0..144 * 160)
+            .map(|i| (i % 160, i / 160))
+            .filter(|&(x, y)| gb.frame().colour(x, y) != scene.pixel(x, y))
+            .collect();
+        if !wrong.is_empty() {
+            failed += 1;
+            if failed < 4 {
+                eprintln!("scene {n}: {} pixels differ, first {:?}; lcdc {:02x} scx {} scy {} wx {} wy {}",
+                          wrong.len(), wrong[0], scene.lcdc, scene.scx, scene.scy, scene.wx, scene.wy);
+            }
+        }
+    }
+    failed
+}
+
+/// The picture must not depend on whether the caller swaps buffers. The program
+/// scrolls, rewrites a colour and switches the LCD off and on at all moments, so
+/// frames are drawn in part, twice over or not at all.
+fn two_buffers() -> u32 {
+    let mut rng = Rng(2);
+    let (mut failed, mut partial, mut empty) = (0, 0, 0);
+    for n in 0..40u8 {
+        let scene = Scene::random(&mut rng);
+        let period = 20 + n;
+        let tail = [
+            0xF0, 0x43, 0x3C, 0xE0, 0x43, // SCX += 1
+            0xE0, 0x69, // write it to the palette too
+            0x0E, period, // LD C,period
+            0x06, 0x00, 0x05, 0x20, 0xFD, // LD B,0; DEC B; JR NZ
+            0x0D, 0x20, 0xF8, // DEC C; JR NZ, to LD B
+            0xF0, 0x40, 0xEE, 0x80, 0xE0, 0x40, // LCDC ^= 0x80
+            0x18, 0xE7, // JR to the start
+        ];
+        let rom = scene.rom(&tail);
+        let (mut one, mut two) = (boot(rom.clone()), boot(rom));
+        let mut shown = Frame::new(new_palettes());
+        for f in 0..600 {
+            one.run_frame(true);
+            two.run_frame(true);
+            let before: Vec<u8> = shown.pixels.clone();
+            if two.finish_frame(&shown) {
+                two.swap_frame(&mut shown);
+                partial += (before[143 * 160..] == shown.pixels[143 * 160..]) as u32;
+            } else {
+                empty += 1;
+            }
+            if (0..144 * 160).any(|i| {
+                one.frame().colour(i % 160, i / 160) != shown.colour(i % 160, i / 160)
+            }) {
+                eprintln!("program {n}: frame {f} depends on the number of buffers");
+                failed += 1;
+                break;
+            }
+        }
+    }
+    // Without these the program is not testing what it is for.
+    if partial == 0 || empty == 0 {
+        eprintln!("only whole frames were drawn");
+        failed += 1;
+    }
+    failed
+}
+
 fn main() {
     let which = std::env::args().nth(1).unwrap_or_default();
+    match which.as_str() {
+        "pictures" => std::process::exit((pictures() != 0) as i32),
+        "two_buffers" => std::process::exit((two_buffers() != 0) as i32),
+        _ => {}
+    }
     let mut failed = 0;
     for carry in [false, true] {
         // SCF sets carry and clears N and H; CCF then clears it. Z is set by

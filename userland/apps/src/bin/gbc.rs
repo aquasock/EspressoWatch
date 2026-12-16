@@ -3,9 +3,10 @@
 
 //! `gbc` — Game Boy / Game Boy Color emulator on the watch.
 //!
-//! Runs the vendored Rust gnuboy core in userland, maps the 160x144 frame 2x
-//! into the shared framebuffer (320x288, top-aligned), presents it as one band,
-//! and samples `/dev/touch0` for on-screen controls.
+//! Runs the vendored Rust gnuboy core in userland, hands each 160x144 frame to
+//! the kernel's frame sender, which draws it 2x (320x288, top-aligned), and
+//! samples `/dev/touch0` for on-screen controls. There are two frame buffers:
+//! the sender reads one while the emulator renders into the other.
 
 extern crate alloc;
 
@@ -13,27 +14,43 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use gnuboy_core::{Gnuboy, HwType, VideoFormat};
+use gnuboy_core::{new_palettes, Frame, Gnuboy, HwType, VideoFormat};
 use libc::{
-    arg, close, gettimeofday, ioctl, open, prefer_internal_heap, read, seek, sleep_ms, timeval,
-    uptime_ms, write, O_RDONLY,
+    arg, close, cycles, ioctl, open, prefer_internal_heap, read, seek, sleep_ms,
+    uptime_ms, write, CYCLES_PER_US, O_RDONLY,
 };
 
 const FBIO_GET_VSCREENINFO: u32 = 0x4600;
 const FBIO_CLEAR: u32 = 0x4601;
 const FBIO_PRESENT: u32 = 0x4604;
 const FBIO_MAP: u32 = 0x4607;
-const FBIO_PRESENT_SCALED: u32 = 0x4609;
+const FBIO_SUBMIT_INDEXED: u32 = 0x460A;
+const FBIO_SEND_STATS: u32 = 0x460B;
+const EBUSY: isize = 16;
 const WLAN_EMU_MODE: u32 = 5;
 
 #[repr(C)]
-struct FbScaled {
-    src: u32,
+struct FbIndexed {
+    pixels: u32,
+    rows: u32,
+    palettes: u32,
+    palette_count: u32,
     width: u32,
     height: u32,
     x: u32,
     y: u32,
     scale: u32,
+}
+
+/// `frame_sender::SendStats` in the kernel.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct SendStats {
+    sent: u32,
+    failed: u32,
+    send_us: u32,
+    send_max_us: u32,
+    wake_max_us: u32,
 }
 
 #[repr(C)]
@@ -75,16 +92,32 @@ impl Fb {
     fn height(&self) -> usize { self.height }
     fn clear(&self) { let _ = ioctl(self.fd, FBIO_CLEAR, 0); }
     fn present(&self) { let _ = ioctl(self.fd, FBIO_PRESENT, 0); }
-    fn present_scaled(&self, src: *const u16, w: usize, h: usize, x: usize, y: usize, scale: usize) {
-        let req = FbScaled {
-            src: src as u32,
-            width: w as u32,
-            height: h as u32,
+    /// Hands a frame to the sender, waiting while the previous one is still
+    /// going out. On success the previous frame's buffer is free.
+    fn submit(&self, frame: &Frame, x: usize, y: usize) -> bool {
+        let req = FbIndexed {
+            pixels: frame.pixels.as_ptr() as u32,
+            rows: frame.row_palette.as_ptr() as u32,
+            palettes: frame.palettes.as_ptr() as u32,
+            palette_count: frame.palettes.len() as u32,
+            width: GB_W as u32,
+            height: GB_H as u32,
             x: x as u32,
             y: y as u32,
-            scale: scale as u32,
+            scale: SCALE as u32,
         };
-        let _ = ioctl(self.fd, FBIO_PRESENT_SCALED, &req as *const FbScaled as usize);
+        loop {
+            let r = ioctl(self.fd, FBIO_SUBMIT_INDEXED, &req as *const FbIndexed as usize);
+            if r != -EBUSY {
+                return r >= 0;
+            }
+            pause();
+        }
+    }
+    fn send_stats(&self) -> SendStats {
+        let mut st = SendStats::default();
+        let _ = ioctl(self.fd, FBIO_SEND_STATS, &mut st as *mut SendStats as usize);
+        st
     }
 }
 
@@ -224,12 +257,12 @@ fn out_line(label: &str, a: u32, mid: &str, b: u32, tail: &str) {
     out_num(b);
     out(tail);
 }
-fn now_us() -> u32 {
-    let mut tv = timeval { tv_sec: 0, tv_usec: 0 };
-    gettimeofday(&mut tv);
-    (tv.tv_sec as u32)
-        .wrapping_mul(1_000_000)
-        .wrapping_add(tv.tv_usec as u32)
+
+/// A few microseconds off the bus between two polls.
+fn pause() {
+    for _ in 0..200 {
+        core::hint::spin_loop();
+    }
 }
 
 const GB_W: usize = 160;
@@ -237,7 +270,11 @@ const GB_H: usize = 144;
 const SCALE: usize = 2;
 const DST_W: usize = GB_W * SCALE;
 const DST_H: usize = GB_H * SCALE;
-const TARGET_FPS: usize = 60;
+/// One Game Boy frame in CPU cycles: 70224 clocks at 4194304 Hz, or 16.743 ms,
+/// which is 59.73 frames per second.
+const FRAME_CYCLES: u32 = (70_224u64 * CYCLES_PER_US as u64 * 1_000_000 / 4_194_304) as u32;
+/// Further behind than this, the schedule restarts instead of catching up.
+const RESYNC_US: i32 = 100_000;
 
 fn poll_touch(fd: i32) -> u8 {
     if fd < 0 {
@@ -336,8 +373,13 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         0
     };
 
-    // gnuboy's hot state (wram, vram, frame, struct) is far faster in internal
-    // SRAM than in PSRAM; the 1 MiB ROM and cart RAM still fall back to PSRAM.
+    // Allocated before the switch below, to leave the internal pool for pixels.
+    let palettes = new_palettes();
+    let spare_palettes = new_palettes();
+
+    // gnuboy's hot state (wram, vram, both frames' pixels, struct) is far faster
+    // in internal SRAM than in PSRAM, and fills the pool. The 1 MiB ROM and cart
+    // RAM still fall back to PSRAM.
     prefer_internal_heap();
 
     let load_start = uptime_ms();
@@ -347,7 +389,8 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     };
     out_line("gbc: loaded ", rom.len() as u32, " bytes in ", (uptime_ms() - load_start) as u32, " ms\n");
 
-    let mut gb = Box::new(Gnuboy::new(VideoFormat::Rgb565Be, 44100));
+    let mut gb = Box::new(Gnuboy::new(VideoFormat::Rgb565Be, 44100, palettes));
+    let mut spare = Frame::new(spare_palettes);
     gb.set_hwtype(HwType::Cgb);
     gb.set_palette(35);
     match gb.load_rom(rom) {
@@ -399,43 +442,82 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     }
 
     let start = uptime_ms();
+    let sent_before = fb.send_stats();
+    let mut last = sent_before;
     let mut frames: u32 = 0;
-    let mut touch_us: u32 = 0;
+    let mut submitted: u32 = 0;
+    // Frames in which the game rendered nothing, so the picture stays.
+    let mut unchanged: u32 = 0;
+    // Frames that were not ready by the end of their slot.
+    let mut late: u32 = 0;
     let mut emu_us: u32 = 0;
-    let mut present_us: u32 = 0;
+    let mut emu_max: u32 = 0;
+    let mut wait_us: u32 = 0;
+    let mut due = cycles().wrapping_add(FRAME_CYCLES);
 
     loop {
-        let t0 = now_us();
         gb.set_pad(poll_touch(touch_fd));
-        let t1 = now_us();
+        let t0 = cycles();
         gb.run_frame(true);
-        let t2 = now_us();
-        fb.present_scaled(gb.frame().as_ptr(), GB_W, GB_H, x0, y0, SCALE);
-        let t4 = now_us();
+        let t1 = cycles();
+        if gb.finish_frame(&spare) {
+            if !fb.submit(gb.frame(), x0, y0) {
+                out("gbc: frame sender refused a frame\n");
+                break;
+            }
+            gb.swap_frame(&mut spare);
+            submitted += 1;
+        } else {
+            unchanged += 1;
+        }
+        let t2 = cycles();
         frames += 1;
 
-        touch_us = touch_us.wrapping_add(t1.wrapping_sub(t0));
-        emu_us = emu_us.wrapping_add(t2.wrapping_sub(t1));
-        present_us = present_us.wrapping_add(t4.wrapping_sub(t2));
+        let emu = t1.wrapping_sub(t0) / CYCLES_PER_US;
+        emu_us = emu_us.wrapping_add(emu);
+        emu_max = emu_max.max(emu);
+        wait_us = wait_us.wrapping_add(t2.wrapping_sub(t1) / CYCLES_PER_US);
 
         if frames % 120 == 0 {
-            out_line("gbc: f=", frames, " emu_us=", emu_us, "\n");
-            out_line("gbc: pres_us=", present_us, " touch_us=", touch_us, "\n");
-            touch_us = 0;
+            let now = fb.send_stats();
+            out_line("gbc: f=", frames, " emu_us=", emu_us, "");
+            out_line(" emu_max=", emu_max, " wait_us=", wait_us, "\n");
+            out_line("gbc: sent=", now.sent.wrapping_sub(last.sent),
+                " send_us=", now.send_us.wrapping_sub(last.send_us), "");
+            out_line(" late=", late, " unchanged=", unchanged, "\n");
+            last = now;
             emu_us = 0;
-            present_us = 0;
+            emu_max = 0;
+            wait_us = 0;
         }
 
         if max_frames != 0 && frames >= max_frames {
             break;
         }
 
-        // Pace to 60 Hz with millisecond granularity.
-        let target = start + ((frames as usize) * 1000) / TARGET_FPS;
-        let now = uptime_ms();
-        if target > now {
-            sleep_ms(target - now);
+        // Pace to the Game Boy's own rate. The tick behind `sleep_ms` is 10 ms,
+        // more than is left, and this process has its core to itself, so it waits
+        // on the cycle counter.
+        let left = due.wrapping_sub(cycles()) as i32 / CYCLES_PER_US as i32;
+        if left < 0 {
+            late += 1;
         }
+        if left < -RESYNC_US {
+            due = cycles();
+        }
+        while due.wrapping_sub(cycles()) as i32 > 0 {
+            core::hint::spin_loop();
+        }
+        due = due.wrapping_add(FRAME_CYCLES);
+    }
+
+    // The last frame may still be going out.
+    let mut tries = 0;
+    let mut end = fb.send_stats();
+    while end.sent.wrapping_sub(sent_before.sent) < submitted && tries < 10 {
+        sleep_ms(10);
+        tries += 1;
+        end = fb.send_stats();
     }
 
     if emu_fd >= 0 {
@@ -444,5 +526,9 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     }
     let elapsed = uptime_ms().saturating_sub(start);
     out_line("gbc: done ", frames, " frames in ", elapsed as u32, " ms\n");
+    out_line("gbc: submitted ", submitted, ", shown ", end.sent.wrapping_sub(sent_before.sent), "");
+    out_line(", failed ", end.failed.wrapping_sub(sent_before.failed), ", unchanged ", unchanged, "");
+    out_line(", late ", late, ", longest send ", end.send_max_us, "");
+    out_line(" us, longest wake ", end.wake_max_us, " us, dropped ", submitted.saturating_sub(end.sent.wrapping_sub(sent_before.sent)), "\n");
     0
 }

@@ -3,12 +3,12 @@
 //! The kernel's 128 KiB internal heap is consumed by esp-wifi's capability
 //! allocations, and generic allocations land in PSRAM because that region is
 //! registered first. Userland that keeps a large, frequently touched working
-//! set (the Game Boy emulator's wram, vram, frame and state) can instead ask
+//! set (the Game Boy emulator's wram, vram, frames and state) can instead ask
 //! for this pool through the internal-placement form of the `Heap` syscall.
 //!
 //! It is a bump arena over two static regions: 52 KiB in `.dram2_uninit`, an
 //! otherwise unused internal-DRAM section, and 48 KiB in `.bss`, which leaves
-//! the boot stack above 33 KiB. Chunks are handed out 16-byte aligned and
+//! the boot stack about 25 KiB. Chunks are handed out 16-byte aligned and
 //! zeroed. Individual chunks are not freed; when the last process holding pool
 //! chunks exits the arena resets to the start. The same internal-DRAM section
 //! also holds one 16 KiB task-stack slot for the Game Boy emulator, whose stack
@@ -43,7 +43,7 @@ static mut STACK_SLOT: PoolBuf<STACK_SLOT_SIZE> = PoolBuf([0; STACK_SLOT_SIZE]);
 static STACK_IN_USE: Mutex<bool> = Mutex::new(false);
 
 /// The remainder of the pool; in `.bss` and therefore internal DRAM. Sized so
-/// the main boot stack still has about 33 KiB, above the 16 KiB task stacks.
+/// the main boot stack still has about 25 KiB, above the 16 KiB task stacks.
 static mut POOL_BSS: PoolBuf<BSS_SIZE> = PoolBuf([0; BSS_SIZE]);
 
 static OFFSET: Mutex<usize> = Mutex::new(0);

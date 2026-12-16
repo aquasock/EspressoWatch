@@ -533,6 +533,22 @@ pub struct timeval {
     pub tv_usec: i32,
 }
 
+/// CPU clock cycles in a microsecond, for [`cycles`].
+pub const CYCLES_PER_US: u32 = 240;
+
+/// The CPU's free-running cycle counter. It wraps every 17.9 s.
+///
+/// Reading it is one instruction, against about 100 us for a clock system call
+/// made from a program busy enough to have pushed the kernel out of the cache.
+/// Each core has its own, so only a program that stays on one core can compare
+/// two readings.
+#[inline(always)]
+pub fn cycles() -> u32 {
+    let n: u32;
+    unsafe { core::arch::asm!("rsr.ccount {0}", out(reg) n, options(nomem, nostack)) };
+    n
+}
+
 pub fn gettimeofday(tv: &mut timeval) -> isize {
     unsafe { syscall(23, tv as *mut timeval as usize, 0, 0, 0, 0, 0) }
 }
@@ -895,7 +911,8 @@ pub fn heap_alloc_internal(size: usize) -> isize {
 /// allocations and large blocks such as cartridge images fall back to PSRAM.
 static mut PREFER_INTERNAL: bool = false;
 
-/// Asks the process allocator to try internal SRAM for new chunks first.
+/// Asks the process allocator to try internal SRAM first from now on, even when
+/// a free PSRAM block would fit.
 pub fn prefer_internal_heap() {
     unsafe { PREFER_INTERNAL = true; }
 }
@@ -945,20 +962,18 @@ impl HeapAllocator {
     /// block is free and already linked.
     unsafe fn grow(&self, need: usize) -> *mut HeapBlock {
         let base = (need + HEAP_HDR + HEAP_ALIGN - 1) & !(HEAP_ALIGN - 1);
-        let mut want = if base > HEAP_GROW_MIN { base } else { HEAP_GROW_MIN };
-        let mut p = -1isize;
-        if PREFER_INTERNAL {
-            // Exact-size request: internal chunks have no slack to give away
-            // to the 32 KiB grow minimum, and a block that does not fit simply
-            // falls through to the PSRAM heap below.
-            p = heap_alloc_internal(base);
-            if p > 0 {
-                want = base;
-            }
-        }
-        if p <= 0 {
-            p = heap_alloc(want);
-        }
+        let want = if base > HEAP_GROW_MIN { base } else { HEAP_GROW_MIN };
+        self.link(heap_alloc(want), want)
+    }
+
+    /// Requests a chunk of internal SRAM, of exactly the size needed: there is
+    /// none to give away to the 32 KiB minimum.
+    unsafe fn grow_internal(&self, need: usize) -> *mut HeapBlock {
+        let want = (need + HEAP_HDR + HEAP_ALIGN - 1) & !(HEAP_ALIGN - 1);
+        self.link(heap_alloc_internal(want), want)
+    }
+
+    unsafe fn link(&self, p: isize, want: usize) -> *mut HeapBlock {
         if p <= 0 {
             return core::ptr::null_mut();
         }
@@ -991,17 +1006,19 @@ unsafe impl GlobalAlloc for HeapAllocator {
         }
         let need = (layout.size().max(1) + HEAP_ALIGN - 1) & !(HEAP_ALIGN - 1);
 
-        let mut cur = *self.head.get();
-        while !cur.is_null() {
-            if !(*cur).used && (*cur).size >= need {
-                self.carve(cur, need);
-                (*cur).used = true;
-                return (cur as *mut u8).add(HEAP_HDR);
-            }
-            cur = (*cur).next;
+        let mut block = core::ptr::null_mut();
+        if PREFER_INTERNAL {
+            block = self.grow_internal(need);
         }
-
-        let block = self.grow(need);
+        if block.is_null() {
+            block = *self.head.get();
+            while !block.is_null() && ((*block).used || (*block).size < need) {
+                block = (*block).next;
+            }
+        }
+        if block.is_null() {
+            block = self.grow(need);
+        }
         if block.is_null() {
             return core::ptr::null_mut();
         }

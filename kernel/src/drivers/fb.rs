@@ -70,6 +70,13 @@ pub const FBIO_PRESENT_BAND: u32 = 0x4608;
 /// Presents an integer-scaled RGB565 image straight from a user buffer:
 /// `arg` points to an `FbScaled`, bypassing the PSRAM framebuffer.
 pub const FBIO_PRESENT_SCALED: u32 = 0x4609;
+/// Hands an `FbIndexed` image to the frame sender and returns without waiting
+/// for the panel. `Busy` means the previous image is still going out; success
+/// means that one's buffer is free again, and this one must be left unchanged
+/// until a later call succeeds.
+pub const FBIO_SUBMIT_INDEXED: u32 = 0x460A;
+/// Writes a `frame_sender::SendStats` to the caller's pointer.
+pub const FBIO_SEND_STATS: u32 = 0x460B;
 
 /// Argument for `FBIO_PRESENT_SCALED`.
 ///
@@ -80,6 +87,26 @@ pub const FBIO_PRESENT_SCALED: u32 = 0x4609;
 #[derive(Clone, Copy)]
 pub struct FbScaled {
     pub src: u32,
+    pub width: u32,
+    pub height: u32,
+    pub x: u32,
+    pub y: u32,
+    pub scale: u32,
+}
+
+/// Argument for `FBIO_SUBMIT_INDEXED`.
+///
+/// `pixels` points to `width * height` one-byte colour numbers, `rows` to
+/// `height` bytes that each choose a palette for that row, and `palettes` to
+/// `palette_count` palettes of 64 RGB565 colours with the high byte first. The
+/// image is drawn like `FbScaled`'s.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FbIndexed {
+    pub pixels: u32,
+    pub rows: u32,
+    pub palettes: u32,
+    pub palette_count: u32,
     pub width: u32,
     pub height: u32,
     pub x: u32,
@@ -542,6 +569,63 @@ pub fn is_ready() -> bool {
 
 // ---- /dev/fb0 -------------------------------------------------------------
 
+use crate::drivers::co5300::{Pixels, Scaled, PALETTE_LEN};
+
+/// Reads and checks the `FbScaled` at `arg`, including that the caller owns the
+/// whole source image.
+fn scaled_from_user(arg: usize) -> KResult<Scaled> {
+    crate::syscall::handler::validate_user(arg, core::mem::size_of::<FbScaled>())?;
+    if arg & 3 != 0 {
+        return Err(KError::InvalidArgument);
+    }
+    let req = unsafe { core::ptr::read_volatile(arg as *const FbScaled) };
+    let img = Scaled {
+        src: Pixels::Direct(req.src as *const u16),
+        sw: req.width as usize,
+        sh: req.height as usize,
+        scale: req.scale as usize,
+        x: req.x as usize,
+        y: req.y as usize,
+    };
+    if !img.fits() || (req.src & 1) != 0 {
+        return Err(KError::InvalidArgument);
+    }
+    crate::syscall::handler::validate_user(req.src as usize, img.sw * img.sh * 2)?;
+    Ok(img)
+}
+
+/// As `scaled_from_user`, for the `FbIndexed` at `arg`.
+fn indexed_from_user(arg: usize) -> KResult<Scaled> {
+    use crate::syscall::handler::validate_user;
+    validate_user(arg, core::mem::size_of::<FbIndexed>())?;
+    if arg & 3 != 0 {
+        return Err(KError::InvalidArgument);
+    }
+    let req = unsafe { core::ptr::read_volatile(arg as *const FbIndexed) };
+    let count = req.palette_count as usize;
+    let img = Scaled {
+        src: Pixels::Indexed {
+            pixels: req.pixels as *const u8,
+            rows: req.rows as *const u8,
+            palettes: req.palettes as *const u16,
+            count,
+        },
+        sw: req.width as usize,
+        sh: req.height as usize,
+        scale: req.scale as usize,
+        x: req.x as usize,
+        y: req.y as usize,
+    };
+    // A row chooses its palette with one byte.
+    if !img.fits() || count == 0 || count > 256 || (req.palettes & 1) != 0 {
+        return Err(KError::InvalidArgument);
+    }
+    validate_user(req.pixels as usize, img.sw * img.sh)?;
+    validate_user(req.rows as usize, img.sh)?;
+    validate_user(req.palettes as usize, count * PALETTE_LEN * 2)?;
+    Ok(img)
+}
+
 struct FramebufferDevice;
 
 impl Device for FramebufferDevice {
@@ -613,38 +697,28 @@ impl Device for FramebufferDevice {
                 Ok(0)
             }
             FBIO_PRESENT_SCALED => {
-                crate::syscall::handler::validate_user(arg, core::mem::size_of::<FbScaled>())?;
-                let req = unsafe { core::ptr::read_volatile(arg as *const FbScaled) };
-                let sw = req.width as usize;
-                let sh = req.height as usize;
-                let scale = req.scale as usize;
-                let x = req.x as usize;
-                let y = req.y as usize;
-                if sw == 0 || sh == 0 || scale == 0 {
-                    return Err(KError::InvalidArgument);
-                }
-                let dw = sw.checked_mul(scale).ok_or(KError::InvalidArgument)?;
-                let dh = sh.checked_mul(scale).ok_or(KError::InvalidArgument)?;
-                if dw > FB_WIDTH || dh > FB_HEIGHT
-                    || x.checked_add(dw).map_or(true, |e| e > FB_WIDTH)
-                    || y.checked_add(dh).map_or(true, |e| e > FB_HEIGHT)
-                {
-                    return Err(KError::InvalidArgument);
-                }
-                let bytes = sw
-                    .checked_mul(sh)
-                    .and_then(|n| n.checked_mul(2))
-                    .ok_or(KError::InvalidArgument)?;
-                if (req.src as usize) & 1 != 0 {
-                    return Err(KError::InvalidArgument);
-                }
-                crate::syscall::handler::validate_user(req.src as usize, bytes)?;
-                let src = unsafe {
-                    core::slice::from_raw_parts(req.src as *const u16, sw * sh)
-                };
-                crate::drivers::co5300::present_scaled(src, sw, sh, scale, x, y)
+                let img = scaled_from_user(arg)?;
+                // SAFETY: validated above, and the caller waits in this call.
+                unsafe { crate::drivers::co5300::present_scaled(&img) }
                     .map_err(|_| KError::IoError)?;
                 bump_generation();
+                Ok(0)
+            }
+            FBIO_SUBMIT_INDEXED => {
+                let pid = crate::scheduler::process::get_current_pid()
+                    .ok_or(KError::PermissionDenied)?;
+                let img = indexed_from_user(arg)?;
+                crate::drivers::frame_sender::submit(pid, img)?;
+                bump_generation();
+                Ok(0)
+            }
+            FBIO_SEND_STATS => {
+                use crate::drivers::frame_sender::{stats, SendStats};
+                crate::syscall::handler::validate_user(arg, core::mem::size_of::<SendStats>())?;
+                if arg & 3 != 0 {
+                    return Err(KError::InvalidArgument);
+                }
+                unsafe { core::ptr::write_volatile(arg as *mut SendStats, stats()) };
                 Ok(0)
             }
             FBIO_MAP => {

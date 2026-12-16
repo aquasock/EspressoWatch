@@ -33,10 +33,12 @@ use esp_hal::delay::Delay;
 use esp_hal::dma::{DmaDescriptor, DmaError, DmaTxBuf, DmaTxBuffer, EmptyBuf};
 use esp_hal::gpio::Output;
 use esp_hal::peripherals::SPI3;
-use esp_hal::spi::master::{Address, Command, Config, Spi, SpiDma};
+use esp_hal::spi::master::{Address, Command, Config, Spi, SpiDma, SpiDmaTransfer};
 use esp_hal::spi::DataMode;
 use esp_hal::time::RateExtU32;
 use esp_hal::Blocking;
+
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::xtensa::sync::Mutex;
 
@@ -75,19 +77,21 @@ const ADDR_RAMWR: u32 = 0x002C_00;
 ///
 /// The maximum single GDMA transfer is 32736 bytes, and the engine reads each
 /// chunk after it has been staged into DRAM (internal SRAM): a direct DMA from
-/// the PSRAM framebuffer hangs on this board. 32000 bytes divides a full
-/// 320x400 frame (256000 bytes) into exactly eight transfers instead of
-/// sixteen, halving the per-transfer setup and wait overhead.
-const DMA_CHUNK: usize = 32_000;
+/// the PSRAM framebuffer hangs on this board. 25600 bytes divides a full
+/// 320x400 frame (256000 bytes) into ten transfers, and each half holds ten
+/// rows of a 160-pixel image drawn at 2x. It was 32000 until the code that fills
+/// it moved into the same memory.
+const DMA_CHUNK: usize = 25_600;
 
 /// Enough descriptors for one `DMA_CHUNK` buffer. A descriptor covers at most
-/// 4095 bytes for a transmit buffer, so 32000 bytes need 8; the rest is margin.
+/// 4095 bytes for a transmit buffer, so 25600 bytes need 7; the rest is margin.
 const DMA_TX_DESCS_LEN: usize = 10;
 
-/// Descriptor storage for the transmit DMA buffer, in internal DRAM as GDMA
-/// requires.
-static mut DMA_TX_DESCS: [DmaDescriptor; DMA_TX_DESCS_LEN] =
-    [DmaDescriptor::EMPTY; DMA_TX_DESCS_LEN];
+/// Descriptor storage for the transmit DMA buffers, in internal DRAM as GDMA
+/// requires. Two sets, because `stream_scaled` prepares one transfer while the
+/// other is still on the wire.
+static mut DMA_TX_DESCS: [[DmaDescriptor; DMA_TX_DESCS_LEN]; 2] =
+    [[DmaDescriptor::EMPTY; DMA_TX_DESCS_LEN]; 2];
 
 /// Scratch for register payloads, which live in flash or on the stack and so
 /// cannot be pointed at a DMA engine.
@@ -142,19 +146,166 @@ static BUS: Mutex<Option<SpiDma<'static, Blocking>>> = Mutex::new(None);
 static CS: Mutex<Option<Output<'static>>> = Mutex::new(None);
 static RST: Mutex<Option<Output<'static>>> = Mutex::new(None);
 
+/// Set once `init` has claimed the bus. `BUS` itself cannot answer that: it is
+/// also empty while the frame sender is streaming.
+static READY: AtomicBool = AtomicBool::new(false);
+
+/// How long [`with_panel`] waits for a frame that is being streamed. A frame
+/// takes about 5 ms, so running out means the sender has stopped.
+const PANEL_WAIT_US: u64 = 100_000;
+
 /// Builds a DMA transmit buffer over `len` bytes at `ptr`.
 ///
-/// The descriptor array is a single static block reused under the BUS lock:
-/// only one transfer is ever in flight, and `DmaTxBuf::new` reinitialises the
+/// `set` picks the descriptor array. A set must not be reused while the
+/// transfer built from it is still running; `DmaTxBuf::new` reinitialises the
 /// descriptors each time.
-fn dma_tx_buf_raw(ptr: *mut u8, len: usize) -> Result<DmaTxBuf, esp_hal::spi::Error> {
+#[link_section = ".rwtext"]
+fn dma_tx_buf_raw(
+    ptr: *mut u8,
+    len: usize,
+    set: usize,
+) -> Result<DmaTxBuf, esp_hal::spi::Error> {
     unsafe {
         let descs = core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(DMA_TX_DESCS) as *mut DmaDescriptor,
+            (core::ptr::addr_of_mut!(DMA_TX_DESCS) as *mut DmaDescriptor)
+                .add((set & 1) * DMA_TX_DESCS_LEN),
             DMA_TX_DESCS_LEN,
         );
         let buf = core::slice::from_raw_parts_mut(ptr, len);
         DmaTxBuf::new(descs, buf).map_err(|e| esp_hal::spi::Error::from(DmaError::from(e)))
+    }
+}
+
+/// Exclusive use of the panel bus, the staging buffer and the descriptors.
+///
+/// Holding one across a window write and the pixels that fill it is what keeps
+/// the two together. The window lives in the controller, so a second user that
+/// got in between would send the first one's pixels somewhere else.
+struct Panel {
+    bus: Option<SpiDma<'static, Blocking>>,
+}
+
+impl Panel {
+    /// One blocking half-duplex transfer.
+    fn transfer(
+        &mut self,
+        data_mode: DataMode,
+        cmd: Command,
+        addr: Address,
+        len: usize,
+        tx: impl DmaTxBuffer,
+    ) -> Result<(), esp_hal::spi::Error> {
+        let bus = match self.bus.take() {
+            Some(b) => b,
+            None => return Err(esp_hal::spi::Error::Unknown),
+        };
+        match dma_half_duplex(bus, data_mode, cmd, addr, 0, len, tx) {
+            Ok(b) => {
+                self.bus = Some(b);
+                Ok(())
+            }
+            Err((e, b)) => {
+                self.bus = Some(b);
+                Err(e)
+            }
+        }
+    }
+
+    /// See [`reg_write`].
+    fn reg_write(&mut self, reg: u8, data: &[u8]) -> Result<(), esp_hal::spi::Error> {
+        // Register payloads come from flash or the stack, which DMA cannot
+        // read; copy them into a static DRAM scratch buffer first.
+        let len = core::cmp::min(data.len(), REG_BUF_LEN);
+        let ptr = core::ptr::addr_of_mut!(REG_BUF) as *mut u8;
+        for (i, &b) in data.iter().take(len).enumerate() {
+            unsafe { *ptr.add(i) = b };
+        }
+        let cmd = Command::_8Bit(CMD_WRITE, DataMode::Single);
+        let addr = Address::_24Bit((reg as u32) << 8, DataMode::Single);
+        let tx = dma_tx_buf_raw(ptr, len, 0)?;
+        cs_low();
+        let r = self.transfer(DataMode::Single, cmd, addr, len, tx);
+        cs_high();
+        r
+    }
+
+    /// Sets the addressable window, in visible-glass coordinates.
+    fn set_window(&mut self, x: u16, y: u16, w: u16, h: u16) -> Result<(), esp_hal::spi::Error> {
+        self.set_window_ctrl(x + PANEL_COL_OFFSET, y, w, h)
+    }
+
+    /// Sets the addressable window, in controller RAM columns.
+    ///
+    /// The controller addresses 432 columns while the glass is only 410 wide and
+    /// starts at column 22, so a caller that wants to spend a sacrificial column
+    /// off the left edge of the glass -- the panel drops the first row and column
+    /// of each window -- can name a column below `PANEL_COL_OFFSET` directly.
+    fn set_window_ctrl(
+        &mut self,
+        x: u16,
+        y: u16,
+        w: u16,
+        h: u16,
+    ) -> Result<(), esp_hal::spi::Error> {
+        let x1 = x + w - 1;
+        let y1 = y + h - 1;
+        self.reg_write(0x2A, &[(x >> 8) as u8, x as u8, (x1 >> 8) as u8, x1 as u8])?;
+        self.reg_write(0x2B, &[(y >> 8) as u8, y as u8, (y1 >> 8) as u8, y1 as u8])
+    }
+
+    /// Sends the first `n` staged bytes into the current window.
+    ///
+    /// The command and address ride on the first pixel chunk instead of a
+    /// separate zero-length transfer. The caller keeps chip select low across
+    /// all chunks, so the controller sees one continuous stream.
+    fn send_stage(&mut self, n: usize, first: bool) -> Result<(), esp_hal::spi::Error> {
+        let (cmd, addr) = pixel_header(first);
+        let tx = dma_tx_buf_raw(core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8, n, 0)?;
+        self.transfer(DataMode::Quad, cmd, addr, n, tx)
+    }
+}
+
+/// The framing of a pixel transfer: opcode and address on the first, nothing on
+/// the continuations.
+fn pixel_header(first: bool) -> (Command, Address) {
+    if first {
+        (
+            Command::_8Bit(CMD_PIXELS, DataMode::Single),
+            Address::_24Bit(ADDR_RAMWR, DataMode::Single),
+        )
+    } else {
+        (Command::None, Address::None)
+    }
+}
+
+/// Runs `f` with the panel, holding the bus lock with interrupts masked.
+///
+/// The frame sender takes the bus out of `BUS` and streams with interrupts
+/// enabled, so an empty slot means a frame is on its way. It outranks every
+/// other task on its core and never sleeps mid-frame, so only the other core
+/// can find the slot empty, and waiting here cannot hold the sender up.
+fn with_panel(
+    f: impl FnOnce(&mut Panel) -> Result<(), esp_hal::spi::Error>,
+) -> Result<(), esp_hal::spi::Error> {
+    if !READY.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let start = esp_hal::time::now();
+    loop {
+        {
+            let mut guard = BUS.lock();
+            if let Some(bus) = guard.take() {
+                let mut panel = Panel { bus: Some(bus) };
+                let r = f(&mut panel);
+                *guard = panel.bus;
+                return r;
+            }
+        }
+        if (esp_hal::time::now() - start).to_micros() > PANEL_WAIT_US {
+            return Err(esp_hal::spi::Error::Unknown);
+        }
+        crate::arch::xtensa::quiesce::poll();
+        core::hint::spin_loop();
     }
 }
 
@@ -226,6 +377,7 @@ where
     *CS.lock() = Some(Output::new(cs, esp_hal::gpio::Level::High));
     *RST.lock() = Some(Output::new(rst, esp_hal::gpio::Level::High));
     *BUS.lock() = Some(spi);
+    READY.store(true, Ordering::Release);
     Ok(())
 }
 
@@ -257,41 +409,7 @@ fn cs_low() {
 /// With quad command and address the panel received no valid command at all,
 /// which is why it never started scanning and why every write still "worked".
 fn reg_write(reg: u8, data: &[u8]) -> Result<(), esp_hal::spi::Error> {
-    let cmd = Command::_8Bit(CMD_WRITE, DataMode::Single);
-    let addr = Address::_24Bit((reg as u32) << 8, DataMode::Single);
-
-    let mut guard = BUS.lock();
-    let mut bus = match guard.take() {
-        Some(b) => b,
-        None => return Ok(()),
-    };
-
-    // Register payloads come from flash or the stack, which DMA cannot read; copy
-    // them into a static DRAM scratch buffer first.
-    let len = core::cmp::min(data.len(), REG_BUF_LEN);
-    let ptr = core::ptr::addr_of_mut!(REG_BUF) as *mut u8;
-    for (i, &b) in data.iter().take(len).enumerate() {
-        unsafe { *ptr.add(i) = b };
-    }
-
-    let mut err: Option<esp_hal::spi::Error> = None;
-    cs_low();
-    match dma_tx_buf_raw(ptr, len) {
-        Ok(tx) => match dma_half_duplex(bus, DataMode::Single, cmd, addr, 0, len, tx) {
-            Ok(b) => bus = b,
-            Err((e, b)) => {
-                bus = b;
-                err = Some(e);
-            }
-        },
-        Err(e) => err = Some(e),
-    }
-    cs_high();
-    *guard = Some(bus);
-    match err {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+    with_panel(|p| p.reg_write(reg, data))
 }
 
 /// Drives the reset pulse the controller expects.
@@ -355,26 +473,6 @@ pub fn bring_up() -> Result<(), esp_hal::spi::Error> {
     }
     reg_write(0x51, &[0xFF])?;
     Ok(())
-}
-
-/// Sets the addressable window, in visible-glass coordinates.
-fn set_window(x: u16, y: u16, w: u16, h: u16) -> Result<(), esp_hal::spi::Error> {
-    set_window_ctrl(x + PANEL_COL_OFFSET, y, w, h)
-}
-
-/// Sets the addressable window, in controller RAM columns.
-///
-/// The controller addresses 432 columns while the glass is only 410 wide and
-/// starts at column 22, so a caller that wants to spend a sacrificial column
-/// off the left edge of the glass -- the panel drops the first row and column
-/// of each window -- can name a column below `PANEL_COL_OFFSET` directly.
-fn set_window_ctrl(x: u16, y: u16, w: u16, h: u16) -> Result<(), esp_hal::spi::Error> {
-    let x0 = x;
-    let x1 = x0 + w - 1;
-    let y0 = y;
-    let y1 = y0 + h - 1;
-    reg_write(0x2A, &[(x0 >> 8) as u8, x0 as u8, (x1 >> 8) as u8, x1 as u8])?;
-    reg_write(0x2B, &[(y0 >> 8) as u8, y0 as u8, (y1 >> 8) as u8, y1 as u8])
 }
 
 /// Puts the controller into memory-write mode.
@@ -518,147 +616,241 @@ pub fn present_band(buf: &mut [u8], y: usize, h: usize) -> Result<(), esp_hal::s
     let want = h * row_bytes;
 
     // Window once for the band being sent, in controller coordinates.
-    set_window(ORIGIN_X, ORIGIN_Y + y as u16, DRAW_W, h as u16)?;
-    push_pixels(want, &buf[start..start + want])
+    with_panel(|p| {
+        p.set_window(ORIGIN_X, ORIGIN_Y + y as u16, DRAW_W, h as u16)?;
+        push_pixels(p, want, &buf[start..start + want])
+    })
 }
 
-/// Streams an integer-scaled `sw` x `sh` RGB565 image (high byte first) into
-/// the framebuffer rectangle at `(x, y)`.
+/// Colours in one palette of an indexed image.
+pub const PALETTE_LEN: usize = 64;
+
+/// Where an image's colours come from. Each is a native u16 with the two RGB565
+/// bytes already in panel order.
+#[derive(Clone, Copy)]
+pub enum Pixels {
+    /// `sw * sh` colours.
+    Direct(*const u16),
+    /// `sw * sh` one-byte palette numbers, `sh` one-byte palette choices, and
+    /// `count` palettes of [`PALETTE_LEN`] colours.
+    ///
+    /// The numbers belong to a user process that is still running, so they are
+    /// bounded where they are used rather than when they are handed over.
+    Indexed { pixels: *const u8, rows: *const u8, palettes: *const u16, count: usize },
+}
+
+/// An integer-scaled image to draw, in framebuffer coordinates.
+#[derive(Clone, Copy)]
+pub struct Scaled {
+    pub src: Pixels,
+    pub sw: usize,
+    pub sh: usize,
+    pub scale: usize,
+    pub x: usize,
+    pub y: usize,
+}
+
+impl Scaled {
+    /// Whether the scaled image is non-empty, lies inside the framebuffer and
+    /// has rows short enough to stage.
+    pub fn fits(&self) -> bool {
+        let inside = |n: usize, at: usize, max: usize| {
+            n.checked_mul(self.scale)
+                .and_then(|d| d.checked_add(at))
+                .map_or(false, |end| end <= max)
+        };
+        self.sw != 0
+            && self.sh != 0
+            && self.scale != 0
+            && inside(self.sw, self.x, DRAW_W as usize)
+            && inside(self.sh, self.y, DRAW_H as usize)
+            && self.rows_per_half() != 0
+    }
+
+    /// Whole source rows, with their vertical copies, that fit half the stage.
+    fn rows_per_half(&self) -> usize {
+        STAGE_HALF / (self.sw * self.scale * 2 * self.scale)
+    }
+}
+
+/// Half of `PIXEL_STAGE`, rounded down to a whole word.
+const STAGE_HALF: usize = (DMA_CHUNK / 2) & !3;
+
+/// Draws a scaled image and returns when it is on the glass.
 ///
-/// The image is expanded straight from `src` into the internal staging buffer
-/// one DMA chunk at a time: unlike `present_band` this never touches the PSRAM
-/// framebuffer, so a full-screen client such as an emulator saves both the
-/// PSRAM write and the PSRAM-to-DRAM staging copy. `src` holds one native u16
-/// per pixel with the two RGB565 bytes already in panel order.
-pub fn present_scaled(
-    src: &[u16],
-    sw: usize,
-    sh: usize,
-    scale: usize,
-    x: usize,
-    y: usize,
-) -> Result<(), esp_hal::spi::Error> {
-    if sw == 0 || sh == 0 || scale == 0 || src.len() < sw * sh {
+/// # Safety
+/// Everything `img.src` points to must stay readable until this returns.
+pub unsafe fn present_scaled(img: &Scaled) -> Result<(), esp_hal::spi::Error> {
+    if !img.fits() {
         return Ok(());
     }
-    let dw = sw * scale;
-    let dh = sh * scale;
-    if dw > DRAW_W as usize || dh > DRAW_H as usize {
-        return Ok(());
-    }
-    if x + dw > DRAW_W as usize || y + dh > DRAW_H as usize {
-        return Ok(());
-    }
-    let row_bytes = dw * 2;
-    // A chunk must hold whole source rows and their vertically scaled copies,
-    // otherwise a source row would have to be read from PSRAM twice.
-    let src_rows_per_chunk = DMA_CHUNK / (row_bytes * scale);
-    if src_rows_per_chunk == 0 {
-        return Ok(());
-    }
+    with_panel(|p| stream_scaled(p, img))
+}
 
-    set_window(ORIGIN_X + x as u16, ORIGIN_Y + y as u16, dw as u16, dh as u16)?;
+/// Draws a scaled image with interrupts left enabled.
+///
+/// Only the frame sender may call this. It empties `BUS` for the whole frame,
+/// and `with_panel` depends on the caller outranking every other task on its
+/// core and not sleeping.
+///
+/// # Safety
+/// As for [`present_scaled`].
+pub unsafe fn send_scaled(img: &Scaled) -> Result<(), esp_hal::spi::Error> {
+    if !img.fits() {
+        return Ok(());
+    }
+    let bus = BUS.lock().take();
+    if bus.is_none() {
+        return Err(esp_hal::spi::Error::Unknown);
+    }
+    let mut panel = Panel { bus };
+    let r = stream_scaled(&mut panel, img);
+    *BUS.lock() = panel.bus;
+    r
+}
 
-    let mut guard = BUS.lock();
-    let mut bus = match guard.take() {
-        Some(b) => b,
-        None => return Ok(()),
-    };
-    let mut err: Option<esp_hal::spi::Error> = None;
+/// Expands the image straight from `src` into one half of the staging buffer
+/// while the other half is on the wire. Unlike `present_band` this never
+/// touches the PSRAM framebuffer, so a full-screen client such as an emulator
+/// saves both the PSRAM write and the PSRAM-to-DRAM staging copy.
+///
+/// In RAM with the SPI driver it calls: running from flash it pushed the
+/// emulator's code out of the instruction cache the two cores share.
+#[inline(never)]
+#[link_section = ".rwtext"]
+unsafe fn stream_scaled(panel: &mut Panel, img: &Scaled) -> Result<(), esp_hal::spi::Error> {
+    let row_bytes = img.sw * img.scale * 2;
+    let per_half = img.rows_per_half();
+
+    panel.set_window(
+        ORIGIN_X + img.x as u16,
+        ORIGIN_Y + img.y as u16,
+        (img.sw * img.scale) as u16,
+        (img.sh * img.scale) as u16,
+    )?;
+
     cs_low();
-
-    let stage_base = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
+    // The bus is in `panel`, or in the transfer that is using it.
+    let mut on_wire: Option<SpiDmaTransfer<'static, Blocking, DmaTxBuf>> = None;
+    let mut result = Ok(());
     let mut sy = 0usize;
-    let mut first = true;
-    while err.is_none() && sy < sh {
-        // BUS is held with interrupts masked for the whole frame. Answering here
+    let mut half = 0usize;
+    while result.is_ok() && sy < img.sh {
+        // `present_scaled` runs this with interrupts masked. Answering here
         // keeps the other core's flash access from waiting more than a chunk.
         crate::arch::xtensa::quiesce::poll();
-        let ns = core::cmp::min(src_rows_per_chunk, sh - sy);
-        let nbytes = ns * scale * row_bytes;
 
-        unsafe {
-            for k in 0..ns {
-                let s = src.as_ptr().add((sy + k) * sw);
-                if scale == 2 {
-                    let d0 = stage_base.add(k * 2 * row_bytes);
-                    let d1 = d0.add(row_bytes);
-                    if (sw & 1) == 0 && ((s as usize) & 3) == 0 && (row_bytes & 3) == 0 {
-                        let s32 = s as *const u32;
-                        let d0w = d0 as *mut u32;
-                        let d1w = d1 as *mut u32;
-                        let pairs = sw / 2;
-                        let mut i = 0usize;
-                        while i < pairs {
-                            let pair = core::ptr::read(s32.add(i));
-                            let p0 = (pair & 0xFFFF) as u32;
-                            let p1 = (pair >> 16) as u32;
-                            let w0 = p0 | (p0 << 16);
-                            let w1 = p1 | (p1 << 16);
-                            // Both vertically doubled rows are written in the
-                            // same pass; the previous form wrote the first row
-                            // and then read it back to copy into the second.
-                            core::ptr::write(d0w.add(i * 2), w0);
-                            core::ptr::write(d0w.add(i * 2 + 1), w1);
-                            core::ptr::write(d1w.add(i * 2), w0);
-                            core::ptr::write(d1w.add(i * 2 + 1), w1);
-                            i += 1;
-                        }
-                    } else {
-                        let d0h = d0 as *mut u16;
-                        let d1h = d1 as *mut u16;
-                        let mut i = 0usize;
-                        while i < sw {
-                            let p = core::ptr::read(s.add(i));
-                            core::ptr::write(d0h.add(i * 2), p);
-                            core::ptr::write(d0h.add(i * 2 + 1), p);
-                            core::ptr::write(d1h.add(i * 2), p);
-                            core::ptr::write(d1h.add(i * 2 + 1), p);
-                            i += 1;
-                        }
+        let rows = core::cmp::min(per_half, img.sh - sy);
+        let stage = (core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8).add(half * STAGE_HALF);
+        expand_rows(img, sy, rows, stage);
+
+        if let Some(t) = on_wire.take() {
+            panel.bus = Some(t.wait().0);
+        }
+        let n = rows * img.scale * row_bytes;
+        let (cmd, addr) = pixel_header(sy == 0);
+        result = match (dma_tx_buf_raw(stage, n, half), panel.bus.take()) {
+            (Ok(tx), Some(bus)) => {
+                match bus.half_duplex_write(DataMode::Quad, cmd, addr, 0, n, tx) {
+                    Ok(t) => {
+                        on_wire = Some(t);
+                        Ok(())
                     }
-                } else {
-                    for vy in 0..scale {
-                        let d = stage_base.add((k * scale + vy) * row_bytes) as *mut u16;
-                        let mut dx = 0usize;
-                        while dx < dw {
-                            let p = core::ptr::read_volatile(s.add(dx / scale));
-                            core::ptr::write_volatile(d.add(dx), p);
-                            dx += 1;
-                        }
+                    Err((e, bus, _)) => {
+                        panel.bus = Some(bus);
+                        Err(e)
                     }
                 }
             }
-        }
-
-        let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
-        let (cmd, addr) = if first {
-            (
-                Command::_8Bit(CMD_PIXELS, DataMode::Single),
-                Address::_24Bit(ADDR_RAMWR, DataMode::Single),
-            )
-        } else {
-            (Command::None, Address::None)
+            (Err(e), bus) => {
+                panel.bus = bus;
+                Err(e)
+            }
+            (_, None) => Err(esp_hal::spi::Error::Unknown),
         };
-        first = false;
-        match dma_tx_buf_raw(stage, nbytes) {
-            Ok(tx) => match dma_half_duplex(bus, DataMode::Quad, cmd, addr, 0, nbytes, tx) {
-                Ok(b) => bus = b,
-                Err((e, b)) => {
-                    bus = b;
-                    err = Some(e);
-                }
-            },
-            Err(e) => err = Some(e),
-        }
-        sy += ns;
+        sy += rows;
+        half ^= 1;
     }
-
+    if let Some(t) = on_wire.take() {
+        panel.bus = Some(t.wait().0);
+    }
     cs_high();
-    *guard = Some(bus);
-    match err {
-        Some(e) => Err(e),
-        None => Ok(()),
+    result
+}
+
+/// Looks up and scales one row of palette numbers. `dst` is word-aligned.
+#[inline(always)]
+unsafe fn expand_indexed(
+    src: *const u8,
+    palette: *const u16,
+    sw: usize,
+    scale: usize,
+    dst: *mut u8,
+) {
+    let row_bytes = sw * scale * 2;
+    if scale == 2 {
+        let d0 = dst as *mut u32;
+        let d1 = dst.add(row_bytes) as *mut u32;
+        for i in 0..sw {
+            let c = *palette.add(*src.add(i) as usize % PALETTE_LEN) as u32;
+            let w = c | c << 16;
+            core::ptr::write(d0.add(i), w);
+            core::ptr::write(d1.add(i), w);
+        }
+    } else {
+        for vy in 0..scale {
+            let d = dst.add(vy * row_bytes) as *mut u16;
+            for dx in 0..sw * scale {
+                let c = *palette.add(*src.add(dx / scale) as usize % PALETTE_LEN);
+                core::ptr::write_volatile(d.add(dx), c);
+            }
+        }
+    }
+}
+
+/// Writes source rows `sy..sy + rows`, scaled both ways, to `stage`.
+#[inline(always)]
+unsafe fn expand_rows(img: &Scaled, sy: usize, rows: usize, stage: *mut u8) {
+    let (sw, scale) = (img.sw, img.scale);
+    let row_bytes = sw * scale * 2;
+    for k in 0..rows {
+        let d0 = stage.add(k * scale * row_bytes);
+        let s = match img.src {
+            Pixels::Direct(p) => p.add((sy + k) * sw),
+            Pixels::Indexed { pixels, rows, palettes, count } => {
+                let choice = core::cmp::min(*rows.add(sy + k) as usize, count - 1);
+                let palette = palettes.add(choice * PALETTE_LEN);
+                expand_indexed(pixels.add((sy + k) * sw), palette, sw, scale, d0);
+                continue;
+            }
+        };
+        if scale == 2 && (sw & 1) == 0 && ((s as usize) & 3) == 0 {
+            let s32 = s as *const u32;
+            let d0w = d0 as *mut u32;
+            let d1w = d0.add(row_bytes) as *mut u32;
+            for i in 0..sw / 2 {
+                let pair = core::ptr::read(s32.add(i));
+                let p0 = pair & 0xFFFF;
+                let p1 = pair >> 16;
+                let w0 = p0 | (p0 << 16);
+                let w1 = p1 | (p1 << 16);
+                // Both vertically doubled rows are written in the same pass;
+                // the previous form wrote the first row and then read it back
+                // to copy into the second.
+                core::ptr::write(d0w.add(i * 2), w0);
+                core::ptr::write(d0w.add(i * 2 + 1), w1);
+                core::ptr::write(d1w.add(i * 2), w0);
+                core::ptr::write(d1w.add(i * 2 + 1), w1);
+            }
+        } else {
+            for vy in 0..scale {
+                let d = d0.add(vy * row_bytes) as *mut u16;
+                for dx in 0..sw * scale {
+                    let p = core::ptr::read_volatile(s.add(dx / scale));
+                    core::ptr::write_volatile(d.add(dx), p);
+                }
+            }
+        }
     }
 }
 
@@ -667,53 +859,20 @@ pub fn present_scaled(
 /// The caller sets the window and owns the framing; this only streams the
 /// payload through the DRAM staging buffer in DMA-sized chunks with the chip
 /// select held low across the whole run.
-fn push_pixels(want: usize, src: &[u8]) -> Result<(), esp_hal::spi::Error> {
-    let mut guard = BUS.lock();
-    let mut bus = match guard.take() {
-        Some(b) => b,
-        None => return Ok(()),
-    };
-
-    let mut err: Option<esp_hal::spi::Error> = None;
+fn push_pixels(p: &mut Panel, want: usize, src: &[u8]) -> Result<(), esp_hal::spi::Error> {
+    let mut result = Ok(());
     cs_low();
-
-    // The command and address ride on the first pixel chunk instead of a
-    // separate zero-length transfer. Chip select stays low across all chunks,
-    // so the controller sees one continuous stream.
     let mut sent = 0usize;
-    while err.is_none() && sent < want {
+    while result.is_ok() && sent < want {
         let n = core::cmp::min(DMA_CHUNK, want - sent);
         unsafe {
             stage_copy(&src[sent..sent + n], n);
         }
-        let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
-        let (cmd, addr) = if sent == 0 {
-            (
-                Command::_8Bit(CMD_PIXELS, DataMode::Single),
-                Address::_24Bit(ADDR_RAMWR, DataMode::Single),
-            )
-        } else {
-            (Command::None, Address::None)
-        };
-        match dma_tx_buf_raw(stage, n) {
-            Ok(tx) => match dma_half_duplex(bus, DataMode::Quad, cmd, addr, 0, n, tx) {
-                Ok(b) => bus = b,
-                Err((e, b)) => {
-                    bus = b;
-                    err = Some(e);
-                }
-            },
-            Err(e) => err = Some(e),
-        }
+        result = p.send_stage(n, sent == 0);
         sent += n;
     }
-
     cs_high();
-    *guard = Some(bus);
-    match err {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+    result
 }
 
 /// Pushes an RGB565 image into a rectangle of controller RAM.
@@ -733,8 +892,10 @@ pub fn push_rect_ctrl(
     if w == 0 || h == 0 || src.len() < want {
         return Ok(());
     }
-    set_window_ctrl(x, y, w, h)?;
-    push_pixels(want, &src[..want])
+    with_panel(|p| {
+        p.set_window_ctrl(x, y, w, h)?;
+        push_pixels(p, want, &src[..want])
+    })
 }
 
 /// Fills a rectangle of the controller's RAM with one RGB565 colour.
@@ -748,60 +909,31 @@ fn fill_rect(x: u16, y: u16, w: u16, h: u16, colour: u16) -> Result<(), esp_hal:
         return Ok(());
     }
     let total = (w as usize) * (h as usize) * 2;
-    set_window(x, y, w, h)?;
-
     // RGB565 is high byte first, matching what the controller expects.
     let hi = (colour >> 8) as u8;
     let lo = colour as u8;
-    unsafe {
-        let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
-        let mut i = 0usize;
-        while i < DMA_CHUNK {
-            *stage.add(i) = hi;
-            *stage.add(i + 1) = lo;
-            i += 2;
+    with_panel(|p| {
+        p.set_window(x, y, w, h)?;
+        unsafe {
+            let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
+            let mut i = 0usize;
+            while i < DMA_CHUNK {
+                *stage.add(i) = hi;
+                *stage.add(i + 1) = lo;
+                i += 2;
+            }
         }
-    }
-
-    let mut guard = BUS.lock();
-    let mut bus = match guard.take() {
-        Some(b) => b,
-        None => return Ok(()),
-    };
-
-    let mut err: Option<esp_hal::spi::Error> = None;
-    cs_low();
-    let mut sent = 0usize;
-    while err.is_none() && sent < total {
-        let n = core::cmp::min(DMA_CHUNK, total - sent);
-        let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
-        let (cmd, addr) = if sent == 0 {
-            (
-                Command::_8Bit(CMD_PIXELS, DataMode::Single),
-                Address::_24Bit(ADDR_RAMWR, DataMode::Single),
-            )
-        } else {
-            (Command::None, Address::None)
-        };
-        match dma_tx_buf_raw(stage, n) {
-            Ok(tx) => match dma_half_duplex(bus, DataMode::Quad, cmd, addr, 0, n, tx) {
-                Ok(b) => bus = b,
-                Err((e, b)) => {
-                    bus = b;
-                    err = Some(e);
-                }
-            },
-            Err(e) => err = Some(e),
+        let mut result = Ok(());
+        cs_low();
+        let mut sent = 0usize;
+        while result.is_ok() && sent < total {
+            let n = core::cmp::min(DMA_CHUNK, total - sent);
+            result = p.send_stage(n, sent == 0);
+            sent += n;
         }
-        sent += n;
-    }
-
-    cs_high();
-    *guard = Some(bus);
-    match err {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+        cs_high();
+        result
+    })
 }
 
 /// Blacks the whole 410x502 glass, including the margins outside the 320x400
@@ -820,7 +952,7 @@ pub fn clear_panel() -> Result<(), esp_hal::spi::Error> {
 
 /// Whether the bus was claimed, which is what `present` needs to do anything.
 pub fn is_ready() -> bool {
-    BUS.lock().is_some()
+    READY.load(Ordering::Acquire)
 }
 
 /// Sets panel brightness, 0 to 255.

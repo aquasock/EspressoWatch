@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Checks the emulator core's arithmetic and bit instructions on the host.
+"""Checks the emulator core's instructions and pictures on the host.
 
 SBC did not store its result, and the rotates and shifts on (HL) did not store
 their flags. Neither crashes anything: Zelda DX drew its title screen with most
-of the background missing. These run generated programs on `vendor/gnuboy` itself
-and compare against the documented instruction set. Needs a host `rustc`; skipped
-without one.
+of the background missing. The picture tests came with a line renderer that works
+on four pixels at a time and with drawing into two buffers in turn. All of them run
+generated programs on `vendor/gnuboy` itself and compare against the documented
+hardware. Needs a host `rustc`; skipped without one.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ CORE = os.path.join(HERE, "..", "..", "vendor", "gnuboy", "src", "lib.rs")
 
 
 @unittest.skipUnless(host_rustc(), "no host rustc")
-class TestGnuboyCpu(unittest.TestCase):
+class TestGnuboyCore(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -52,6 +53,12 @@ class TestGnuboyCpu(unittest.TestCase):
 
     def test_cb_on_memory(self):
         self.run_case("cb_memory")
+
+    def test_pictures(self):
+        self.run_case("pictures")
+
+    def test_two_buffers_show_what_one_does(self):
+        self.run_case("two_buffers")
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@
 //! mutex has interrupts masked and would never take the interrupt.
 
 #[cfg(feature = "smp")]
-pub use imp::{init_this_core, poll, with_other_core_held};
+pub use imp::{init_this_core, interrupt_core0, poll, with_other_core_held};
 
 #[cfg(not(feature = "smp"))]
 #[inline(always)]
@@ -69,6 +69,12 @@ mod imp {
                 SoftwareInterrupt::<3>::steal().set_interrupt_handler(hold_core1);
             }
         }
+    }
+
+    /// Interrupts core 0 without asking it to hold, so it passes through the
+    /// reschedule check at the end of its interrupt handler.
+    pub fn interrupt_core0() {
+        unsafe { SoftwareInterrupt::<2>::steal() }.raise();
     }
 
     #[handler]

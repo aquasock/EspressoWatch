@@ -1739,3 +1739,50 @@ Bring `gbc` to 60 frames per second, which the user asked for next; the plan is 
 - User Test: PASS
 
 ---
+
+## 52 COMMIT Unreleased 2026-12-16T13:11:24-07:00
+
+#### Coming From:
+
+Unreleased 076fa83
+
+#### Purpose:
+
+Run `gbc` at the Game Boy's own rate of 59.73 frames per second.
+
+#### Outcome:
+
+Emulation stays on core 1, and a new `framesend` task on core 0 (`kernel/src/drivers/frame_sender.rs`) sends the finished frame while the next is emulated into a second buffer, which is how the TinyDesk port for this watch is arranged; its code pins the emulator to core 0 and the blitter to core 1, whereas Escapement record EMU-023 describes the two arrangements the other way round. The split alone only brought 4,200 frames of the Zelda DX intro and title from 83.6 s to 75.4 s, because the second buffer landed in PSRAM and the sender evicted the emulator from the shared instruction cache. Four further changes closed the gap: frames are palette numbers with a palette per row, so both pixel buffers fit the internal pool; background and window tiles are drawn four pixels at a time; the sender and the esp-hal SPI driver run from RAM; and `gbc` paces itself with the cycle counter. DEV-016 holds the measurements and the rules the design depends on. The panel driver now sets a window and sends its pixels under one lock, and the tick reschedules when a higher-priority task is ready on core 0; the command sequences of API-017 were repeated and left `sched_repaired` at 0. New host tests compare random pictures with a separate per-pixel renderer and check that two buffers show what one does; the new core also matched the old one over 240,000 host frames. The host suite passed 676 of 676 tests, the default release build passed, and the single-core configuration compiles. The deployed image at `0x20000` is 2,814,064 bytes with sha256 `470d7651ac330de3ed794c26db5a8299f3d0877023a816bc70537219bc580a6b`, which a rebuild from this tree reproduces, and `/bin/gbc` on the watch has sha256 `964808ff5600a7c17951024d96e96b1b44d8c0e45e017d65fa8d510b383a9244`. On the watch 4,200 frames took 70.33 s, 59.7 per second, with all of them shown and 63 ready late, 46 of those in the first 120. `gbc` was killed 60 times, in 44 of them after it had reported frames, with no fault; 10,000 program launches while it drew were clean in 581 s; and 100 of 100 boots were good. The user played it and reported `look great! pass`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry.
+
+#### Next Steps:
+
+The next work the user has deferred to is saving cartridge memory, which `gbc` currently loses on exit; it needs a plan and approval first. `Gnuboy::sram` and `sram_dirty` already expose the memory, the TinyDesk copy of gnuboy at `tinydesk-twatch/ports/twatchultra/components/gnuboy` adds `gnuboy_sram_snapshot` and `gnuboy_sram_mark_dirty`, and a save must not stall the frame loop or be lost when the process is killed. Use `/mnt/sd/zelda_dx.gbc` for testing, because `zelda.gbc` and `zelda2.gbc` on the card are truncated. Sound is not output, and frames are not synchronised to the panel's tearing-effect line on GPIO 6, which is the thing to try if tearing is reported. Remaining open work is holding off espfs compaction while a game runs, which can hold the shell for about 11 s, the clock ladder edge parked by the operator, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items.
+
+#### Files Modified:
+
+- .cargo/config.toml
+- README.md
+- kernel/src/arch/xtensa/quiesce.rs
+- kernel/src/drivers/co5300.rs
+- kernel/src/drivers/fb.rs
+- kernel/src/drivers/frame_sender.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/main.rs
+- kernel/src/mm/sram_pool.rs
+- kernel/src/scheduler/mod.rs
+- kernel/src/scheduler/process.rs
+- tools/tests/gnuboy_core_tests.py
+- tools/tests/gnuboy_cpu_tests.py
+- tools/tests/gnuboy_host/main.rs
+- userland/apps/src/bin/gbc.rs
+- userland/libc/src/lib.rs
+- vendor/gnuboy/src/lcd.rs
+- vendor/gnuboy/src/lib.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

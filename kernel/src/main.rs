@@ -737,6 +737,10 @@ fn main() -> ! {
     }
 
     if drivers::co5300::is_ready() {
+        match drivers::frame_sender::start() {
+            Ok(tid) => println!("[kernel] task 'framesend' created (tid={})", tid),
+            Err(e) => println!("[kernel] warning: could not create framesend: {:?}", e),
+        }
         match scheduler::spawn(
             "statusbar",
             drivers::status_strip::task,

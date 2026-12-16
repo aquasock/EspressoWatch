@@ -34,3 +34,7 @@ build-std-features = ["compiler-builtins-mem"]
 
 [env]
 ESP_LOG = "info"
+# The frame sender runs this code on core 0 while the emulator runs on core 1.
+# From flash it evicted the emulator from the instruction cache they share,
+# twelve times a frame.
+ESP_HAL_CONFIG_PLACE_SPI_DRIVER_IN_RAM = "true"

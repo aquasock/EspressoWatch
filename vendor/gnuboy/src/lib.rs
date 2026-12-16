@@ -131,6 +131,81 @@ pub enum VideoFormat {
 #[repr(align(4))]
 pub(crate) struct LcdBuf(pub(crate) [u8; 320]);
 
+/// Colours one palette snapshot holds: 8 background and 8 object palettes of 4.
+pub const PALETTE_LEN: usize = 64;
+
+/// Palette snapshots a frame has room for: one per row, and one spare so that a
+/// replacement can always be written before the old one is let go.
+pub const PALETTE_SLOTS: usize = GB_HEIGHT + 1;
+
+/// A frame's palette snapshots. Touched a few times a frame, so a caller with
+/// fast and slow memory makes this in the slow one; see [`new_palettes`].
+pub type Palettes = Vec<[u16; PALETTE_LEN]>;
+
+/// Allocates one frame's snapshots.
+pub fn new_palettes() -> Palettes {
+    vec![[0; PALETTE_LEN]; PALETTE_SLOTS]
+}
+
+/// A rendered picture, as palette numbers with the palettes beside them.
+///
+/// A pixel is one byte rather than a 16-bit colour, so two pictures fit where
+/// one did, and looking the colours up is left to whoever displays it. Games
+/// change palettes between rows, so every row names its own snapshot.
+pub struct Frame {
+    /// `GB_WIDTH * GB_HEIGHT` palette numbers, each below [`PALETTE_LEN`].
+    pub pixels: Vec<u8>,
+    /// For each row, its index in `palettes`.
+    pub row_palette: [u8; GB_HEIGHT],
+    /// Colours in the configured video format.
+    pub palettes: Palettes,
+    /// Snapshots handed out so far.
+    used: usize,
+    /// Rows rendered since this frame became the one being drawn, one bit each.
+    drawn: [u32; 5],
+}
+
+impl Frame {
+    /// `palettes` comes from [`new_palettes`].
+    pub fn new(palettes: Palettes) -> Self {
+        assert!(palettes.len() == PALETTE_SLOTS);
+        Frame {
+            pixels: vec![0; GB_WIDTH * GB_HEIGHT],
+            row_palette: [0; GB_HEIGHT],
+            palettes,
+            used: 1,
+            drawn: [0; 5],
+        }
+    }
+
+    fn begin(&mut self) {
+        self.used = 0;
+        self.drawn = [0; 5];
+    }
+
+    /// Stores a snapshot and returns its index.
+    fn add_palette(&mut self, colours: &[u16; PALETTE_LEN]) -> u8 {
+        let slot = if self.used < PALETTE_SLOTS {
+            self.used += 1;
+            self.used - 1
+        } else {
+            // Rows can be rendered more than once. At most GB_HEIGHT snapshots
+            // are in use, so one is free.
+            (0..PALETTE_SLOTS)
+                .find(|s| !self.row_palette.contains(&(*s as u8)))
+                .unwrap_or(0)
+        };
+        self.palettes[slot] = *colours;
+        slot as u8
+    }
+
+    /// The colour of a pixel.
+    pub fn colour(&self, x: usize, y: usize) -> u16 {
+        let i = self.pixels[y * GB_WIDTH + x] as usize % PALETTE_LEN;
+        self.palettes[self.row_palette[y] as usize][i]
+    }
+}
+
 /// CPU registers and counters.
 ///
 /// The eight 8-bit registers live in `r8` in the Game Boy's operand encoding
@@ -274,7 +349,9 @@ pub struct Gnuboy {
     pub(crate) ram: Vec<u8>,
     pub(crate) wram: Vec<u8>,
     pub(crate) vram: Vec<u8>,
-    pub(crate) frame: Vec<u16>,
+    pub(crate) frame: Frame,
+    /// Snapshot of `palette` in `frame`, if it is current.
+    pub(crate) palette_slot: Option<u8>,
 
     pub(crate) cart: Cart,
     pub(crate) palette: [u16; 64],
@@ -287,7 +364,10 @@ pub struct Gnuboy {
 impl Gnuboy {
     /// Creates an emulator. Call [`load_rom`](Self::load_rom), then
     /// [`reset`](Self::reset), then [`run_frame`](Self::run_frame).
-    pub fn new(video_format: VideoFormat, samplerate: u32) -> Self {
+    ///
+    /// `palettes` is for the first frame. The large buffers are allocated here in
+    /// the order work RAM, video RAM, pixels.
+    pub fn new(video_format: VideoFormat, samplerate: u32, palettes: Palettes) -> Self {
         Gnuboy {
             cpu: Cpu {
                 pc: 0,
@@ -323,7 +403,8 @@ impl Gnuboy {
             vid_format: video_format,
             colorize: GB_PALETTE_CGB,
             palette: [0; 64],
-            frame: vec![0u16; GB_WIDTH * GB_HEIGHT],
+            frame: Frame::new(palettes),
+            palette_slot: None,
             lcd_buf: LcdBuf([0; 320]),
             lcd_wx: 0,
             lcd_wy: 0,
@@ -496,10 +577,49 @@ impl Gnuboy {
         }
     }
 
-    /// The 160x144 frame rendered by the last drawn frame, in the configured
-    /// video format.
-    pub fn frame(&self) -> &[u16] {
+    /// The picture being rendered; complete after [`run_frame`](Self::run_frame).
+    pub fn frame(&self) -> &Frame {
         &self.frame
+    }
+
+    /// Completes the picture from the one before it, for use with
+    /// [`swap_frame`](Self::swap_frame).
+    ///
+    /// Rows are not rendered while a game has the LCD off, and with one buffer
+    /// they simply keep their old pixels. With two, those pixels are in the
+    /// other buffer, which the caller passes as `prev`. Returns false, changing
+    /// nothing, if no row was rendered: then `prev` is still the current picture.
+    pub fn finish_frame(&mut self, prev: &Frame) -> bool {
+        if self.frame.drawn == [0; 5] {
+            return false;
+        }
+        let mut copied: Option<(u8, u8)> = None;
+        for y in 0..GB_HEIGHT {
+            if self.frame.drawn[y >> 5] & (1 << (y & 31)) != 0 {
+                continue;
+            }
+            let row = y * GB_WIDTH..(y + 1) * GB_WIDTH;
+            self.frame.pixels[row.clone()].copy_from_slice(&prev.pixels[row]);
+            let from = prev.row_palette[y];
+            let to = match copied {
+                Some((f, t)) if f == from => t,
+                _ => {
+                    // Not yet a reference to a snapshot of this frame.
+                    self.frame.row_palette[y] = u8::MAX;
+                    self.frame.add_palette(&prev.palettes[from as usize])
+                }
+            };
+            copied = Some((from, to));
+            self.frame.row_palette[y] = to;
+        }
+        true
+    }
+
+    /// Exchanges the finished picture for the one to render into next.
+    pub fn swap_frame(&mut self, next: &mut Frame) {
+        core::mem::swap(&mut self.frame, next);
+        self.frame.begin();
+        self.palette_slot = None;
     }
 
     pub fn hwtype(&self) -> u8 {
