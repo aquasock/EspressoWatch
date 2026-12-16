@@ -666,7 +666,16 @@ fn sys_heap(args: &[usize]) -> isize {
         Some(p) => p,
         None => return KError::PermissionDenied.as_errno(),
     };
-    match crate::mm::user_heap::alloc_for(pid, arg(args, 0)) {
+    // The second argument is the allocation placement: 0 or omitted is the
+    // default PSRAM heap, 1 asks for internal SRAM so a process can keep hot
+    // state out of PSRAM and fall back to the default when it does not fit.
+    let internal = arg(args, 1) == 1;
+    let res = if internal {
+        crate::mm::user_heap::alloc_internal_for(pid, arg(args, 0))
+    } else {
+        crate::mm::user_heap::alloc_for(pid, arg(args, 0))
+    };
+    match res {
         Ok(ptr) => ptr as isize,
         Err(e) => e.as_errno(),
     }

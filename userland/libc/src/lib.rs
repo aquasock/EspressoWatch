@@ -881,6 +881,25 @@ pub fn heap_alloc(size: usize) -> isize {
     unsafe { syscall(51, size, 0, 0, 0, 0, 0) }
 }
 
+/// Syscall 51 with the internal-placement flag: allocate zeroed bytes from
+/// the kernel's internal SRAM heap, falling back to no memory rather than
+/// PSRAM when the internal region cannot hold the request.
+pub fn heap_alloc_internal(size: usize) -> isize {
+    unsafe { syscall(51, size, 1, 0, 0, 0, 0) }
+}
+
+/// Whether new heap chunks should prefer internal SRAM over PSRAM.
+///
+/// Off by default so ordinary programs keep using the PSRAM heap; a process
+/// that needs low-latency state (the Game Boy emulator) turns it on before its
+/// allocations and large blocks such as cartridge images fall back to PSRAM.
+static mut PREFER_INTERNAL: bool = false;
+
+/// Asks the process allocator to try internal SRAM for new chunks first.
+pub fn prefer_internal_heap() {
+    unsafe { PREFER_INTERNAL = true; }
+}
+
 /// Payload alignment of every block in the userland heap.
 const HEAP_ALIGN: usize = 16;
 /// Smallest chunk requested from the kernel, so small programs do not ask for a
@@ -925,15 +944,21 @@ impl HeapAllocator {
     /// Requests a new chunk from the kernel and links it at the head. The returned
     /// block is free and already linked.
     unsafe fn grow(&self, need: usize) -> *mut HeapBlock {
-        let want = {
-            let base = (need + HEAP_HDR + HEAP_ALIGN - 1) & !(HEAP_ALIGN - 1);
-            if base > HEAP_GROW_MIN {
-                base
-            } else {
-                HEAP_GROW_MIN
+        let base = (need + HEAP_HDR + HEAP_ALIGN - 1) & !(HEAP_ALIGN - 1);
+        let mut want = if base > HEAP_GROW_MIN { base } else { HEAP_GROW_MIN };
+        let mut p = -1isize;
+        if PREFER_INTERNAL {
+            // Exact-size request: internal chunks have no slack to give away
+            // to the 32 KiB grow minimum, and a block that does not fit simply
+            // falls through to the PSRAM heap below.
+            p = heap_alloc_internal(base);
+            if p > 0 {
+                want = base;
             }
-        };
-        let p = heap_alloc(want);
+        }
+        if p <= 0 {
+            p = heap_alloc(want);
+        }
         if p <= 0 {
             return core::ptr::null_mut();
         }

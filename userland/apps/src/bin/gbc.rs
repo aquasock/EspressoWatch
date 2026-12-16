@@ -15,8 +15,8 @@ use alloc::vec::Vec;
 
 use gnuboy_core::{Gnuboy, HwType, VideoFormat};
 use libc::{
-    arg, close, gettimeofday, ioctl, open, read, seek, sleep_ms, timeval, uptime_ms, write,
-    O_RDONLY,
+    arg, close, gettimeofday, ioctl, open, prefer_internal_heap, read, seek, sleep_ms, timeval,
+    uptime_ms, write, O_RDONLY,
 };
 
 const FBIO_GET_VSCREENINFO: u32 = 0x4600;
@@ -334,6 +334,10 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     } else {
         0
     };
+
+    // gnuboy's hot state (wram, vram, frame, struct) is far faster in internal
+    // SRAM than in PSRAM; the 1 MiB ROM and cart RAM still fall back to PSRAM.
+    prefer_internal_heap();
 
     let load_start = uptime_ms();
     let rom = match load_file(path) {

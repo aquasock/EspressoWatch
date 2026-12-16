@@ -1342,3 +1342,39 @@ Continue toward 60 fps with emulation now the largest cost at 23.0 ms/frame agai
 - User Test: PASS
 
 ---
+
+## 41 COMMIT Unreleased 2026-12-15T22:20:56-07:00
+
+#### Coming From:
+
+Unreleased 16e038f
+
+#### Purpose:
+
+Move the emulator's hot working set into internal SRAM through an opted-in heap path so the Game Boy core stops paying PSRAM latency per access.
+
+#### Outcome:
+
+`kernel/src/mm/sram_pool.rs` adds a zeroed 16-byte-aligned bump pool of 64 KB in the unused `.dram2_uninit` linker section and 48 KB in `.bss`, leaving the boot stack about 33 KB, and resets when the last process holding a pool chunk exits. `sys_heap` (syscall 51) now treats a second argument of 1 as an internal-SRAM request, `user_heap::alloc_internal_for` tracks pool chunks alongside PSRAM blocks so `validate_user` and reap work unchanged, and `userland/libc` exposes `heap_alloc_internal` and `prefer_internal_heap`; when enabled the first-fit allocator asks for exact-size internal chunks before falling back to the 32 KB-minimum PSRAM path. `gbc` calls `prefer_internal_heap()` at startup, so gnuboy state, WRAM, VRAM and the frame buffer allocate from the pool while the 1 MiB ROM and 32 KB cart RAM stay in PSRAM. A temporary address print confirmed the `Gnuboy` struct and frame buffer at `0x3fce8730` and `0x3fcd…` in internal DRAM, and two back-to-back 120-frame runs completed with the arena resetting between them. The release build passed with `gbc` at 36,768 bytes and image 2,808,720 bytes, sha256 `51439d48f165273f49cd506a6fda6578bcb8603aed6898ea0af39fa518d7e356`, flashed at `0x20000`; the host suite passed 661 of 661 tests with one skip. On the watch, 120 Zelda DX frames reported emu_us=2,672,607, pres_us=956,640 and touch_us=9,584 in 3,647 ms total, i.e. 22.3 ms emulation, 8.0 ms present and 0.08 ms touch per frame, about 30.4 to 30.7 ms per frame and 33 fps end to end against the prior 32.4 ms. The operator tested the build on the watch and reported `looks good to me. pass`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry forty-one with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Continue toward 60 fps: the Game Boy core is still 22.3 ms/frame and present 8.0 ms, so the next cycle should profile the CPU interpreter and PPU on the watch, consider moving the gbc task stack from PSRAM into internal SRAM through the scheduler, and check remaining PSRAM reads in the core (ROM fetches are unavoidable, but the memory map and hot tables may not be). Present still spends about 3.4 ms above the 4.6 ms QSPI wire time, so chunking and staging overhead remains worth revisiting. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- kernel/src/mm/mod.rs
+- kernel/src/mm/sram_pool.rs
+- kernel/src/mm/user_heap.rs
+- kernel/src/syscall/handler.rs
+- userland/apps/src/bin/gbc.rs
+- userland/libc/src/lib.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

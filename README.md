@@ -170,7 +170,7 @@ Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
 
 Memory layout defined in `kernel/src/prelude.rs` (`layout`).
 
-- **Kernel Heap** (`kernel/src/mm/heap.rs`): Uses `esp_alloc::HEAP` combining 128 KB internal SRAM and ~6 MB external PSRAM. Heap stats are exposed via `/bin/free` and `/proc/meminfo`.
+- **Kernel Heap** (`kernel/src/mm/heap.rs`): Uses `esp_alloc::HEAP` combining 128 KB internal SRAM and ~6 MB external PSRAM. Heap stats are exposed via `/bin/free` and `/proc/meminfo`. Opted-in userland processes can also allocate from a separate 112 KB internal-SRAM pool (`kernel/src/mm/sram_pool.rs`, 64 KB in `.dram2_uninit` and 48 KB in `.bss`) through the internal-placement form of the `Heap` syscall, falling back to PSRAM when it does not fit; the pool resets when its last process exits.
 - **PSRAM Executable Slot Pool** (`kernel/src/mm/psram_exec.rs`): Reserved 2 MB region split into:
   - 1 MB text region (mapped on the instruction bus at `0x43800000`; `0x42800000` collides with the data cache's own PSRAM entries).
   - 1 MB data region, directly above the text half in physical PSRAM.
@@ -265,7 +265,7 @@ The system call ABI spans 52 syscalls (`0..=51` in `kernel/src/syscall/table.rs`
 | 48 | `Priority` | Query (`op=0`) or set (`op=1`) process `nice` priority (`-20..=19` ↔ scheduler `1..=40`; non-root restricted to own UID and non-decreasing nice) |
 | 49 | `Umask` | Atomically set and return per-process file creation mode mask (`0o777`) |
 | 50 | `Sleep` | Block the caller for `ms` milliseconds; the task leaves the ready queue and the tick wakes it |
-| 51 | `Heap` | Allocate zeroed heap bytes for the calling process from the kernel PSRAM heap; returns the address or a negative errno, validates as user memory and is freed on reap |
+| 51 | `Heap` | Allocate zeroed heap bytes for the calling process; second argument 1 requests internal SRAM (falling back to PSRAM on the caller side when NoMem), otherwise the kernel PSRAM heap; returns the address or a negative errno, validates as user memory and is freed on reap |
 
 ---
 
@@ -398,7 +398,7 @@ The system integrates identity management and user authentication for the SSH se
   - The kernel supervisor at PID 1 runs `/bin/init` without a blocking `wait`, drains adopted zombies on every pass, and reaps only the supervised init child when it actually exits.
   - `sys_wait` (`syscall 7`) implements `WNOHANG`, exposed via `libc::waitpid(pid, status, options)`.
   - `/bin/sh` non-blockingly reaps background jobs (`&`) before displaying each interactive prompt, eliminating zombie accumulation and PSRAM slot leaks.
-- **`libc` Library** (`userland/libc/`): Provides entry `_start`, panic handler, a heap-backed first-fit global allocator (32 KB grow-minimum chunks from the `Heap` syscall, with block reuse and coalescing), 6-register `#[unsafe(naked)]` Xtensa Windowed-ABI `syscall` trampoline (`sys5`), and typed wrappers for all 52 syscalls (`0..=51`, including `getpriority`, `setpriority`, `umask`, `sleep_ms`, `heap_alloc`, `set_user_password`, and `verify_user_password`).
+- **`libc` Library** (`userland/libc/`): Provides entry `_start`, panic handler, a heap-backed first-fit global allocator (32 KB grow-minimum chunks from the `Heap` syscall, with block reuse and coalescing, and an opt-in `prefer_internal_heap()` that tries exact-size internal-SRAM chunks first), 6-register `#[unsafe(naked)]` Xtensa Windowed-ABI `syscall` trampoline (`sys5`), and typed wrappers for all 52 syscalls (`0..=51`, including `getpriority`, `setpriority`, `umask`, `sleep_ms`, `heap_alloc`, `set_user_password`, and `verify_user_password`).
 - **`libfb` Drawing Layer** (`userland/libfb/`): The graphics primitive every drawing client shares. It turns `/dev/fb0` into an [`embedded-graphics`](https://docs.rs/embedded-graphics) `DrawTarget`, so a program gets rectangles, lines, circles, ellipses, arcs, triangles, polyline strokes, clipping and monospace text without implementing any of them and without knowing the panel exists. The crate is `no_std` and allocation-free: the bulk paths (`fill_solid`, `fill_contiguous`) write whole rows, and `draw_iter` coalesces pixels into horizontal runs so scanline-ordered primitives cost one write per run rather than one per pixel. `Fb::open` asks `FBIO_MAP` for the frame's direct PSRAM address and writes pixels there with no syscall or copy when the map succeeds, falling back to `/dev/fb0` writes otherwise; `present()` shows the whole frame and `present_band(y, h)` shows one band. Nothing is shown until a present is called. `fbanim` is the animation benchmark built on it.
 - **Userland Shell (`/bin/sh`)**:
   - Interactive POSIX-oriented shell located at `/bin/sh` (`-c` batch command mode supported) with `O(1)` single-byte end-of-line echo (`pos == len`) coupled with full-duplex `UART0` RX FIFO draining and `rxfifo_ovf` hardware recovery so multi-command bursts pasted at 115200 baud never overflow or drop characters.
@@ -776,7 +776,7 @@ The system includes **225 userland binaries** in `/bin` (plus 6 canonical symlin
 222. **`led`**: Sets the WS2812B bead through `/dev/rgb0` (`led <RRGGBB>|status`); not initialised on this board because GPIO 38 is the panel's QSPI data lane.
 223. **`haptic`**: Drives the DRV2605 haptic amplifier through `/dev/haptic0` (`haptic tap|play N|stop|status`).
 224. **`touchpad`**: Queries the CST9220 touch controller through `/dev/touch0` (`touchpad status|clear|last`), reporting chip info, counters and the last decoded point.
-225. **`gbc`**: Game Boy / Game Boy Color emulator running a vendored Rust port of gnuboy in userland (`gbc <rom.gbc> [frames]`); loads the ROM from any VFS path into the PSRAM heap, renders 160x144 at 2x top-aligned as a 320x288 image through `FBIO_PRESENT_SCALED`, which expands each frame directly into the kernel staging buffer for QSPI DMA without touching the PSRAM framebuffer, and maps `/dev/touch0` to the Game Boy pad. The Rust core matches C gnuboy pixel-for-pixel over 120 host frames. On the watch with Zelda DX it measured 23.0 ms/frame in emulation, 9.2 ms in scaled present and 0.1 ms in touch polling, about 30.8 fps end to end.
+225. **`gbc`**: Game Boy / Game Boy Color emulator running a vendored Rust port of gnuboy in userland (`gbc <rom.gbc> [frames]`); loads the ROM from any VFS path into the PSRAM heap, renders 160x144 at 2x top-aligned as a 320x288 image through `FBIO_PRESENT_SCALED`, which expands each frame directly into the kernel staging buffer for QSPI DMA without touching the PSRAM framebuffer, and maps `/dev/touch0` to the Game Boy pad. The Rust core matches C gnuboy pixel-for-pixel over 120 host frames. On the watch with Zelda DX it measured 22.3 ms/frame in emulation, 8.0 ms in scaled present and 0.1 ms in touch polling, about 33 fps end to end; gnuboy state, WRAM, VRAM and the frame buffer are allocated from the internal-SRAM pool while the ROM and cart RAM stay in PSRAM.
 
 ---
 

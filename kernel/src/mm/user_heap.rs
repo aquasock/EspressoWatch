@@ -29,6 +29,8 @@ struct Chunk {
     pid: u32,
     ptr: usize,
     size: usize,
+    /// True for a chunk from the internal-SRAM bump pool (not a heap block).
+    pool: bool,
 }
 
 static CHUNKS: Mutex<Vec<Chunk>> = Mutex::new(Vec::new());
@@ -48,6 +50,29 @@ pub fn alloc_for(pid: u32, size: usize) -> KResult<usize> {
         pid,
         ptr: ptr as usize,
         size,
+        pool: false,
+    });
+    Ok(ptr as usize)
+}
+
+/// Allocates `size` zeroed bytes for `pid` from the internal-SRAM pool,
+/// falling back with `NoMem` so the caller can retry the PSRAM path.
+///
+/// The block is tracked in the same per-pid list as [`alloc_for`] so
+/// `validate_user` and process reap treat both kinds identically.
+pub fn alloc_internal_for(pid: u32, size: usize) -> KResult<usize> {
+    if size == 0 || size > MAX_REQUEST {
+        return Err(KError::InvalidArgument);
+    }
+    let ptr = crate::mm::sram_pool::alloc(size);
+    if ptr.is_null() {
+        return Err(KError::NoMem);
+    }
+    CHUNKS.lock().push(Chunk {
+        pid,
+        ptr: ptr as usize,
+        size,
+        pool: true,
     });
     Ok(ptr as usize)
 }
@@ -82,11 +107,19 @@ pub fn free_all(pid: u32) {
         *chunks = keep;
         out
     };
-    for c in taken {
+    let mut released_pool = false;
+    for c in &taken {
+        if c.pool {
+            released_pool = true;
+            continue;
+        }
         if let Ok(layout) = Layout::from_size_align(c.size, HEAP_ALIGN) {
             unsafe {
                 dealloc(c.ptr as *mut u8, layout);
             }
         }
+    }
+    if released_pool && !CHUNKS.lock().iter().any(|c| c.pool) {
+        crate::mm::sram_pool::reset();
     }
 }
