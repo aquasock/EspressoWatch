@@ -7,6 +7,7 @@ const O_RDONLY: u32 = 1;
 const WLAN_CONNECT: u32 = 1;
 const WLAN_DISCONNECT: u32 = 2;
 const WLAN_SCAN: u32 = 3;
+const WLAN_FORGET: u32 = 4;
 
 /// Espejo del struct del kernel (`drivers::wifi::WlanConnectReq`, D-1). Campos `usize`.
 #[repr(C)]
@@ -133,13 +134,17 @@ fn cmd_scan() -> i32 {
 #[no_mangle]
 pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     if argc < 2 {
-        println!("usage: wifi status | scan | connect \"SSID\" [PASS] | disconnect");
+        println!("usage: wifi status | scan | connect \"SSID\" [PASS] | disconnect | forget");
         return 1;
     }
     match unsafe { arg(argv, 1) } {
         "status" => cmd_status(),
         "connect" => cmd_connect(argc, argv),
         "disconnect" => cmd_simple(WLAN_DISCONNECT, "Disconnecting..."),
+        "forget" => cmd_simple(
+            WLAN_FORGET,
+            "Saved Wi-Fi credentials cleared (reboot uses compiled defaults).",
+        ),
         "scan" => cmd_scan(),
         other => {
             println!("wifi: unknown subcommand '{}'", other);

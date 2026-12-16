@@ -1024,3 +1024,35 @@ BLE scan pacing is closed on the operator's pass. Remaining open work is the clo
 - User Test: PASS
 
 ---
+
+## 32 COMMIT Unreleased 2026-12-15T18:59:17-07:00
+
+#### Coming From:
+
+Unreleased 9cb83a2
+
+#### Purpose:
+
+Expose the Wi-Fi credential clear path in userland so `wifi forget` works from SSH and the panel, not only the kernel shell.
+
+#### Outcome:
+
+`kernel/src/drivers/wifi.rs` now defines `WLAN_FORGET` (ioctl 4) on `/dev/wlan0`, root-only like connect and disconnect, and handles it by calling `wifi_store::clear()` to erase the `EWC1` NVS sector. `userland/apps/src/bin/wifi.rs` mirrors the constant and adds the `forget` subcommand with the same message as the kernel shell command, and README documents the ioctl and command. On the watch `wifi forget` over SSH printed `Saved Wi-Fi credentials cleared (reboot uses compiled defaults).` and returned 0; after a reboot the log showed `[net] connecting to SSID 'your-2.4GHz-ssid'...` rather than the saved network, confirming the sector was cleared, and reconnecting with the saved SSID and the password from the local credential file restored `state: Connected`, `ssid: yogurt`, `ip: 10.10.0.18`. The operator reported it works and passed. The host suite passed 661 of 661 tests with one existing skip, the release build passed, and the image (2,928,816 bytes, sha256 `0266d7a3a8c49798914dfdfabcef4e77297d0c712925d9b9e3bc68d314f6832c`) was flashed at `0x20000` with its hash verified. FLS-003 was revised for the clear path and measurement. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry thirty-two with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The `wifi forget` console path is closed on the operator's pass. Remaining open work is the clock ladder edge parked by the operator, an explicit reset check that the `ERAL` allow-list record persists, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/wifi.rs
+- userland/apps/src/bin/wifi.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

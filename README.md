@@ -325,7 +325,7 @@ Data-carrying drivers follow a unified architecture pattern: `open("/dev/<node>"
 | `sha0` | Hardware SHA engine | `SHA256_CMD` (0). `ShaReq` struct (max 512 bytes input, 32 bytes output). | Hardware-Verified |
 | `power` | LPWR Controller | `POWER_DEEP_SLEEP` (1), `POWER_REBOOT` (2). ioctl 0 (former `POWER_SLEEP`) now returns `NotSupported` -- see Known Issues. | Reboot Functional |
 | `passwd` | — (crypto only) | `SET_PASSWORD_CMD` (0, `uid == 0`) & `VERIFY_PASSWORD_CMD` (1). `PasswdReq` struct (max 64 bytes user, 128 bytes password); derives or verifies key in constant time via PBKDF2-HMAC-SHA256 (RFC 8018, 1000 iterations, 16-byte TRNG salt) against `/etc/passwd`. | Functional |
-| `wlan0` | `esp-wifi` STA | `WLAN_NOP` (0), `WLAN_CONNECT` (1), `WLAN_DISCONNECT` (2), `WLAN_SCAN` (3). | Hardware-Verified |
+| `wlan0` | `esp-wifi` STA | `WLAN_NOP` (0), `WLAN_CONNECT` (1), `WLAN_DISCONNECT` (2), `WLAN_SCAN` (3), `WLAN_FORGET` (4). | Hardware-Verified |
 | `ble0` | `esp-wifi` BLE controller, host in `ble_hci` / `att` / `smp` | `BLE_ADVERTISE` (0), scan `BLE_SCAN_START`..`BLE_SCAN_STEP` (1-6), `BLE_CONNECT` (7), `BLE_CONN_STATUS` (8), `BLE_DISCONNECT` (9), `BLE_SEEN` (10), `BLE_CONNECT_INDEX` (11), `BLE_WATCH` / `BLE_WATCH_STOP` (12, 13), `BLE_ATT_STATUS` (14), `BLE_KEY_READ` (15), `BLE_PANEL_STATUS` (16), `BLE_HCI_STATUS` (17), `BLE_FORGET` (18). The text status ioctls (10, 14, 16, 17) copy their rendered text into a user `BleTextReq { buf, len }` buffer and return the full length; a zero argument prints to the serial console as before. | Hardware-Verified |
 | `gpio` | GPIO Matrix (pins 0..48) | `GPIO_IOC_CONFIGURE` (0x4701), `GPIO_IOC_WRITE` (0x4702), `GPIO_IOC_READ` (0x4703), `GPIO_IOC_TOGGLE` (0x4704). Also accepts text commands on write. | Hardware-Verified |
 | `watchdog` | RTC Watchdog (`RWDT`) stage 0, reset system | `WDT_IOC_FEED` (0x5701), `WDT_IOC_GET_STATUS` (0x5702), `WDT_IOC_SET_TIMEOUT` (0x5703), `WDT_IOC_ENABLE` (0x5704), `WDT_IOC_SELFTEST` (0x5705). Writing feeds watchdog. Feed, retime, arm/disarm and the self-test are root-only. | Hardware-Verified |
@@ -562,7 +562,7 @@ The system includes **226 userland binaries** in `/bin` (plus 6 canonical symlin
 8. **`rm`**: Remove files or directory hierarchies (`rm [-f] [-r | -R] [-d] PATH...`).
 9. **`write`**: Write text to file, overwriting existing contents.
 10. **`passwd`**: Create or update `/etc/passwd` to modify SSH credentials (`passwd [USER] PASSWORD`).
-11. **`wifi`**: Wi-Fi management utility (`wifi status`, `wifi scan`, `wifi connect "SSID" "PASS"`, `wifi disconnect`).
+11. **`wifi`**: Wi-Fi management utility (`wifi status`, `wifi scan`, `wifi connect "SSID" "PASS"`, `wifi disconnect`, `wifi forget`).
 12. **`ip`**: Display `wlan0` IP address, SSID, and link status.
 13. **`nmcli`**: Network control CLI compatible with nmcli syntax.
 14. **`ping`**: Send ICMP Echo Requests to remote IPv4 target (`ping IP`).

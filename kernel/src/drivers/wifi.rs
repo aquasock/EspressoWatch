@@ -152,6 +152,9 @@ pub const WLAN_NOP: u32 = 0;
 pub const WLAN_CONNECT: u32 = 1;
 pub const WLAN_DISCONNECT: u32 = 2;
 pub const WLAN_SCAN: u32 = 3;
+/// Clears the credentials saved in NVS so the next boot falls back to the
+/// compiled defaults. Root-only, like connect and disconnect.
+pub const WLAN_FORGET: u32 = 4;
 
 /// Límites de campo (D-2), impuestos aquí en el kernel: SSID ≤ 32 (802.11), pass WPA ≤ 64.
 const WLAN_SSID_MAX: usize = 32;
@@ -227,6 +230,13 @@ impl crate::vfs::devfs::Device for WlanDevice {
             }
             WLAN_SCAN => {
                 request_scan();
+                Ok(0)
+            }
+            WLAN_FORGET => {
+                if crate::scheduler::process::caller_creds().0 != 0 {
+                    return Err(KError::PermissionDenied);
+                }
+                crate::drivers::wifi_store::clear()?;
                 Ok(0)
             }
             _ => Err(KError::InvalidArgument),
