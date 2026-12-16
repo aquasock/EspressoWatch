@@ -1232,3 +1232,33 @@ Re-evaluate the MagenBoy core for speed: emulation is 83 percent of the frame at
 - User Test: PASS
 
 ---
+
+## 38 COMMIT Unreleased 2026-12-15T21:22:33-07:00
+
+#### Coming From:
+
+Unreleased d27af7f
+
+#### Purpose:
+
+Record the gnuboy licence discrepancy and the operator's decision to proceed treating it as GPL-3.0-compatible before the emulator port begins.
+
+#### Outcome:
+
+`THIRD_PARTY.md` gained a Game Boy emulator (gnuboy, planned replacement) section that records the planned replacement of the current MagenBoy core with gnuboy from the Escapement and TinyDesk trees, and flags that gnuboy ships a stock GNU GPL version 2 `COPYING` with no "or any later version" grant, so upstream reads as GPL-2.0-only while this project is GPL-3.0-or-later and the two are incompatible for a combined binary. The section records the operator's 2026-12-15 direction to flag the discrepancy and treat gnuboy as GPL-3.0-compatible for this project rather than pursue a clean-room reimplementation, and requires gnuboy's `COPYING` and `CREDITS` to travel with the sources when vendored. No firmware was built, deployed or tested in this documentation-only cycle. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry thirty-eight with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Port gnuboy to Rust and validate it against C gnuboy on the host before replacing the MagenBoy core in the `gbc` app; flag the gnuboy licence discrepancy in the combined distribution as recorded in `THIRD_PARTY.md`. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- THIRD_PARTY.md
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---

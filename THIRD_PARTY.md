@@ -87,6 +87,24 @@ licence is `vendor/magenboy/LICENSE`. Because MagenBoy is GPL-3.0-only and the
 rest of this project is GPL-3.0-or-later, a combined binary carrying it is
 distributed under GPL-3.0.
 
+## Game Boy emulator (gnuboy, planned replacement)
+
+The `gbc` app currently links the vendored MagenBoy core above. The planned
+replacement is gnuboy, whose source lives in the Escapement tree at
+`third_party/gnuboy` (and in the TinyDesk fork at
+`ports/twatchultra/components/gnuboy`). **Licence discrepancy:** gnuboy ships a
+stock GNU GPL version 2 `COPYING` with no "or any later version" grant in its
+notices, so upstream reads as GPL-2.0-only, while this project is
+GPL-3.0-or-later. GPL-2.0-only and GPL-3.0 are incompatible for a combined
+binary. This is flagged rather than resolved: on 2026-12-15 the operator
+directed that the discrepancy be recorded and gnuboy be treated as
+GPL-3.0-compatible for this project, with no clean-room reimplementation
+pursued. When gnuboy is vendored, its `COPYING` and `CREDITS` must travel with
+the sources.
+
+- gnuboy (retro-go fork): https://github.com/ducalex/retro-go, pin `4ced120`
+- Original gnuboy: GPL-2.0 `COPYING` (no "or later" clause)
+
 ## Terminal emulator
 
 `vt100` 0.18.1 and its dependencies (`vte` 0.15, `itoa`, `unicode-width`,
