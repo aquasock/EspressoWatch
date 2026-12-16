@@ -1199,3 +1199,36 @@ The board no longer resets on SD reads and the first GBC build runs on the watch
 - User Test: PASS
 
 ---
+
+
+## 37 COMMIT Unreleased 2026-12-15T20:59:38-07:00
+
+#### Coming From:
+
+Unreleased 0a0c4af
+
+#### Purpose:
+
+Clear the console text out of the emulator frame, top-align the 320x288 Game Boy image, and add per-phase profiling to gbc so the next optimisation target is measured rather than guessed.
+
+#### Outcome:
+
+`userland/apps/src/bin/gbc.rs` now clears the whole framebuffer with `FBIO_CLEAR` and presents it once before the first band, so the top and bottom letterbox rows no longer keep the old console banner, places the 2x image at framebuffer y=0 with the touch pad regions moved to panel rows 45..332 and the Select/Start strip at 333..444, and accumulates emulation, blit, present and touch microseconds with a 120-frame report. `vendor/magenboy/src/mmu/io_bus.rs` gates the APU register read/write arms behind the existing `apu` feature so the 32 KB text slot holds the profiling build; gbc is 35,236 bytes compacted. On the watch, 120 Zelda DX frames reported emu_us=18,070,731, blit_us=2,089,092, pres_us=1,579,161 and touch_us=97,660, i.e. 150.6 ms emulation, 17.4 ms blit, 13.2 ms present and 0.8 ms touch per frame, 21,757 ms total for 120 frames (~5.5 fps), with the 1 MiB ROM loading in 3,430 ms. The release build passed with image 2,805,952 bytes sha256 `4747c398bedfac3475191f01a2ac7976572518a29098054ed3e586a2499ddbbd`, flashed at 0x20000 with its hash verified; the host suite passed 661 of 661 tests with one skip. The operator reported `looks good` on the cleared profiling build and requested the image be top-aligned; the top-aligned image was flashed and a 5-frame SSH run completed with the same load and mode lines. README was updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry thirty-seven with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Re-evaluate the MagenBoy core for speed: emulation is 83 percent of the frame at 150.6 ms against 17.4 ms blit and 13.2 ms present, so the next cycle should compare MagenBoy's dispatch and memory model with the C gnuboy port's measured 13.8 ms/frame and decide whether to optimise the Rust core, replace it, or split the work across cores. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- userland/apps/src/bin/gbc.rs
+- vendor/magenboy/src/mmu/io_bus.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

@@ -4,7 +4,7 @@
 //! `gbc` — Game Boy / Game Boy Color emulator on the watch.
 //!
 //! Runs the vendored MagenBoy core in userland, maps the 160x144 frame 2x into
-//! the shared framebuffer (320x288, centred), presents it as one band, and
+//! the shared framebuffer (320x288, top-aligned), presents it as one band, and
 //! samples `/dev/touch0` for on-screen controls.
 
 extern crate alloc;
@@ -12,14 +12,16 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use libc::{
-    arg, close, ioctl, open, read, seek, sleep_ms, uptime_ms, write, O_RDONLY,
+    arg, close, gettimeofday, ioctl, open, read, seek, sleep_ms, timeval, uptime_ms, write,
+    O_RDONLY,
 };
 
 const FBIO_GET_VSCREENINFO: u32 = 0x4600;
 const FBIO_CLEAR: u32 = 0x4601;
+const FBIO_PRESENT: u32 = 0x4604;
 const FBIO_PRESENT_BAND: u32 = 0x4608;
 const FBIO_MAP: u32 = 0x4607;
 
@@ -63,6 +65,7 @@ impl Fb {
     fn height(&self) -> usize { self.height }
     fn address(&self) -> usize { self.addr }
     fn clear(&self) { let _ = ioctl(self.fd, FBIO_CLEAR, 0); }
+    fn present(&self) { let _ = ioctl(self.fd, FBIO_PRESENT, 0); }
     fn present_band(&self, y: usize, h: usize) {
         let _ = ioctl(self.fd, FBIO_PRESENT_BAND, ((y & 0xFFFF) << 16) | (h & 0xFFFF));
     }
@@ -145,6 +148,16 @@ fn out_line(label: &str, a: u32, mid: &str, b: u32, tail: &str) {
     out_num(b);
     out(tail);
 }
+fn now_us() -> u32 {
+    let mut tv = timeval { tv_sec: 0, tv_usec: 0 };
+    gettimeofday(&mut tv);
+    (tv.tv_sec as u32)
+        .wrapping_mul(1_000_000)
+        .wrapping_add(tv.tv_usec as u32)
+}
+
+static BLIT_US: AtomicU32 = AtomicU32::new(0);
+
 const GB_W: usize = 160;
 const GB_H: usize = 144;
 const SCALE: usize = 2;
@@ -184,6 +197,7 @@ struct Gfx {
 
 impl GfxDevice for Gfx {
     fn swap_buffer(&mut self, buffer: &[Pixel; GB_H * GB_W]) {
+        let t0 = now_us();
         let mut sy = 0usize;
         while sy < GB_H {
             let row = &buffer[sy * GB_W..(sy + 1) * GB_W];
@@ -208,6 +222,7 @@ impl GfxDevice for Gfx {
             }
             sy += 1;
         }
+        BLIT_US.fetch_add(now_us().wrapping_sub(t0), Ordering::Relaxed);
     }
 }
 
@@ -228,12 +243,12 @@ fn poll_touch(fd: i32) -> u8 {
     let mut bits = 0u8;
 
     // The framebuffer sits at panel (45,45) inside the 410x502 glass, and the
-    // 320x288 game image is centred in the 320x400 framebuffer (56 rows above).
-    // D-pad: left third of the game image, four triangular quadrants around the
-    // centre, with a 20-pixel dead zone.
-    if x >= 45 && x <= 145 && y >= 101 && y <= 388 {
+    // 320x288 game image is top-aligned in the 320x400 framebuffer, so it spans
+    // panel rows 45..332. D-pad: left third of the game image, four triangular
+    // quadrants around the centre, with a 20-pixel dead zone.
+    if x >= 45 && x <= 145 && y >= 45 && y <= 332 {
         let dx = x - 95;
-        let dy = y - 244;
+        let dy = y - 189;
         if dx * dx + dy * dy > 20 * 20 {
             let b = if dx.abs() > dy.abs() {
                 if dx < 0 { Button::Left } else { Button::Right }
@@ -246,13 +261,13 @@ fn poll_touch(fd: i32) -> u8 {
 
     // A/B: right third of the game image, split vertically: B on the left half,
     // A on the right half.
-    if x >= 250 && x <= 364 && y >= 101 && y <= 388 {
+    if x >= 250 && x <= 364 && y >= 45 && y <= 332 {
         bits |= if x >= 307 { bit(Button::A) } else { bit(Button::B) };
     }
 
-    // Select/Start: the 56-pixel strip under the game image (framebuffer rows
-    // 344..399, panel rows 389..444), which the game itself does not occupy.
-    if x >= 45 && x <= 364 && y >= 389 && y <= 444 {
+    // Select/Start: the strip under the game image (framebuffer rows 288..399,
+    // panel rows 333..444), which the game itself does not occupy.
+    if x >= 45 && x <= 364 && y >= 333 && y <= 444 {
         bits |= if x < 205 { bit(Button::Select) } else { bit(Button::Start) };
     }
 
@@ -333,9 +348,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         return 1;
     }
     let x0 = (fb_w - DST_W) / 2;
-    let y0 = (fb_h - DST_H) / 2;
-
-    fb.clear();
+    let y0 = 0usize;
 
     let gfx = Gfx {
         fb: fb.address() as *mut u8,
@@ -361,36 +374,44 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     out_num(DST_H as u32);
     out("\n");
 
+    // Clear the console text out of the frame and push the whole frame once,
+    // so the top and bottom letterbox rows do not keep showing the old console.
+    fb.clear();
+    fb.present();
+
     let start = uptime_ms();
     let mut frames: u32 = 0;
-    let mut emu_ms_sum: usize = 0;
-    let mut emu_ms_max: usize = 0;
+    let mut touch_us: u32 = 0;
+    let mut emu_us: u32 = 0;
+    let mut blit_us: u32 = 0;
+    let mut present_us: u32 = 0;
 
     loop {
+        let t0 = now_us();
         PAD_BITS.store(poll_touch(touch_fd), Ordering::Relaxed);
-        let f0 = uptime_ms();
+        let t1 = now_us();
+        let b0 = BLIT_US.load(Ordering::Relaxed);
         gb.cycle_frame();
-        let f1 = uptime_ms();
+        let b1 = BLIT_US.load(Ordering::Relaxed);
+        let t2 = now_us();
         let _ = fb.present_band(y0, DST_H);
+        let t3 = now_us();
         frames += 1;
 
-        let emu = f1.saturating_sub(f0);
-        emu_ms_sum += emu;
-        if emu > emu_ms_max {
-            emu_ms_max = emu;
-        }
+        let blit = b1.wrapping_sub(b0);
+        touch_us = touch_us.wrapping_add(t1.wrapping_sub(t0));
+        emu_us = emu_us.wrapping_add(t2.wrapping_sub(t1).wrapping_sub(blit));
+        blit_us = blit_us.wrapping_add(blit);
+        present_us = present_us.wrapping_add(t3.wrapping_sub(t2));
 
         if frames % 120 == 0 {
-            let elapsed = uptime_ms().saturating_sub(start).max(1);
-            out_line(
-                "gbc: frame ",
-                frames,
-                " elapsed ",
-                elapsed as u32,
-                " ms\n",
-            );
-            emu_ms_sum = 0;
-            emu_ms_max = 0;
+            out_line("gbc: f=", frames, " emu_us=", emu_us, "\n");
+            out_line("gbc: blit_us=", blit_us, " pres_us=", present_us, "\n");
+            out_line("gbc: touch_us=", touch_us, "", 0, "\n");
+            touch_us = 0;
+            emu_us = 0;
+            blit_us = 0;
+            present_us = 0;
         }
 
         if max_frames != 0 && frames >= max_frames {
