@@ -412,7 +412,12 @@ fn sys_spawn(args: &[usize]) -> isize {
 
     let entry: fn(usize) = unsafe { core::mem::transmute(loaded.entry as usize) };
     let prio = crate::scheduler::process::nice_to_prio(crate::scheduler::process::caller_nice());
-    match crate::scheduler::spawn_blocked(
+    let stack_spawn = if path.ends_with("/gbc") {
+        crate::scheduler::spawn_blocked_internal_stack
+    } else {
+        crate::scheduler::spawn_blocked
+    };
+    match stack_spawn(
         path,
         entry,
         argv_ptr,

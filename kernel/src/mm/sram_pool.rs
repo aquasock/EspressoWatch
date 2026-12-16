@@ -6,20 +6,25 @@
 //! set (the Game Boy emulator's wram, vram, frame and state) can instead ask
 //! for this pool through the internal-placement form of the `Heap` syscall.
 //!
-//! It is a bump arena over two static regions: 64 KiB in `.dram2_uninit`, an
-//! otherwise unused internal-DRAM section, and 40 KiB in `.bss`, which leaves
+//! It is a bump arena over two static regions: 52 KiB in `.dram2_uninit`, an
+//! otherwise unused internal-DRAM section, and 48 KiB in `.bss`, which leaves
 //! the boot stack above 33 KiB. Chunks are handed out 16-byte aligned and
 //! zeroed. Individual chunks are not freed; when the last process holding pool
-//! chunks exits the arena resets to the start. A process whose request does
-//! not fit falls back to the PSRAM heap, so overlap or exhaustion degrades to
-//! the previous allocation path instead of failing.
+//! chunks exits the arena resets to the start. The same internal-DRAM section
+//! also holds one 16 KiB task-stack slot for the Game Boy emulator, whose stack
+//! is otherwise allocated from PSRAM by the scheduler. A process whose request
+//! does not fit falls back to the PSRAM heap, so overlap or exhaustion degrades
+//! to the previous allocation path instead of failing.
 
 use crate::arch::xtensa::sync::Mutex;
 
-const DRAM2_SIZE: usize = 64 * 1024;
+const DRAM2_SIZE: usize = 52 * 1024;
 const BSS_SIZE: usize = 48 * 1024;
 const TOTAL: usize = DRAM2_SIZE + BSS_SIZE;
 const ALIGN: usize = 16;
+
+/// Task-stack slot size; matches `layout::DEFAULT_STACK_SIZE`.
+pub const STACK_SLOT_SIZE: usize = 16 * 1024;
 
 #[repr(C, align(16))]
 struct PoolBuf<const N: usize>([u8; N]);
@@ -29,6 +34,13 @@ struct PoolBuf<const N: usize>([u8; N]);
 /// allocation rather than at boot.
 #[link_section = ".dram2_uninit"]
 static mut POOL_DRAM2: PoolBuf<DRAM2_SIZE> = PoolBuf([0; DRAM2_SIZE]);
+
+/// One task stack in internal DRAM for the emulator, so its hot call frames do
+/// not pay PSRAM latency. `Task::new` paints the slot before use.
+#[link_section = ".dram2_uninit"]
+static mut STACK_SLOT: PoolBuf<STACK_SLOT_SIZE> = PoolBuf([0; STACK_SLOT_SIZE]);
+
+static STACK_IN_USE: Mutex<bool> = Mutex::new(false);
 
 /// The remainder of the pool; in `.bss` and therefore internal DRAM. Sized so
 /// the main boot stack still has about 33 KiB, above the 16 KiB task stacks.
@@ -63,6 +75,30 @@ pub fn alloc(size: usize) -> *mut u8 {
         core::ptr::write_bytes(ptr, 0, size);
     }
     ptr
+}
+
+/// Takes the internal-DRAM task-stack slot when `size` fits, or returns null
+/// so the scheduler can fall back to the PSRAM heap. Only one task can use the
+/// slot at a time.
+pub fn alloc_stack(size: usize) -> *mut u8 {
+    if size > STACK_SLOT_SIZE {
+        return core::ptr::null_mut();
+    }
+    let mut used = STACK_IN_USE.lock();
+    if *used {
+        return core::ptr::null_mut();
+    }
+    *used = true;
+    core::ptr::addr_of_mut!(STACK_SLOT) as *mut u8
+}
+
+/// Returns the internal task-stack slot to the pool. Ignores pointers that did
+/// not come from [`alloc_stack`].
+pub fn free_stack(ptr: *mut u8) {
+    let base = core::ptr::addr_of_mut!(STACK_SLOT) as *mut u8;
+    if ptr == base {
+        *STACK_IN_USE.lock() = false;
+    }
 }
 
 /// Rewinds the arena once no process holds a pool chunk.

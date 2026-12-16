@@ -33,6 +33,9 @@ pub struct Task {
     pub context: Context,
     pub stack_base: *mut u8,
     pub stack_size: usize,
+    /// True when `stack_base` is the internal-SRAM stack slot rather than a
+    /// heap allocation.
+    pub stack_in_pool: bool,
     pub exit_code: i32,
     pub is_user: bool,
     pub affinity: Option<usize>,
@@ -62,6 +65,7 @@ impl Task {
         stack_size: usize,
         priority: u8,
         is_user: bool,
+        internal_stack: bool,
     ) -> KResult<Box<Task>> {
         let requested = if stack_size == 0 {
             layout::DEFAULT_STACK_SIZE
@@ -72,7 +76,18 @@ impl Task {
         let alloc_layout =
             Layout::from_size_align(size, STACK_ALIGN).map_err(|_| KError::InvalidArgument)?;
 
-        let base = unsafe { alloc::alloc::alloc(alloc_layout) };
+        let mut stack_in_pool = false;
+        let base = if internal_stack {
+            let p = crate::mm::sram_pool::alloc_stack(size);
+            if !p.is_null() {
+                stack_in_pool = true;
+                p
+            } else {
+                unsafe { alloc::alloc::alloc(alloc_layout) }
+            }
+        } else {
+            unsafe { alloc::alloc::alloc(alloc_layout) }
+        };
         if base.is_null() {
             return Err(KError::NoMem);
         }
@@ -98,6 +113,7 @@ impl Task {
             context,
             stack_base: base,
             stack_size: size,
+            stack_in_pool,
             exit_code: 0,
             is_user,
             affinity: None,
@@ -130,7 +146,9 @@ impl Task {
 impl Drop for Task {
     fn drop(&mut self) {
         if !self.stack_base.is_null() && self.stack_size > 0 {
-            if let Ok(dealloc_layout) = Layout::from_size_align(self.stack_size, STACK_ALIGN) {
+            if self.stack_in_pool {
+                crate::mm::sram_pool::free_stack(self.stack_base);
+            } else if let Ok(dealloc_layout) = Layout::from_size_align(self.stack_size, STACK_ALIGN) {
                 unsafe { alloc::alloc::dealloc(self.stack_base, dealloc_layout) };
             }
         }

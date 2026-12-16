@@ -233,6 +233,7 @@ pub fn init() {
             layout::DEFAULT_STACK_SIZE,
             0,
             false,
+            false,
         ) {
             let mut t = idle;
             t.affinity = Some(0);
@@ -250,6 +251,7 @@ pub fn init() {
                 0,
                 layout::DEFAULT_STACK_SIZE,
                 0,
+                false,
                 false,
             ) {
                 let mut t = idle1;
@@ -272,7 +274,7 @@ pub fn spawn(
     priority: u8,
     is_user: bool,
 ) -> KResult<Tid> {
-    spawn_inner(name, entry, arg, stack_size, priority, is_user, false)
+    spawn_inner(name, entry, arg, stack_size, priority, is_user, false, false)
 }
 
 /// Creates the task in `Blocked` and does not queue it, so the caller can finish
@@ -290,7 +292,21 @@ pub fn spawn_blocked(
     priority: u8,
     is_user: bool,
 ) -> KResult<Tid> {
-    spawn_inner(name, entry, arg, stack_size, priority, is_user, true)
+    spawn_inner(name, entry, arg, stack_size, priority, is_user, true, false)
+}
+
+/// Like [`spawn_blocked`], but asks for the task stack from the internal-SRAM
+/// stack slot when it is free. The scheduler falls back to the PSRAM heap if
+/// the slot is busy or the requested size does not fit it.
+pub fn spawn_blocked_internal_stack(
+    name: &str,
+    entry: fn(usize),
+    arg: usize,
+    stack_size: usize,
+    priority: u8,
+    is_user: bool,
+) -> KResult<Tid> {
+    spawn_inner(name, entry, arg, stack_size, priority, is_user, true, true)
 }
 
 fn spawn_inner(
@@ -301,6 +317,7 @@ fn spawn_inner(
     priority: u8,
     is_user: bool,
     start_blocked: bool,
+    internal_stack: bool,
 ) -> KResult<Tid> {
     let reserved = with_sched(|s| match s.next_tid.checked_add(1) {
         Some(next) => {
@@ -316,7 +333,16 @@ fn spawn_inner(
         None => return Err(KError::NotSupported),
     };
 
-    let mut task = Task::new(tid, name, entry, arg, stack_size, priority, is_user)?;
+    let mut task = Task::new(
+        tid,
+        name,
+        entry,
+        arg,
+        stack_size,
+        priority,
+        is_user,
+        internal_stack,
+    )?;
     if name == "net" {
         task.affinity = Some(0);
     }
@@ -1102,7 +1128,7 @@ pub fn spawn_core1(
         Some(Err(e)) => return Err(e),
         None => return Err(KError::NotSupported),
     };
-    let mut task = Task::new(tid, name, entry, arg, stack_size, priority, false)?;
+    let mut task = Task::new(tid, name, entry, arg, stack_size, priority, false, false)?;
     task.affinity = Some(1);
     let inserted = with_sched(|s| {
         s.tasks.insert(tid, task);
@@ -1148,8 +1174,10 @@ pub fn run_secondary() -> ! {
 
 /// The current task's stack, as `(start, end)`.
 ///
-/// A task's stack is a kernel heap allocation (`Task::new` calls `alloc`), NOT part
-/// of its PSRAM slot -- the reserved region ends at the heap's base. So every
+/// A task's stack is normally a kernel heap allocation (`Task::new` calls `alloc`),
+/// except an opted-in task such as gbc that takes the internal-SRAM stack slot;
+/// either way it is NOT part of its PSRAM slot -- the reserved region ends at
+/// the heap's base. So every
 /// `&mut buf` a user program hands to a syscall is a heap address, and a validator
 /// that only allowed the process's own slot would reject every `read()` in the
 /// userland.

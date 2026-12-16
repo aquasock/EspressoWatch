@@ -1378,3 +1378,38 @@ Continue toward 60 fps: the Game Boy core is still 22.3 ms/frame and present 8.0
 - User Test: PASS
 
 ---
+
+## 42 COMMIT Unreleased 2026-12-15T22:28:42-07:00
+
+#### Coming From:
+
+Unreleased 6e27526
+
+#### Purpose:
+
+Give the `gbc` task an internal-SRAM stack so the emulator's hot call frames stop running from PSRAM.
+
+#### Outcome:
+
+`kernel/src/mm/sram_pool.rs` shrinks the `.dram2_uninit` data pool from 64 KB to 52 KB and adds a separate 16 KB `STACK_SLOT` beside it in the same section, with an in-use flag and `alloc_stack`/`free_stack` helpers. `Task::new` in `kernel/src/scheduler/task.rs` takes an `internal_stack` flag, uses the pool slot when it is available and the request fits and falls back to the heap otherwise, records `stack_in_pool` and returns the slot from `Drop`. `kernel/src/scheduler/mod.rs` adds `spawn_blocked_internal_stack` and passes the flag through `spawn_inner`; `shell/commands::spawn_child` and the `Spawn` syscall select it when the path ends in `/gbc`. Only one gbc can hold the slot at a time. A temporary address print showed the running stack at `0x3fced2f0` inside the slot and the `Gnuboy` struct at `0x3fcc6490` inside `POOL_BSS`, and two back-to-back 120-frame runs completed with the slot reused. The release build passed with `gbc` at 36,768 bytes and image 2,809,344 bytes, sha256 `f23f55d2617494e75000384baf4492d2eef8efbb487ec9e5d599a9b893c6e0bf`, flashed at `0x20000`; the host suite passed 661 of 661 tests with one skip. On the watch, 120 Zelda DX frames reported roughly 2.62 s emulation and 0.96 s present in 3.61 to 3.65 s total, about 30.1 to 30.4 ms per frame and 33 fps end to end, a marginal gain over the prior 30.4 ms. The operator tested the build on the watch and reported `pass`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry forty-two with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Continue toward 60 fps with the core as the dominant cost at about 22 ms/frame against 8 ms present: profile the CPU interpreter and PPU on the watch, then make targeted changes to the hot paths the profile identifies. Present still spends about 3.4 ms above the 4.6 ms QSPI wire time, so chunking and staging overhead remains worth revisiting. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- kernel/src/mm/sram_pool.rs
+- kernel/src/scheduler/mod.rs
+- kernel/src/scheduler/task.rs
+- kernel/src/shell/commands/mod.rs
+- kernel/src/syscall/handler.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

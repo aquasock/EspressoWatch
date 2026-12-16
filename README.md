@@ -170,7 +170,7 @@ Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
 
 Memory layout defined in `kernel/src/prelude.rs` (`layout`).
 
-- **Kernel Heap** (`kernel/src/mm/heap.rs`): Uses `esp_alloc::HEAP` combining 128 KB internal SRAM and ~6 MB external PSRAM. Heap stats are exposed via `/bin/free` and `/proc/meminfo`. Opted-in userland processes can also allocate from a separate 112 KB internal-SRAM pool (`kernel/src/mm/sram_pool.rs`, 64 KB in `.dram2_uninit` and 48 KB in `.bss`) through the internal-placement form of the `Heap` syscall, falling back to PSRAM when it does not fit; the pool resets when its last process exits.
+- **Kernel Heap** (`kernel/src/mm/heap.rs`): Uses `esp_alloc::HEAP` combining 128 KB internal SRAM and ~6 MB external PSRAM. Heap stats are exposed via `/bin/free` and `/proc/meminfo`. Opted-in userland processes can also allocate from a separate 100 KB internal-SRAM pool (`kernel/src/mm/sram_pool.rs`, 52 KB in `.dram2_uninit` and 48 KB in `.bss`) through the internal-placement form of the `Heap` syscall, falling back to PSRAM when it does not fit; the pool resets when its last process exits. The same `.dram2_uninit` section holds one 16 KB internal-SRAM task-stack slot.
 - **PSRAM Executable Slot Pool** (`kernel/src/mm/psram_exec.rs`): Reserved 2 MB region split into:
   - 1 MB text region (mapped on the instruction bus at `0x43800000`; `0x42800000` collides with the data cache's own PSRAM entries).
   - 1 MB data region, directly above the text half in physical PSRAM.
@@ -178,7 +178,7 @@ Memory layout defined in `kernel/src/prelude.rs` (`layout`).
   - Code is written through data alias and executed through instruction bus alias, maintaining cache coherence via `Cache_WriteBack_All` and `Cache_Invalidate_ICache_All`.
 - **Memory Model & Architecture (NOMMU)**:
   - Operates on a single flat physical address space without MMU virtual paging.
-  - Task stacks are dynamically allocated from the kernel heap and monitored for stack overflow via the hardware `ASSIST_DEBUG` peripheral (`core_0_sp_min` and `core_0_sp_max` registers).
+  - Task stacks are dynamically allocated from the kernel heap and monitored for stack overflow via the hardware `ASSIST_DEBUG` peripheral (`core_0_sp_min` and `core_0_sp_max` registers); the `gbc` task may take a 16 KB internal-SRAM stack slot (`mm::sram_pool`) instead of the heap, falling back to PSRAM if the slot is busy.
   - Task stacks are painted with `0xDEADBEEF` at creation; `stack_high_water()` monitors peak stack usage, requiring at least a 25% free margin.
   - **PSRAM-Exec Slot Isolation**: 32 independent slots of 32 KB in PSRAM enforce execution boundaries for userland ELF binaries.
   - **Syscall Pointer Validation**: The `validate_user(ptr, len)` routine validates every pointer crossing the syscall boundary, guaranteeing user processes can only read and write within their designated stack range or their process PSRAM data slot.

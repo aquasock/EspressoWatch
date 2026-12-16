@@ -211,7 +211,14 @@ fn spawn_child(
     };
 
     let entry: fn(usize) = unsafe { core::mem::transmute(loaded.entry as usize) };
-    let tid = match scheduler::spawn_blocked(
+    // The emulator's core keeps its hottest call frames on the stack, so give
+    // it the internal-SRAM stack slot when no other gbc holds it.
+    let stack_spawn = if path.ends_with("/gbc") {
+        scheduler::spawn_blocked_internal_stack
+    } else {
+        scheduler::spawn_blocked
+    };
+    let tid = match stack_spawn(
         name,
         entry,
         argv_ptr,
