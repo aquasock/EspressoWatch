@@ -1159,3 +1159,43 @@ The 2 MB pool is restored and the ratatui framework is removed; a lighter replac
 - User Test: PASS
 
 ---
+
+
+## 36 COMMIT Unreleased 2026-12-15T20:45:59-07:00
+
+#### Coming From:
+
+Unreleased bab3578
+
+#### Purpose:
+
+Fix the SD/FAT32 read path that starved the watchdog and reset the board, and land the first userland Game Boy / Game Boy Color emulator on the watch.
+
+#### Outcome:
+
+`kernel/src/fs/fat32.rs` now chunks `read_at` into 8 KiB pieces and drops the filesystem lock between them, carries a per-inode read cursor so sequential reads continue from the last cluster instead of re-walking the chain, feeds the watchdog during reads and directory scans, and keeps the lock only for each chunk; `kernel/src/drivers/sd.rs` feeds the watchdog around block transfers and long token/busy waits and retries the card handshake three times with the bus idled between attempts. `kernel/src/mm/user_heap.rs` raises the single-request heap cap to 5 MiB so a 1 MiB cartridge loads as one block. The MagenBoy core is vendored under `vendor/magenboy` with its static allocator replaced by `alloc`, a borrowed ROM in the MBC initializer, heap `Vec` VRAM/WRAM/PPU/APU buffers and `log` compiled out; the new `gbc` app loads a ROM from the VFS, renders 160x144 at 2x centred in the 320x288 area of the shared framebuffer, presents one band per frame, maps `/dev/touch0` to the Game Boy pad, and reports load and frame times. The release build passed and the image was 2,807,872 bytes, sha256 `88e0583ec0fb66c91ee0cb25d19c460ac90c803ca9bcb85e22a243b22b69aaa1`, flashed at 0x20000 with its hash verified; the host suite passed 661 of 661 tests with one existing skip. The watch booted with `/mnt/sd` mounted in 7,602 MiB, `sha256sum` on the SD Zelda ROM matched `5dee5816ed9b46cfc4a2d94f275e555dd3c5080eca00ded975a41a881a6d4c06` with uptime advancing and no reset, and `gbc` loaded the 1 MiB ROM in 3,429 ms and ran 10 frames in 2,302 ms without a reset. The operator tested the build and reported `pass`. README, THIRD_PARTY and reference record FS-021 were updated; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry thirty-six with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The board no longer resets on SD reads and the first GBC build runs on the watch at roughly 4 fps; the next cycle is emulator performance (the 160x144 2x blit and CPU interpreter are the likely costs), then touch pad tuning, audio and save RAM. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- THIRD_PARTY.md
+- kernel/build.rs
+- kernel/src/drivers/sd.rs
+- kernel/src/fs/fat32.rs
+- kernel/src/mm/user_heap.rs
+- userland/Cargo.lock
+- userland/apps/Cargo.toml
+- userland/apps/src/bin/gbc.rs
+- vendor/magenboy/
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

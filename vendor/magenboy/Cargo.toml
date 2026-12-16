@@ -1,0 +1,13 @@
+[package]
+name = "magenboy_core"
+version = "4.2.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "no_std Game Boy / Game Boy Color emulator core (vendored from alloncm/MagenBoy)"
+
+[features]
+apu = []
+dbg = []
+
+[dependencies]
+log = { version = "0.4", default-features = false, features = ["max_level_off"] }

@@ -85,7 +85,7 @@ Everything below was exercised on the watch itself, not carried over from the bo
 - **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **661 host unit tests passing** across 16 harnesses (`python3 tools/tests/run_all.py`).
 - **Boot**: kernel initialisation, 128 KB SRAM heap plus 6291456 bytes (6 MB) of QUAD PSRAM added, and the full VFS mounted — espfs on `/`, ramfs on `/tmp`, `/run` and `/mnt`, procfs, sysfs, devfs and littlefs on `/mnt/lfs`.
 - **PSRAM Execution**: the instruction-bus window at `0x43800000` maps the reserved region and the boot selftest reports `code EXECUTED from PSRAM returned 42`; userland ELFs then load and run from that pool.
-- **Userland**: **224 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
+- **Userland**: **225 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
 - **Shells**: an interactive userland shell on the serial console and over SSH. Verified: `uname -a` reports `EspressoOS esp32s3 0.2.0-dev`, `ls /` lists the twelve root directories, and command output round-trips.
 - **Wi-Fi + TCP/IP**: `wifi scan` returns visible access points, `wifi connect` associates and DHCP assigns an address, and `netstat -l` then shows listeners.
 - **SSH-2.0 Server**: `SSH-2.0-EspressoOS_0.1` with curve25519-sha256, ssh-ed25519 and chacha20-poly1305@openssh.com. The Ed25519 host key is generated from the hardware TRNG on first boot and persisted to NVS. Public-key login from a host is verified against `/etc/authorized_keys`.
@@ -151,7 +151,7 @@ Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
    - Mount root `/` from NOR flash (`EspFs::mount()`). Falls back to `ramfs` if EspFs is unformatted or corrupt.
    - Mount `/tmp` (ramfs, `0o1777`), `/run` (ramfs), `/proc` (procfs), `/sys` (sysfs), `/mnt` (ramfs), and `/mnt/lfs` (`LittleFs` on NOR flash).
 6. **PID 0 File Descriptor Table**: Seed `/dev/console` for standard streams (fd 0, 1, 2).
-7. **Userland Deployment**: `install_userland()` inspects all 224 compacted embedded binaries, deploys or updates `/bin/*` on EspFs, and creates canonical `/bin` symlinks (`[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`).
+7. **Userland Deployment**: `install_userland()` inspects all 225 compacted embedded binaries, deploys or updates `/bin/*` on EspFs, and creates canonical `/bin` symlinks (`[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`).
 8. **System Files & CoreDump Setup**: `coredump::init()` scans `0x00FF_0000` for persisted `ECDP` fault records, and `init_etc_files()` seeds `/etc/rc`, canonical LFS 13.1 configuration files (`/etc/nsswitch.conf`, `/etc/locale.conf`, `/etc/inputrc`, `/etc/services.conf`, `/etc/adjtime`, `/etc/timezone`, `/etc/protocols`, `/etc/services`, `/etc/tmpfiles.d/tmp.conf`), declarative `.service` units under `/etc/services.d/`, and FHS symlinks (`/var/run -> /run`, `/var/lock -> /run/lock`, `/etc/mtab -> /proc/self/mounts`). If `/etc/passwd` exists, the kernel logs a warning noting custom SSH credentials are active.
 9. **I2C and SPI Init**: Initialize `I2C0` and `SPI2`.
 10. **Scheduler & Supervisor Bring-up**: Task creation:
@@ -474,7 +474,7 @@ export RUSTC="$HOME/esp-rust/esp-os/bin/rustc"
 cargo build --release
 ```
 
-`kernel/build.rs` compiles all 224 userland binaries, extracts relocation fixup tables, compacts non-loadable ELF metadata (`compact_elf`), and embeds them into the kernel image. It shells out to `cargo` for each binary, which is why the `esp` toolchain's cargo must come first on `PATH` — the rustup shim resolves instead and the nested build fails with a missing `rust-src` manifest that reads as a dependency problem.
+`kernel/build.rs` compiles all 225 userland binaries, extracts relocation fixup tables, compacts non-loadable ELF metadata (`compact_elf`), and embeds them into the kernel image. It shells out to `cargo` for each binary, which is why the `esp` toolchain's cargo must come first on `PATH` — the rustup shim resolves instead and the nested build fails with a missing `rust-src` manifest that reads as a dependency problem.
 
 Then save an image and write it. The board's console is USB Serial/JTAG and esptool reaches it directly:
 
@@ -508,7 +508,7 @@ The following feature flags are available in `kernel/Cargo.toml`:
 #### Compiling with Custom Profiles:
 
 ```bash
-# Standard Production Build (Single-core ProCpu determinism, baseline memory protection, 224 ELFs):
+# Standard Production Build (Single-core ProCpu determinism, baseline memory protection, 225 ELFs):
 cargo run --release
 
 # Dual-Core SMP Multiprocessing:
@@ -534,7 +534,7 @@ cargo run --release --features "smp pms"
 ========================================
 [kernel] flash: 16 MB usable
 [kernel] / mounted on flash (espfs)
-[kernel] userland: 224 binaries installed/updated in EspFs
+[kernel] userland: 225 binaries installed/updated in EspFs
 [net] connecting to SSID '...'
 [net] associated with AP; negotiating DHCP...
 [net] IP = 192.168.2.146
@@ -548,7 +548,7 @@ esp32s3:~$
 
 ## 5. Complete Command Reference
 
-The system includes **224 userland binaries** in `/bin` (plus 6 canonical symlinks: `[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`) alongside shell built-in commands.
+The system includes **225 userland binaries** in `/bin` (plus 6 canonical symlinks: `[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`) alongside shell built-in commands.
 
 ### Userland Binaries (`/bin/*`)
 
@@ -776,6 +776,7 @@ The system includes **224 userland binaries** in `/bin` (plus 6 canonical symlin
 222. **`led`**: Sets the WS2812B bead through `/dev/rgb0` (`led <RRGGBB>|status`); not initialised on this board because GPIO 38 is the panel's QSPI data lane.
 223. **`haptic`**: Drives the DRV2605 haptic amplifier through `/dev/haptic0` (`haptic tap|play N|stop|status`).
 224. **`touchpad`**: Queries the CST9220 touch controller through `/dev/touch0` (`touchpad status|clear|last`), reporting chip info, counters and the last decoded point.
+225. **`gbc`**: Game Boy / Game Boy Color emulator running the vendored MagenBoy core in userland (`gbc <rom.gbc> [frames]`); loads the ROM from any VFS path into the PSRAM heap, renders 160x144 at 2x into the shared framebuffer as a centred 320x288 image, presents one band per frame, and maps `/dev/touch0` to the Game Boy pad. Runs at roughly 4 fps in the first build.
 
 ---
 
@@ -835,7 +836,7 @@ EspressoOS/
 │   └── config.toml          # Xtensa target config and espflash runner setup
 ├── bootloader/              # Second-stage bootloader skeleton (future phase)
 ├── kernel/                  # EspressoOS Kernel crate
-│   ├── build.rs             # Build script: compiles & compacts 224 userland ELFs + ESPF fixup tables
+│   ├── build.rs             # Build script: compiles & compacts 225 userland ELFs + ESPF fixup tables
 │   ├── src/
 │   │   ├── arch/xtensa/     # Context switch, ISR vectors, and SYSTIMER driver
 │   │   ├── drivers/         # Drivers: gpio, uart, i2c, spi, crypto, flash, settings, power, ble (ble_hci, att, smp), wifi, ssh
@@ -854,7 +855,7 @@ EspressoOS/
 │   └── Cargo.toml
 ├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), and tests/ (659 host unit tests)
 ├── userland/                # no_std userland workspace (executes from PSRAM)
-│   ├── apps/src/bin/        # Source code for 224 userland binaries (/bin/*)
+│   ├── apps/src/bin/        # Source code for 225 userland binaries (/bin/*)
 │   ├── libc/                # Userland base library: _start, syscall wrappers, allocator
 │   └── Cargo.toml
 ├── Cargo.lock               # Cargo workspace lockfile

@@ -826,6 +826,27 @@ impl Fat32Inner {
 
     /// Reads up to `buf.len()` bytes of the file whose data begins at
     /// `start_cluster` and whose length is `size`, starting at byte `off`.
+    /// Locates the cluster holding byte `target_idx` (in clusters) of a chain,
+    /// continuing from the inode's cursor when it is on the same chain and not
+    /// already past the target. Updates the cursor to the located cluster.
+    fn cluster_for_read(&self, first: u32, target_idx: u64, cursor: &mut ReadCursor) -> KResult<u32> {
+        let clus_bytes = self.cluster_bytes() as u64;
+        let (mut cluster, mut idx) = match *cursor {
+            Some((cf, coff, ccl)) if cf == first && coff / clus_bytes <= target_idx => {
+                (ccl, coff / clus_bytes)
+            }
+            _ => (first, 0),
+        };
+        while idx < target_idx {
+            cluster = self.next_cluster(cluster)?.ok_or(KError::Corrupt)?;
+            idx += 1;
+        }
+        *cursor = Some((first, idx * clus_bytes, cluster));
+        Ok(cluster)
+    }
+
+    /// Reads up to `buf.len()` bytes of the file whose data begins at
+    /// `start_cluster` and whose length is `size`, starting at byte `off`.
     fn read_chain(
         &self,
         start_cluster: u32,
@@ -833,21 +854,26 @@ impl Fat32Inner {
         off: u64,
         buf: &mut [u8],
     ) -> KResult<usize> {
+        let mut cursor = None;
+        self.read_chain_cursor(start_cluster, size, off, buf, &mut cursor)
+    }
+
+    /// Same as `read_chain`, with a persistent chain cursor for sequential callers.
+    fn read_chain_cursor(
+        &self,
+        start_cluster: u32,
+        size: u64,
+        off: u64,
+        buf: &mut [u8],
+        cursor: &mut ReadCursor,
+    ) -> KResult<usize> {
         if off >= size {
             return Ok(0);
         }
         let want = buf.len().min(size.saturating_sub(off) as usize);
         let clus_bytes = self.cluster_bytes() as u64;
-
-        // Skip whole clusters to reach the one holding `off` rather than walking
-        // from the file's first byte and discarding: a large directory would
-        // otherwise re-read its chain from the start for every entry.
-        let mut skip = off / clus_bytes;
-        let mut cluster = start_cluster;
-        while skip > 0 {
-            cluster = self.next_cluster(cluster)?.ok_or(KError::Corrupt)?;
-            skip -= 1;
-        }
+        let mut idx = off / clus_bytes;
+        let mut cluster = self.cluster_for_read(start_cluster, idx, cursor)?;
         let mut within = (off % clus_bytes) as usize;
 
         let mut done = 0usize;
@@ -866,7 +892,11 @@ impl Fat32Inner {
                 // the caller gets the bytes that exist, which is what every other
                 // FAT implementation does and is better than failing the read.
                 match self.next_cluster(cluster)? {
-                    Some(c) => cluster = c,
+                    Some(c) => {
+                        cluster = c;
+                        idx += 1;
+                        *cursor = Some((start_cluster, idx * clus_bytes, cluster));
+                    }
                     None => break,
                 }
             }
@@ -1122,6 +1152,16 @@ struct WriteState {
     chain: u64,
 }
 
+/// Where a sequential reader is in a file: the first cluster the cursor was
+/// built for, the byte offset where `cluster` begins, and `cluster` itself.
+///
+/// Kept per inode for the same reason `scan` is: a chain has to be walked from
+/// its first cluster to find an arbitrary offset, so a caller reading a file in
+/// small chunks would otherwise re-walk it on every read, making a sequential
+/// read quadratic in the number of clusters. A stale or mismatched cursor falls
+/// back to walking from the first cluster, so the read stays correct.
+type ReadCursor = Option<(u32, u64, u32)>;
+
 /// One file or directory on the volume.
 pub struct FatInode {
     fs: Arc<Fat32Inner>,
@@ -1158,6 +1198,8 @@ pub struct FatInode {
     /// listing the same directory does so through a different inode and neither
     /// disturbs the other. A miss leaves the scan correct, only slower.
     scan: Mutex<Option<(usize, u64)>>,
+    /// Sequential-read position, invalidated whenever this inode's chain changes.
+    rpos: Mutex<ReadCursor>,
 }
 
 impl FatInode {
@@ -1187,6 +1229,7 @@ impl FatInode {
             }),
             entry_loc,
             scan: Mutex::new(None),
+            rpos: Mutex::new(None),
         })
     }
 
@@ -1429,11 +1472,38 @@ impl Inode for FatInode {
             return Err(KError::IsADirectory);
         }
         let (first, len) = self.live();
-        if first < 2 {
+        if first < 2 || off >= len {
             return Ok(0);
         }
-        let _g = self.fs.lock.lock();
-        self.fs.read_chain(first, len, off, buf)
+        let want = buf.len().min(len.saturating_sub(off) as usize);
+        // A large read is split into chunks and the filesystem lock dropped
+        // between them. This kernel's Mutex masks interrupts for the whole
+        // guard, and one 1 MiB read at SD speed is longer than the 10 s
+        // hardware watchdog: held that long the heartbeat cannot run and the
+        // board is reset for doing ordinary file I/O.
+        const READ_CHUNK: usize = 8 * 1024;
+        let mut cursor = *self.rpos.lock();
+        let mut done = 0usize;
+        while done < want {
+            let chunk = (want - done).min(READ_CHUNK);
+            let n = {
+                let _g = self.fs.lock.lock();
+                self.fs.read_chain_cursor(
+                    first,
+                    len,
+                    off + done as u64,
+                    &mut buf[done..done + chunk],
+                    &mut cursor,
+                )?
+            };
+            *self.rpos.lock() = cursor;
+            done += n;
+            crate::drivers::watchdog::feed();
+            if n < chunk {
+                break;
+            }
+        }
+        Ok(done)
     }
 
     /// Writes into this file, allocating clusters as the length grows.
@@ -1454,6 +1524,7 @@ impl Inode for FatInode {
             return Ok(0);
         }
 
+        *self.rpos.lock() = None;
         let _g = self.fs.lock.lock();
         // Marked before the chain is touched, so the flag can never land after
         // the data it is meant to protect.
@@ -1578,6 +1649,7 @@ impl Inode for FatInode {
             None => return Err(KError::NotSupported),
         };
 
+        *self.rpos.lock() = None;
         let _g = self.fs.lock.lock();
         self.fs.mark_dirty()?;
 
@@ -1961,7 +2033,12 @@ impl Inode for FatInode {
             }
         }
         let mut lfn = LfnBuf::new();
+        let mut scanned = 0usize;
         loop {
+            scanned += 1;
+            if scanned % 64 == 0 {
+                crate::drivers::watchdog::feed();
+            }
             let entry = match self.entry_at(off)? {
                 Some(e) => e,
                 None => return Ok(None),

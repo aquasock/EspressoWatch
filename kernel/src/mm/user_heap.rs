@@ -20,9 +20,10 @@ use crate::prelude::*;
 /// the kernel heap's own chunks and covers every normal userland allocation.
 const HEAP_ALIGN: usize = 16;
 
-/// Largest single request. With 6 MB of PSRAM heap a process can need hundreds
-/// of kilobytes; a megabyte cap per call stops a runaway allocator from eating the heap.
-const MAX_REQUEST: usize = 1024 * 1024;
+/// Largest single request. A Game Boy cartridge image can be up to 4 MB and is
+/// loaded as one heap block, so the cap sits above that while still stopping a
+/// runaway allocator from asking for more than the whole PSRAM heap.
+const MAX_REQUEST: usize = 5 * 1024 * 1024;
 
 struct Chunk {
     pid: u32,

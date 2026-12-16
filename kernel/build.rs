@@ -42,7 +42,7 @@ const APPS: &[&str] = &[
     "pstree", "pidof", "killall", "pmap", "pwdx",
     "findmnt", "mountpoint", "lsblk", "lslocks", "uuidgen", "ss",
     "gzip", "awk",
-    "sdprobe", "sdread", "button", "lcd", "led", "haptic", "touchpad",
+    "sdprobe", "sdread", "button", "lcd", "led", "haptic", "touchpad", "gbc",
 ];
 
 // Every binary links at the same address and the loader relocates it into whatever
@@ -480,6 +480,7 @@ fn main() {
     ensure_wifi_credentials(&_manifest_for_init);
     println!("cargo:rerun-if-changed=../userland/apps/src");
     println!("cargo:rerun-if-changed=../userland/libc/src");
+    println!("cargo:rerun-if-changed=../vendor/magenboy/src");
     println!("cargo:rerun-if-changed=build.rs");
 
     let manifest = env::var("CARGO_MANIFEST_DIR").unwrap();

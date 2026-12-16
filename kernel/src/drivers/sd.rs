@@ -170,7 +170,7 @@ fn release_clocks(spi: &mut spi::SpiDriver) {
 
 /// Waits for a data start token.
 fn wait_for_token(spi: &mut spi::SpiDriver) -> KResult<()> {
-    for _ in 0..200_000 {
+    for i in 0..200_000 {
         let mut tx = [0xFFu8; 1];
         let mut rx = [0u8; 1];
         spi::xfer(spi, &mut tx, &mut rx)?;
@@ -182,6 +182,13 @@ fn wait_for_token(spi: &mut spi::SpiDriver) -> KResult<()> {
         // only burn time before failing anyway.
         if rx[0] != 0xFF && rx[0] != 0x00 {
             return Err(KError::IoError);
+        }
+        // The retry loop can spin for seconds against a card that has stopped
+        // answering, with interrupts masked by the bus lock. Keep the hardware
+        // watchdog fed so a stalled card does not reset the board; the timeout
+        // still ends the wait and returns an error.
+        if i % 4096 == 4095 {
+            crate::drivers::watchdog::feed();
         }
     }
     Err(KError::Timeout)
@@ -264,7 +271,90 @@ fn read_csd(spi: &mut spi::SpiDriver, high_capacity: bool) -> Option<u32> {
     Some((c_size + 1) * 1024)
 }
 
+/// One CMD0/CMD8/ACMD41/CMD58 handshake on a locked bus.
+fn try_init(spi: &mut spi::SpiDriver) -> KResult<Geometry> {
+    // At least 74 clocks with the card deselected, which is how it powers up
+    // into native mode before it can understand a command at all.
+    let mut wtx = [0xFFu8; 10];
+    let mut wrx = [0u8; 10];
+    spi::xfer(spi, &mut wtx, &mut wrx)?;
+
+    cs_low();
+    delay_us(200);
+    let r = cmd_simple(spi, CMD0, 0, 0x95);
+    cs_high();
+    release_clocks(spi);
+    if r != R1_IDLE {
+        // 0xFF here means nothing on the bus answered, which is also what a
+        // correctly wired board reports with no card inserted.
+        return Err(KError::NotFound);
+    }
+
+    // CMD8 separates v2 from v1 and confirms the voltage window. A v1 card
+    // answers with the illegal-command bit, which is not a failure.
+    let mut r7 = [0u8; 4];
+    cs_low();
+    let r = cmd(spi, CMD8, 0x1AA, 0x87, &mut r7);
+    cs_high();
+    release_clocks(spi);
+    if r != R1_IDLE && r != 0x05 {
+        return Err(KError::IoError);
+    }
+
+    // ACMD41 through CMD55 is what takes the card out of idle, and it takes
+    // as long as the card's own power-up needs.
+    let mut ready = false;
+    for _ in 0..200 {
+        cs_low();
+        let _ = cmd_simple(spi, CMD55, 0, 0xFF);
+        cs_high();
+        release_clocks(spi);
+        delay_ms(1);
+
+        cs_low();
+        let r = cmd_simple(spi, ACMD41, 0x4000_0000, 0xFF);
+        cs_high();
+        release_clocks(spi);
+        delay_ms(2);
+        if r == R1_READY {
+            ready = true;
+            break;
+        }
+    }
+    if !ready {
+        return Err(KError::Timeout);
+    }
+
+    // OCR bit 30 is the capacity status: set means SDHC/SDXC, whose
+    // addresses are sector numbers rather than bytes.
+    let mut ocr = [0u8; 4];
+    cs_low();
+    let r = cmd(spi, CMD58, 0, 0xFF, &mut ocr);
+    cs_high();
+    release_clocks(spi);
+    if r != R1_READY {
+        return Err(KError::IoError);
+    }
+    let raw = u32::from_be_bytes(ocr);
+    let high_capacity = raw & (1 << 30) != 0;
+
+    // A card that will not give up its CSD is still usable for reads, so a
+    // failure here reports zero sectors rather than refusing the card.
+    let sectors = read_csd(spi, high_capacity).unwrap_or(0);
+
+    Ok(Geometry {
+        high_capacity,
+        sectors,
+    })
+}
+
 /// Brings the card up and records its geometry.
+///
+/// Retried as a whole: after a reset that interrupted a card transaction the
+/// card can be left mid-frame with its select still asserted, and a single
+/// CMD0 then sees no answer even though the card is fine. A few attempts with
+/// the bus deselected and idled between them recover it without needing the
+/// card to be pulled and reinserted.
 pub fn init() -> KResult<Geometry> {
     if !spi::is_ready() {
         return Err(KError::NotFound);
@@ -278,97 +368,33 @@ pub fn init() -> KResult<Geometry> {
 
     spi::set_frequency(SPI_INIT_HZ)?;
 
-    let geom = spi::with_bus(|spi| -> KResult<Geometry> {
-        // At least 74 clocks with the card deselected, which is how it powers up
-        // into native mode before it can understand a command at all.
-        let mut wtx = [0xFFu8; 10];
-        let mut wrx = [0u8; 10];
-        spi::xfer(spi, &mut wtx, &mut wrx)?;
-
-        cs_low();
-        delay_us(200);
-        let r = cmd_simple(spi, CMD0, 0, 0x95);
-        cs_high();
-        release_clocks(spi);
-        if r != R1_IDLE {
-            // 0xFF here means nothing on the bus answered, which is also what a
-            // correctly wired board reports with no card inserted.
-            return Err(KError::NotFound);
-        }
-
-        // CMD8 separates v2 from v1 and confirms the voltage window. A v1 card
-        // answers with the illegal-command bit, which is not a failure.
-        let mut r7 = [0u8; 4];
-        cs_low();
-        let r = cmd(spi, CMD8, 0x1AA, 0x87, &mut r7);
-        cs_high();
-        release_clocks(spi);
-        if r != R1_IDLE && r != 0x05 {
-            return Err(KError::IoError);
-        }
-
-        // ACMD41 through CMD55 is what takes the card out of idle, and it takes
-        // as long as the card's own power-up needs.
-        let mut ready = false;
-        for _ in 0..200 {
-            cs_low();
-            let _ = cmd_simple(spi, CMD55, 0, 0xFF);
-            cs_high();
-            release_clocks(spi);
-            delay_ms(1);
-
-            cs_low();
-            let r = cmd_simple(spi, ACMD41, 0x4000_0000, 0xFF);
-            cs_high();
-            release_clocks(spi);
-            delay_ms(2);
-            if r == R1_READY {
-                ready = true;
-                break;
+    let mut last = KError::NotFound;
+    for attempt in 0..3 {
+        crate::drivers::watchdog::feed();
+        match spi::with_bus(try_init) {
+            Ok(geom) => {
+                let _ = spi::set_frequency(SPI_RUN_HZ);
+                *STATE.lock() = Some(geom);
+                return Ok(geom);
+            }
+            Err(e) => {
+                last = e;
+                if attempt < 2 {
+                    let _ = spi::with_bus(|spi| -> KResult<()> {
+                        cs_high();
+                        release_clocks(spi);
+                        Ok(())
+                    });
+                    delay_ms(10);
+                }
             }
         }
-        if !ready {
-            return Err(KError::Timeout);
-        }
-
-        // OCR bit 30 is the capacity status: set means SDHC/SDXC, whose
-        // addresses are sector numbers rather than bytes.
-        let mut ocr = [0u8; 4];
-        cs_low();
-        let r = cmd(spi, CMD58, 0, 0xFF, &mut ocr);
-        cs_high();
-        release_clocks(spi);
-        if r != R1_READY {
-            return Err(KError::IoError);
-        }
-        let raw = u32::from_be_bytes(ocr);
-        let high_capacity = raw & (1 << 30) != 0;
-
-        // A card that will not give up its CSD is still usable for reads, so a
-        // failure here reports zero sectors rather than refusing the card.
-        let sectors = read_csd(spi, high_capacity).unwrap_or(0);
-
-        Ok(Geometry {
-            high_capacity,
-            sectors,
-        })
-    });
+    }
 
     // Whatever happened, the bus goes back to the rate the rest of the system
     // expects.
-    //
-    // This used to say the display shared SCLK, so leaving it slow would be a
-    // silent performance fault for someone else. That was true on the ASX00061
-    // carrier this code was written for, where the panel and the card shared one
-    // bus. On this board they do not: the card is SPI2 on GPIO 14/15/16/21 and the
-    // panel is SPI3 on GPIO 40/45/42, with separate drivers and separate locks.
-    // Restoring the rate here is still right -- the SD driver lowers it to 400 kHz
-    // for card identification on its own bus -- but the panel is not the reason.
     let _ = spi::set_frequency(SPI_RUN_HZ);
-
-    let geom = geom?;
-    *STATE.lock() = Some(geom);
-    Ok(geom)
+    Err(last)
 }
 
 pub fn geometry() -> KResult<Geometry> {
@@ -406,6 +432,7 @@ pub fn read_block(lba: u32, buf: &mut [u8; SECTOR_SIZE]) -> KResult<()> {
     // the same read from intermittent to repeatable.
     let mut last = KError::IoError;
     for attempt in 0..3 {
+        crate::drivers::watchdog::feed();
         let res = spi::with_bus(|spi| -> KResult<()> {
             cs_low();
             let r = cmd_simple(spi, CMD17, arg, 0xFF);
@@ -432,7 +459,10 @@ pub fn read_block(lba: u32, buf: &mut [u8; SECTOR_SIZE]) -> KResult<()> {
             Ok(())
         });
         match res {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                crate::drivers::watchdog::feed();
+                return Ok(());
+            }
             Err(e) => {
                 esp_println::println!("[sd] read LBA {} attempt {} failed: {:?}", lba, attempt, e);
                 last = e;
@@ -460,6 +490,7 @@ pub fn write_block(lba: u32, buf: &[u8; SECTOR_SIZE]) -> KResult<()> {
     }
     let arg = address(geom, lba);
 
+    crate::drivers::watchdog::feed();
     spi::with_bus(|spi| -> KResult<()> {
         cs_low();
         let r = cmd_simple(spi, CMD24, arg, 0xFF);
@@ -491,16 +522,20 @@ pub fn write_block(lba: u32, buf: &[u8; SECTOR_SIZE]) -> KResult<()> {
         // Then it holds MISO low while the write is programmed. Waiting for idle
         // is what makes a following read see the new data; skipping it returns
         // the old contents.
-        for _ in 0..500_000 {
+        for i in 0..500_000 {
             let mut btx = [0xFFu8; 1];
             let mut brx = [0u8; 1];
             spi::xfer(spi, &mut btx, &mut brx)?;
             if brx[0] == 0xFF {
                 break;
             }
+            if i % 4096 == 4095 {
+                crate::drivers::watchdog::feed();
+            }
         }
         cs_high();
         release_clocks(spi);
+        crate::drivers::watchdog::feed();
         Ok(())
     })
 }

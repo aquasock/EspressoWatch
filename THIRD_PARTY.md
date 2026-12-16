@@ -75,6 +75,18 @@ modified by this project.
 The TCP/IP stack is `smoltcp`, dual-licensed `0BSD` / `MIT` / `Apache-2.0` at the
 maintainer's option. `0BSD` and `MIT` are GPL-compatible.
 
+## Game Boy emulator
+
+`userland` vendors the MagenBoy core at `vendor/magenboy` (GPL-3.0-only,
+https://github.com/alloncm/MagenBoy, commit `0f8770adb5b11d801d37ab926c8a60fe3d2ad286`)
+for the `gbc` app. Local changes adapt the core to `no_std` with `alloc`: the
+static allocator is replaced by the global allocator, the MBC initializer borrows
+the ROM slice instead of copying it, the PPU screen buffers, VRAM, WRAM and APU
+buffer are heap `Vec`s, and `log` is compiled with `max_level_off`. The vendored
+licence is `vendor/magenboy/LICENSE`. Because MagenBoy is GPL-3.0-only and the
+rest of this project is GPL-3.0-or-later, a combined binary carrying it is
+distributed under GPL-3.0.
+
 ## Terminal emulator
 
 `vt100` 0.18.1 and its dependencies (`vte` 0.15, `itoa`, `unicode-width`,
