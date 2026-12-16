@@ -277,6 +277,17 @@ const FRAME_CYCLES: u32 = (70_224u64 * CYCLES_PER_US as u64 * 1_000_000 / 4_194_
 const RESYNC_US: i32 = 100_000;
 
 fn pad_hit(x: i32, y: i32) -> u8 {
+    // Right-margin Select and Start: the second and third buttons down in the
+    // right column (x 365..409), matching margins_geom's slot faces.
+    if x >= 365 && x <= 409 {
+        if y >= 127 && y <= 204 {
+            return PAD_SELECT;
+        }
+        if y >= 207 && y <= 284 {
+            return PAD_START;
+        }
+    }
+
     // A and B touch discs: 111 px diameter (radius 55), nearest centre wins
     // where the two discs overlap. Same geometry as the drawn circles.
     let mut best: Option<(i32, u8)> = None;
@@ -325,16 +336,7 @@ fn poll_touch(fd: i32) -> u8 {
     }
     let x = ((v >> 10) & 0x3FF) as i32;
     let y = (v & 0x3FF) as i32;
-    let bits = pad_hit(x, y);
-    if bits != 0 {
-        return bits;
-    }
-    // Select/Start fallback for the part of the old strip not covered by the
-    // drawn Game Boy controls.
-    if x >= 45 && x <= 364 && y >= 333 && y <= 444 {
-        return if x < 205 { PAD_SELECT } else { PAD_START };
-    }
-    0
+    pad_hit(x, y)
 }
 
 fn load_file(path: &str) -> Result<Vec<u8>, ()> {

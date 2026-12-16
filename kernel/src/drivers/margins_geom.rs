@@ -120,6 +120,35 @@ pub fn hit_test(x: i32, y: i32) -> Option<MarginButton> {
     None
 }
 
+/// The right-column slots repurposed as Game Boy Select and Start while the
+/// emulator owns the glass: slot 1 is the second button down, slot 2 the third.
+pub const EMU_SELECT_SLOT: i32 = 1;
+pub const EMU_START_SLOT: i32 = 2;
+
+/// Which Game Boy margin control a right-column touch lands on in emulator mode.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EmuMarginButton {
+    Select,
+    Start,
+}
+
+/// Maps a panel coordinate to the right-margin Select/Start face during
+/// emulator mode, using the same slot faces as `hit_test`.
+pub fn emu_right_button(x: i32, y: i32) -> Option<EmuMarginButton> {
+    if x < RIGHT_X0 || x > RIGHT_X1 || y < COL_Y0 || y > COL_Y1 {
+        return None;
+    }
+    let (s0, s1) = col_face_y(EMU_SELECT_SLOT);
+    if y >= s0 && y <= s1 {
+        return Some(EmuMarginButton::Select);
+    }
+    let (t0, t1) = col_face_y(EMU_START_SLOT);
+    if y >= t0 && y <= t1 {
+        return Some(EmuMarginButton::Start);
+    }
+    None
+}
+
 /// The first column slot hidden while the emulator owns the glass. Slots 3
 /// and 4 are the bottom two buttons on each side; all three bottom-strip
 /// buttons are hidden too.
@@ -141,7 +170,8 @@ pub const fn emu_hidden_rects() -> [(i32, i32, i32, i32); 3] {
 
 /// Whether a button is hidden and therefore inert in emulator mode. The left
 /// column's ABCD buttons are Noop already; the hidden actionable buttons are
-/// the two lower right arrows and the three bottom-strip keys.
+/// the two lower right arrows and the three bottom-strip keys. The two upper
+/// right slots stay visible but become `emu_right_button` controls.
 pub const fn hidden_in_emu(button: MarginButton) -> bool {
     match button {
         MarginButton::Next

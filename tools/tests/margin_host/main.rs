@@ -224,6 +224,48 @@ fn case_emu_hidden() {
     }
 }
 
+fn case_emu_controls() {
+    // The second and third right-column buttons become Select and Start in
+    // emulator mode; gbc.rs duplicates these same face bounds.
+    assert_eq!(EMU_SELECT_SLOT, 1);
+    assert_eq!(EMU_START_SLOT, 2);
+    assert_eq!(RIGHT_X0, 365);
+    assert_eq!(RIGHT_X1, 409);
+    assert_eq!(col_face_y(EMU_SELECT_SLOT), (127, 204));
+    assert_eq!(col_face_y(EMU_START_SLOT), (207, 284));
+
+    for (s, want) in [
+        (EMU_SELECT_SLOT, EmuMarginButton::Select),
+        (EMU_START_SLOT, EmuMarginButton::Start),
+    ] {
+        let (g0, g1) = col_face_y(s);
+        for &(x, y) in &[
+            (RIGHT_X0, g0),
+            (RIGHT_X1, g1),
+            ((RIGHT_X0 + RIGHT_X1) / 2, (g0 + g1) / 2),
+        ] {
+            assert_eq!(emu_right_button(x, y), Some(want), "right slot {s} at {x},{y}");
+        }
+    }
+    // The top, hidden lower slots, gaps and the rest of the glass are not
+    // emulator margin buttons.
+    for s in [0, 3, 4] {
+        let (g0, g1) = col_face_y(s);
+        assert_eq!(emu_right_button(RIGHT_X0, (g0 + g1) / 2), None, "right slot {s}");
+    }
+    let (_, g1) = col_face_y(EMU_SELECT_SLOT);
+    assert_eq!(emu_right_button(RIGHT_X0, g1 + 1), None, "separator after Select");
+    let (g0, _) = col_face_y(EMU_START_SLOT);
+    assert_eq!(emu_right_button(RIGHT_X0, g0 - 1), None, "separator before Start");
+    assert_eq!(emu_right_button((LEFT_X0 + LEFT_X1) / 2, 100), None, "left column");
+    assert_eq!(emu_right_button(200, 100), None, "framebuffer");
+    // The ordinary margin hit test still identifies the slots underneath.
+    let (sx, sy) = center_col_right(EMU_SELECT_SLOT);
+    assert_eq!(hit_test(sx, sy), Some(MarginButton::Left));
+    let (tx, ty) = center_col_right(EMU_START_SLOT);
+    assert_eq!(hit_test(tx, ty), Some(MarginButton::Right));
+}
+
 fn main() {
     let name = std::env::args().nth(1).expect("case name");
     match name.as_str() {
@@ -234,6 +276,7 @@ fn main() {
         "hold" => case_hold(),
         "slide" => case_slide(),
         "emu_hidden" => case_emu_hidden(),
+        "emu_controls" => case_emu_controls(),
         other => panic!("unknown case {other}"),
     }
 }

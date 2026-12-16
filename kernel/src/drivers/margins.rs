@@ -37,6 +37,7 @@
 use crate::drivers::co5300;
 use crate::drivers::margins_geom::{
     btn_face_x, col_face_y, MarginButton, BTN_N, BTN_RADIUS, COL_N,
+    EMU_SELECT_SLOT, EMU_START_SLOT,
 };
 use crate::prelude::*;
 
@@ -68,6 +69,18 @@ const RIGHT_ARROWS: [Option<u16>; COL_N as usize] = [
     Some(0x2191), // upwards arrow
     Some(0x2193), // downwards arrow
 ];
+/// Right-column labels while the emulator owns the glass: Select on the
+/// second slot down, Start on the third. Shortened to fit the column at 2x,
+/// turned counter-clockwise like TinyDesk's app-mode right column.
+fn emu_right_label(s: i32) -> Option<&'static str> {
+    if s == EMU_SELECT_SLOT {
+        Some("SEL")
+    } else if s == EMU_START_SLOT {
+        Some("STRT")
+    } else {
+        None
+    }
+}
 const BTN_LABEL_SCALE: i32 = 2;
 
 use crate::drivers::margins_geom::{
@@ -177,7 +190,7 @@ fn column_corners(s: i32, desk_right: bool) -> Corners {
     }
 }
 
-fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool) -> u16 {
+fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, emu: bool) -> u16 {
     if x < x0 || x > x1 || y < COL_Y0 || y > COL_Y1 {
         return 0x0000;
     }
@@ -189,7 +202,9 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool) -> u16 {
         let c = button_pixel(x, y, x0, g0, x1, g1, column_corners(s, desk_right));
         // Gated on the face so ink never eats into the border.
         if c == COL_FILL {
-            let ink = if desk_right {
+            let ink = if emu {
+                emu_right_label_pixel(s, x, y, x0, x1, g0, g1)
+            } else if desk_right {
                 column_label_pixel(s, x, y, x0, x1, g0, g1)
             } else {
                 column_arrow_pixel(s, x, y, x0, x1, g0, g1)
@@ -283,6 +298,51 @@ fn column_arrow_pixel(s: i32, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: i32
     let gx = dx / BTN_LABEL_SCALE;
     let gy = dy / BTN_LABEL_SCALE;
     if glyph[gy as usize] & (0x40 >> gx) != 0 {
+        Some(COL_LABEL)
+    } else {
+        None
+    }
+}
+
+/// Top-left of a counter-clockwise rotated right-column emulator label in
+/// slot `s`, centred in the face inset by the corner radius.
+fn emu_right_label_origin(s: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> Option<(i32, i32)> {
+    let label = emu_right_label(s)?;
+    let n = label.len() as i32;
+    let w = (FONT_CELL_H as i32) * BTN_LABEL_SCALE;
+    let h = n * (FONT_CELL_W as i32) * BTN_LABEL_SCALE;
+    let fx0 = x0 + BTN_RADIUS;
+    let fx1 = x1 - BTN_RADIUS;
+    let fy0 = g0 + BTN_RADIUS;
+    let fy1 = g1 - BTN_RADIUS;
+    Some((
+        fx0 + ((fx1 - fx0 + 1) - w) / 2,
+        fy0 + ((fy1 - fy0 + 1) - h) / 2,
+    ))
+}
+
+/// The counter-clockwise rotated ink for a right-column emulator label in slot
+/// `s` at `(x, y)`: the mirror of the left column's clockwise words, first
+/// character at the bottom reading upward (TinyDesk's LABEL_CCW).
+fn emu_right_label_pixel(s: i32, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> Option<u16> {
+    let label = emu_right_label(s)?;
+    let (ox, oy) = emu_right_label_origin(s, x0, x1, g0, g1)?;
+    let cw = FONT_CELL_W as i32 * BTN_LABEL_SCALE;
+    let ch = FONT_CELL_H as i32 * BTN_LABEL_SCALE;
+    let dx = x - ox;
+    let dy = y - oy;
+    if dx < 0 || dx >= ch || dy < 0 || dy >= label.len() as i32 * cw {
+        return None;
+    }
+    let idx = (label.len() as i32 - 1 - dy / cw) as usize;
+    let ch_byte = *label.as_bytes().get(idx)?;
+    if ch_byte < FONT_FIRST || ch_byte > FONT_LAST {
+        return None;
+    }
+    let gy = dx / BTN_LABEL_SCALE;
+    let gx = (FONT_CELL_W as i32 - 1) - (dy % cw) / BTN_LABEL_SCALE;
+    let row = FONT[(ch_byte - FONT_FIRST) as usize][gy as usize];
+    if row & (0x40 >> gx) != 0 {
         Some(COL_LABEL)
     } else {
         None
@@ -422,6 +482,24 @@ pub fn hide_for_emu() -> Result<(), esp_hal::spi::Error> {
     Ok(())
 }
 
+/// Repaints the visible right-column slots with the emulator's Select and Start
+/// labels. Only the top three slots are touched so the drawn Game Boy cluster
+/// below them is left alone.
+pub fn paint_emu_right() -> Result<(), esp_hal::spi::Error> {
+    if !co5300::is_ready() {
+        return Ok(());
+    }
+    let off = co5300::PANEL_COL_OFFSET as i32;
+    let (_, g1) = col_face_y(EMU_START_SLOT);
+    paint_rect(
+        (RIGHT_X0 + off - 1) as u16,
+        (COL_Y0 - 1) as u16,
+        (RIGHT_X1 - RIGHT_X0 + 2) as u16,
+        (g1 - COL_Y0 + 2) as u16,
+        |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false, true),
+    )
+}
+
 /// Paints all three margin groups: the two side columns and the bottom strip.
 pub fn paint() -> Result<(), esp_hal::spi::Error> {
     if !co5300::is_ready() {
@@ -436,7 +514,7 @@ pub fn paint() -> Result<(), esp_hal::spi::Error> {
         (COL_Y0 - 1) as u16,
         (LEFT_X1 - LEFT_X0 + 2) as u16,
         (COL_Y1 - COL_Y0 + 2) as u16,
-        |x, y| column_pixel(x, y, LEFT_X0, LEFT_X1, true),
+        |x, y| column_pixel(x, y, LEFT_X0, LEFT_X1, true, false),
     )?;
 
     // Right column: the sacrificial column is the framebuffer's own last
@@ -446,7 +524,7 @@ pub fn paint() -> Result<(), esp_hal::spi::Error> {
         (COL_Y0 - 1) as u16,
         (RIGHT_X1 - RIGHT_X0 + 2) as u16,
         (COL_Y1 - COL_Y0 + 2) as u16,
-        |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false),
+        |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false, false),
     )?;
 
     // Bottom strip: one sacrificial column in the black margin below the left

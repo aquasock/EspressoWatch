@@ -1927,3 +1927,40 @@ The Game Boy control haptics are closed on the operator's pass; the next deferre
 - User Test: PASS
 
 ---
+
+## 57 COMMIT Unreleased 2026-12-16T14:47:58-07:00
+
+#### Coming From:
+
+Unreleased d232adc
+
+#### Purpose:
+
+Move the Game Boy Select and Start controls off the framebuffer onto the right margin as the second button down labelled SEL and the third button down labelled STRT.
+
+#### Outcome:
+
+`kernel/src/drivers/margins_geom.rs` now defines `EMU_SELECT_SLOT` (1) and `EMU_START_SLOT` (2) plus `emu_right_button`, which maps the right column's second and third face rectangles (x 365..409, y 127..204 and y 207..284) to Select and Start. `kernel/src/drivers/margins.rs` adds `emu_right_label` and `emu_right_label_pixel` to draw SEL and STRT in 2x Lumen green counter-clockwise, TinyDesk's LABEL_CCW mirror of the left column, and `paint_emu_right` repaints the right column's top three slots without touching the drawn Game Boy cluster below; `wifi::enter_emu_mode` calls it after `hide_for_emu`, and `leave_emu_mode` and `emu_process_exit` restore the full chrome. `kernel/src/drivers/touch.rs` skips the ordinary Left/Right key dispatch for those faces in emulator mode and counts them with the d-pad, A and B for the haptic tap. `userland/apps/src/bin/gbc.rs` maps the same two face rectangles to PAD_SELECT and PAD_START and deletes the old framebuffer-strip fallback. The host suite passed 681 of 681 tests with one skip, the release build passed, and the deployed image at `0x20000` is 2,816,400 bytes with sha256 `a22cf80916900dc029f6bbd818c3d4e7c8c83e9e0939367a9e7973a423454314`; esptool reported `Hash of data verified.`, the serial console booted to the userland shell, and a 10-frame `gbc /mnt/sd/zelda_dx.gbc 10` run reported 10 submitted, 10 shown, 0 failed and 0 dropped. No full flash backup was taken this cycle, following the operator's direction not to take one before every build; the latest remains `backups/espressowatch-2026-12-16T1403.bin`. The operator tested the build on the watch and reported `pass`. README's `gbc` description and test count were updated, and reference records DEV-011, DEV-013 and DEV-018 were revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry fifty-seven of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The Game Boy Select and Start placement is closed on the operator's pass; the next deferred work remains saving cartridge memory to the SD card, which needs a plan and approval first. Remaining open work is holding off espfs compaction while a game runs, the clock ladder edge parked by the operator, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items; sound is not output, and frames are not synchronised to the panel's tearing-effect line on GPIO 6.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/margins_geom.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/drivers/wifi.rs
+- tools/tests/margin_host/main.rs
+- tools/tests/margin_input_tests.py
+- userland/apps/src/bin/gbc.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

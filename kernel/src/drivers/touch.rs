@@ -350,9 +350,12 @@ pub fn service() {
         let y = ((b[2] as i32) << 4) | ((b[3] & 0x0F) as i32);
         let was_down = st.tap.is_down();
         let hit = st.tap.press(x, y);
+        let emu = crate::drivers::wifi::emu_mode();
+        let emu_margin =
+            emu && crate::drivers::margins_geom::emu_right_button(x, y).is_some();
         if !was_down
-            && crate::drivers::wifi::emu_mode()
-            && crate::drivers::gamepad_geom::hit_test(x, y).is_some()
+            && emu
+            && (crate::drivers::gamepad_geom::hit_test(x, y).is_some() || emu_margin)
         {
             haptic_press = true;
         }
@@ -365,8 +368,8 @@ pub fn service() {
         }
         if let Some(button) = hit {
             if button.is_actionable()
-                && !(crate::drivers::wifi::emu_mode()
-                    && crate::drivers::margins_geom::hidden_in_emu(button))
+                && !(emu
+                    && (crate::drivers::margins_geom::hidden_in_emu(button) || emu_margin))
             {
                 st.queue_button(button);
             }
