@@ -1786,3 +1786,36 @@ The next work the user has deferred to is saving cartridge memory, which `gbc` c
 - User Test: PASS
 
 ---
+
+## 53 COMMIT Unreleased 2026-12-16T13:54:43-07:00
+
+#### Coming From:
+
+Unreleased dfd798c
+
+#### Purpose:
+
+Fix the gnuboy sprite-priority divergence so a higher-priority sprite hidden by the background still masks lower-priority sprites as the Game Boy hardware does.
+
+#### Outcome:
+
+`vendor/gnuboy/src/lcd.rs` `spr_scan` now restores the captured background pixel from `bgdup` over any lower-priority sprite pixel when an opaque sprite pixel is hidden by BG priority, in both the DMG/CGB OAM-priority branch and the CGB BG-priority branch, whereas the previous code did nothing there and let the next lower-priority sprite show through as C gnuboy does in `Escapement/third_party/gnuboy/lcd.c` and the TinyDesk copy; `tools/tests/gnuboy_host/main.rs` was corrected so its independent hardware-rule renderer breaks after the first opaque sprite and gained a targeted `sprite_priority` case covering two overlapping opaque sprites with the OAM-priority and BG-priority bits varied, and `tools/tests/gnuboy_core_tests.py` gained `test_sprite_priority`; the corrected tests failed on the old core with the targeted case reporting 64 wrong pixels and the random picture cases failing on scenes 3, 6 and 7. A full 16 MiB flash backup was taken before flashing as `backups/espressowatch-2026-12-16T1345.bin`, 16,777,216 bytes with sha256 `bb8f400b49c32137eb7e495e211896a0284c09bba547ddf91b50ce87933a5f70`, and its app slot at `0x20000` matches the entry 52 image and its partition table at `0x8000` begins with the `aa50` magic. The host suite passed 677 of 677 tests with one skip, the release build passed with `gbc` compacted to 34,956 bytes, and the deployed image at `0x20000` is 2,814,064 bytes with sha256 `c3a53f77b7cc80da9f2abe5f6806c8e9d5760f58e9e8d87764cba5b7ac613d9f`; esptool verified the write and the serial console booted through to the userland shell. The operator tested the build on the watch and reported `works great. pass.` README's test counts and the C gnuboy parity statement were revised, and reference record DEV-017 was added with routing and quick-index entries. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry fifty-three of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The sprite-priority divergence is closed on the operator's pass, and the next deferred work remains saving cartridge memory to the SD card, which needs a plan and approval first; `Gnuboy::sram` and `sram_dirty` expose the memory, the TinyDesk copy of gnuboy adds `gnuboy_sram_snapshot` and `gnuboy_sram_mark_dirty`, a save must not stall the frame loop or be lost when the process is killed, and testing should use `/mnt/sd/zelda_dx.gbc` because `zelda.gbc` and `zelda2.gbc` on the card are truncated. Remaining open work is holding off espfs compaction while a game runs, which can hold the shell for about 11 s, the clock ladder edge parked by the operator, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items; sound is not output, and frames are not synchronised to the panel's tearing-effect line on GPIO 6.
+
+#### Files Modified:
+
+- README.md
+- tools/tests/gnuboy_core_tests.py
+- tools/tests/gnuboy_host/main.rs
+- vendor/gnuboy/src/lcd.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

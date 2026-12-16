@@ -57,6 +57,9 @@ class TestGnuboyCore(unittest.TestCase):
     def test_pictures(self):
         self.run_case("pictures")
 
+    def test_sprite_priority(self):
+        self.run_case("sprite_priority")
+
     def test_two_buffers_show_what_one_does(self):
         self.run_case("two_buffers")
 

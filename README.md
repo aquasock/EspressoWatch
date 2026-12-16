@@ -82,7 +82,7 @@ EspressoOS boots on a physical T-Watch Ultra, acquires an IP address over Wi-Fi,
 
 Everything below was exercised on the watch itself, not carried over from the board this port came from.
 
-- **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **676 host unit tests passing** across 18 harnesses (`python3 tools/tests/run_all.py`).
+- **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **677 host unit tests passing** across 18 harnesses (`python3 tools/tests/run_all.py`).
 - **Boot**: kernel initialisation, 128 KB SRAM heap plus 6291456 bytes (6 MB) of QUAD PSRAM added, and the full VFS mounted — espfs on `/`, ramfs on `/tmp`, `/run` and `/mnt`, procfs, sysfs, devfs and littlefs on `/mnt/lfs`.
 - **PSRAM Execution**: the instruction-bus window at `0x43800000` maps the reserved region and the boot selftest reports `code EXECUTED from PSRAM returned 42`; userland ELFs then load and run from that pool.
 - **Userland**: **225 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
@@ -773,7 +773,7 @@ The system includes **225 userland binaries** in `/bin` (plus 6 canonical symlin
 222. **`led`**: Sets the WS2812B bead through `/dev/rgb0` (`led <RRGGBB>|status`); not initialised on this board because GPIO 38 is the panel's QSPI data lane.
 223. **`haptic`**: Drives the DRV2605 haptic amplifier through `/dev/haptic0` (`haptic tap|play N|stop|status`).
 224. **`touchpad`**: Queries the CST9220 touch controller through `/dev/touch0` (`touchpad status|clear|last`), reporting chip info, counters and the last decoded point.
-225. **`gbc`**: Game Boy / Game Boy Color emulator running a vendored Rust port of gnuboy in userland (`gbc <rom.gbc> [frames]`); loads the ROM from any VFS path into the PSRAM heap, renders 160x144 at 2x top-aligned as a 320x288 image, and maps `/dev/touch0` to the Game Boy pad. Emulation runs on the second core; each finished frame goes through `FBIO_SUBMIT_INDEXED` to a kernel task on the first core, which looks up the colours and streams it to the panel while the next frame is emulated into a second buffer. The Rust core matches C gnuboy pixel-for-pixel over 180,000 host frames of random input. While it runs, `gbc` sends `WLAN_EMU_MODE` (a `/dev/wlan0` ioctl) to park Wi-Fi, Reticulum, the network stack, GNSS, the status bar and the panel console, leaving BLE up and restoring the services when the process exits or is reaped. On the watch, 4,200 frames of the Zelda DX intro and title ran in 70.3 s, 59.7 fps, which is the Game Boy's own rate, and all were shown; after the first two seconds, emulation averaged 7.4 to 14.2 ms per frame over each 120 frames, and sending 5.1 ms. gnuboy state, WRAM, VRAM and both frame buffers are allocated from the internal-SRAM pool while the ROM, cart RAM and palette lists stay in PSRAM.
+225. **`gbc`**: Game Boy / Game Boy Color emulator running a vendored Rust port of gnuboy in userland (`gbc <rom.gbc> [frames]`); loads the ROM from any VFS path into the PSRAM heap, renders 160x144 at 2x top-aligned as a 320x288 image, and maps `/dev/touch0` to the Game Boy pad. Emulation runs on the second core; each finished frame goes through `FBIO_SUBMIT_INDEXED` to a kernel task on the first core, which looks up the colours and streams it to the panel while the next frame is emulated into a second buffer. The Rust core matched C gnuboy pixel-for-pixel over 180,000 host frames of random input before the sprite-priority correction; it now follows the hardware rule that a higher-priority sprite hidden by the background still masks lower-priority sprites, where C gnuboy lets the lower sprite show through, and host picture tests compare it against a separate per-pixel hardware-rule renderer. While it runs, `gbc` sends `WLAN_EMU_MODE` (a `/dev/wlan0` ioctl) to park Wi-Fi, Reticulum, the network stack, GNSS, the status bar and the panel console, leaving BLE up and restoring the services when the process exits or is reaped. On the watch, 4,200 frames of the Zelda DX intro and title ran in 70.3 s, 59.7 fps, which is the Game Boy's own rate, and all were shown; after the first two seconds, emulation averaged 7.4 to 14.2 ms per frame over each 120 frames, and sending 5.1 ms. gnuboy state, WRAM, VRAM and both frame buffers are allocated from the internal-SRAM pool while the ROM, cart RAM and palette lists stay in PSRAM.
 
 ---
 
@@ -850,7 +850,7 @@ EspressoOS/
 │   │   ├── prelude.rs       # Memory layout, system constants, and prelude imports
 │   │   └── session.rs       # Session channels (UART / SSH)
 │   └── Cargo.toml
-├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), smp_stress.py (repeated shell-command stress test), and tests/ (676 host unit tests)
+├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), smp_stress.py (repeated shell-command stress test), and tests/ (677 host unit tests)
 ├── userland/                # no_std userland workspace (executes from PSRAM)
 │   ├── apps/src/bin/        # Source code for 225 userland binaries (/bin/*)
 │   ├── libc/                # Userland base library: _start, syscall wrappers, allocator

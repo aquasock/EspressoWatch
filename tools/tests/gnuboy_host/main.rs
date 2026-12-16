@@ -239,18 +239,63 @@ impl Scene {
                 if front == 0 {
                     continue;
                 }
-                // On the hardware the first opaque sprite takes the pixel even
-                // if the background then covers it. gnuboy, in C as here, lets
-                // the next sprite show instead.
+                // The highest-priority opaque sprite takes the pixel first,
+                // even if the background then covers it; only that sprite's
+                // priority decides whether the background is drawn instead.
                 if back == 0 || (o[3] | attr) & 0x80 == 0 {
                     colour = 32 + (o[3] & 7) as usize * 4 + front as usize;
-                    break;
                 }
+                break;
             }
         }
         let c = self.palettes[colour * 2] as u16 | (self.palettes[colour * 2 + 1] as u16) << 8;
         (c & 0x1F) << 11 | (c >> 5 & 0x1F) << 6 | (c >> 10 & 0x1F)
     }
+}
+
+/// Two overlapping opaque sprites under a priority-covered background: the
+/// higher-priority sprite masks the lower one where the background wins.
+fn sprite_priority() -> u32 {
+    let mut failed = 0;
+    for (oam_prio, bg_prio) in [(true, false), (false, true), (false, false)] {
+        let mut scene = Scene {
+            vram: vec![0; 0x4000],
+            oam: vec![0; 160],
+            palettes: (0..128).map(|i| (i / 2 * 17) as u8).collect(),
+            lcdc: 0x93,
+            scy: 0,
+            scx: 0,
+            wy: 0,
+            wx: 0,
+        };
+        // Tiles 1, 2 and 3 are solid colours 1, 2 and 3.
+        for (tile, row) in [(1usize, [0xFF, 0x00]), (2, [0x00, 0xFF]), (3, [0xFF, 0xFF])] {
+            for line in 0..8 {
+                scene.vram[tile * 16 + line * 2..tile * 16 + line * 2 + 2].copy_from_slice(&row);
+            }
+        }
+        scene.vram[0x1800..0x1C00].fill(1);
+        if bg_prio {
+            scene.vram[0x2000 + 10 * 32 + 10] = 0x80;
+        }
+        scene.oam[0..4].copy_from_slice(&[96, 88, 2, if oam_prio { 0x80 } else { 0 }]);
+        scene.oam[4..8].copy_from_slice(&[96, 88, 3, 0]);
+
+        let mut gb = boot(scene.rom(&[0x18, 0xFE]));
+        for _ in 0..24 {
+            gb.run_frame(true);
+        }
+        let wrong: Vec<_> = (0..144 * 160)
+            .map(|i| (i % 160, i / 160))
+            .filter(|&(x, y)| gb.frame().colour(x, y) != scene.pixel(x, y))
+            .collect();
+        if !wrong.is_empty() {
+            failed += 1;
+            eprintln!("sprite priority oam={oam_prio} bg={bg_prio}: {} pixels differ, first {:?}",
+                      wrong.len(), wrong[0]);
+        }
+    }
+    failed
 }
 
 fn boot(rom: Vec<u8>) -> Box<Gnuboy> {
@@ -338,6 +383,7 @@ fn main() {
     let which = std::env::args().nth(1).unwrap_or_default();
     match which.as_str() {
         "pictures" => std::process::exit((pictures() != 0) as i32),
+        "sprite_priority" => std::process::exit((sprite_priority() != 0) as i32),
         "two_buffers" => std::process::exit((two_buffers() != 0) as i32),
         _ => {}
     }

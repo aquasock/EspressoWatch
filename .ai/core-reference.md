@@ -154,6 +154,7 @@ rules:
 | How does a program draw on the display | `DEV-007` |
 | Why is drawing a full screen slow when the bus is fast | `DEV-008` |
 | How does the emulator reach full speed, and which core sends its frames | `DEV-016` |
+| How are overlapping sprites resolved against the background | `DEV-017` |
 | How does the panel console draw text | `DEV-009` |
 | What is drawn in the glass margins around the framebuffer | `DEV-011` |
 | Which glyph tables does the firmware font resolve, and where do the arrow glyphs come from | `DEV-012` |
@@ -233,6 +234,7 @@ DEV-013: "The DRV2605 haptic amplifier at I2C 0x5A drives an ERM motor and needs
 DEV-014: "The CST9220/CST9217 touch controller at I2C 0x1A is brought up with the 0xD1 0x01 command-mode entry, reads 0xD1FC checkcode 0xCACA4E20, 0xD1F8 resolution 410x502, 0xD204 chip type 0x9220 and 0xD208 fw 0x01000003, then 0xD1 0x09 normal mode; a report is the 15-byte block at 0xD000 acknowledged with 0xD000=0xAB, a fresh press requires byte0=0x06, byte6=0xAB and 1-2 fingers, held contact reports continue and must refresh the gesture, coordinates are x=(b1<<4)|(b3>>4) and y=(b2<<4)|(b3&0xF) in panel coordinates, and release is inferred after 100 ms without contact; INT is GPIO 12 with internal pull-up and gates polling (repeated idle reads wedge esp-hal's blocking I2C on NACK), exposed as /dev/touch0 with ioctls 0x4901..0x4903"
 DEV-015: "The top status strip occupies panel rows 1..43 above the 320x400 framebuffer in white on black using Lumen 7x10 cells: DD-MM date at 1x left, HH:MM clock at 2x centred at x=200, and 100% battery label at 1x right, all baseline-aligned with one scale-2 cell between fields; date and clock use the fixed offset from /etc/timezone (America/Phoenix seeded by default, wall clock stays UTC), it is painted at boot and repainted by a 1 Hz task when the minute, timezone or clock-set state changes, and /proc/statusbar reports its fields, timezone, UTC offset, bounds, pushes and failures"
 DEV-016: "gbc runs at the Game Boy rate because the next frame is emulated on core 1 while a priority-41 task on core 0 sends the last one; both pixel buffers hold one-byte palette numbers so they fit internal RAM, and the sender and SPI driver run from RAM because from flash they evict the emulator from the instruction cache both cores share"
+DEV-017: "Game Boy sprite priority is resolved before background priority: an opaque higher-priority sprite hidden by BG still masks lower-priority sprites, so the background shows instead; the Rust gnuboy port in vendor/gnuboy/src/lcd.rs restores the captured background pixel there, while C gnuboy lets the lower sprite show through"
 FS-001: "A FAT32 BPB carries the sector size, sectors per cluster, reserved sector count, FAT count, root cluster and FAT size, and every cluster number is read against those rather than assumed"
 FS-002: "Each long-filename entry holds 13 UCS-2 code units, is sequence-numbered, and the entries are stored in reverse order immediately before the 8.3 entry they belong to"
 FS-003: "A FAT entry's next cluster is the low 28 bits of the 32-bit word, with the top four bits reserved, and the end of a chain is any value at or above 0x0FFFFFF8"
@@ -1831,6 +1833,22 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "Measurement on this watch 2026-12-16 (core-log entry 52), with the cache counters in EXTMEM"
   verification: "In the Zelda DX storm intro, emulation alone took 15.9 ms per frame before this work, of which drawing was 5.5 ms; afterwards it took 13.8 to 14.2 ms with frames being sent. 4,200 frames from power-on through the title took 70.33 s against 83.6 s before, with 4,200 handed over and 4,200 shown. New and old cores gave the same pictures over 240,000 host frames."
 
+- record_id: DEV-017
+  kind: DEVICE
+  topic_id: DEV
+  title: "Game Boy sprite priority is resolved before background priority, so a hidden higher-priority sprite masks lower-priority ones"
+  status: VERIFIED
+  verified_date: 2026-12-16
+  statement: "On the Game Boy, opaque sprite pixels are considered in drawing-priority order -- in CGB mode the lowest OAM index first, and in DMG the lower X coordinate first with OAM index breaking ties -- and one sprite pixel is selected before its BG/OBJ priority attribute is applied. If that selected sprite pixel is hidden behind BG color 1-3, it still masks lower-priority sprites at the same position, so the background is shown instead; in CGB mode the BG map attribute bit 7, OAM priority bit 7 and LCDC bit 0 combine, with BG priority when LCDC bit 0 and either priority bit are set. C gnuboy's `spr_scan` instead leaves the previous lower-priority sprite pixel in place when a sprite is hidden."
+  consequence: "`vendor/gnuboy/src/lcd.rs` `spr_scan` now copies the saved background pixel from `bgdup` back over the destination when an opaque sprite pixel is hidden by BG priority, in both the OAM-priority branch and the CGB BG-priority branch, so the Rust port follows the hardware rather than C gnuboy's show-through behaviour. The divergence is deliberate: host picture tests in `tools/tests/gnuboy_host/main.rs` compare the core against an independent per-pixel hardware-rule renderer and include a targeted `sprite_priority` case, and any future port update must preserve this rule. The Game Boy priority rule and CGB flag table are from Pan Docs (`OAM.md` Drawing priority, `Tile_Maps.md` BG-to-OBJ Priority in CGB Mode)."
+  sources:
+    - "Pan Docs (gbdev/pandocs): OAM.md 'Drawing priority' and 'Interaction with BG over OBJ flag'; Tile_Maps.md 'BG-to-OBJ Priority in CGB Mode'"
+    - "vendor/gnuboy/src/lcd.rs: spr_scan"
+    - "Escapement/third_party/gnuboy/lcd.c: spr_scan, the C reference that shows the old behaviour"
+    - "tools/tests/gnuboy_host/main.rs: Scene::pixel and sprite_priority"
+    - "Measurement on this host 2026-12-16 (core-log entry 53): the old core failed the targeted case on 64 pixels and random scenes 3, 6 and 7"
+  verification: "Confirmed on the host 2026-12-16: the targeted sprite-priority case and random picture cases failed before the fix and passed after it, with the full host suite at 677 of 677 tests and one skip. The release image (2,814,064 bytes, sha256 c3a53f77b7cc80da9f2abe5f6806c8e9d5760f58e9e8d87764cba5b7ac613d9f) was flashed at 0x20000 with the hash verified, booted to the userland shell, and the operator tested it on the watch and reported `works great. pass.`"
+
 - record_id: FS-018
   kind: PROTOCOL
   topic_id: FS
@@ -1923,7 +1941,7 @@ Records are grouped in the order of the topic catalog, and numbered within each 
 - A `core-syntax.md` audit is required whenever this file changes, per `.ai/core.md`.
 
 ```yaml
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 ```
 
 ---

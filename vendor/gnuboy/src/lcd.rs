@@ -403,12 +403,20 @@ unsafe fn spr_scan(
             let b = ((v0 >> bit) & 1) | (((v1 >> bit) & 1) << 1);
             let off = (base_off + k) as usize;
             if vs.pri != 0 {
-                if b != 0 && (*bgdup.add(off) & 3) == 0 {
-                    *dest.add(k as usize) = (pal | b as i32) as u8;
+                if b != 0 {
+                    if (*bgdup.add(off) & 3) == 0 {
+                        *dest.add(k as usize) = (pal | b as i32) as u8;
+                    } else {
+                        *dest.add(k as usize) = *bgdup.add(off);
+                    }
                 }
             } else if cgb {
-                if b != 0 && (*pri.add(off) == 0 || (*bgdup.add(off) & 3) == 0) {
-                    *dest.add(k as usize) = (pal | b as i32) as u8;
+                if b != 0 {
+                    if *pri.add(off) == 0 || (*bgdup.add(off) & 3) == 0 {
+                        *dest.add(k as usize) = (pal | b as i32) as u8;
+                    } else {
+                        *dest.add(k as usize) = *bgdup.add(off);
+                    }
                 }
             } else if b != 0 {
                 *dest.add(k as usize) = (pal | b as i32) as u8;
