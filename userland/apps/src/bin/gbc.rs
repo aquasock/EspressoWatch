@@ -24,6 +24,7 @@ const FBIO_CLEAR: u32 = 0x4601;
 const FBIO_PRESENT: u32 = 0x4604;
 const FBIO_MAP: u32 = 0x4607;
 const FBIO_PRESENT_SCALED: u32 = 0x4609;
+const WLAN_EMU_MODE: u32 = 5;
 
 #[repr(C)]
 struct FbScaled {
@@ -390,6 +391,13 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     fb.clear();
     fb.present();
 
+    // Park Wi-Fi, Reticulum and the background services for the run. BLE stays
+    // up; the kernel restores everything when this process exits or is killed.
+    let emu_fd = open("/dev/wlan0", O_RDONLY) as i32;
+    if emu_fd >= 0 {
+        let _ = ioctl(emu_fd, WLAN_EMU_MODE, 1);
+    }
+
     let start = uptime_ms();
     let mut frames: u32 = 0;
     let mut touch_us: u32 = 0;
@@ -430,6 +438,10 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         }
     }
 
+    if emu_fd >= 0 {
+        let _ = ioctl(emu_fd, WLAN_EMU_MODE, 0);
+        close(emu_fd);
+    }
     let elapsed = uptime_ms().saturating_sub(start);
     out_line("gbc: done ", frames, " frames in ", elapsed as u32, " ms\n");
     0

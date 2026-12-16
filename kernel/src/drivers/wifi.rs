@@ -1,7 +1,7 @@
 #![allow(dead_code, unused_imports)]
 
 use alloc::sync::Weak;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use esp_println::println;
 
@@ -135,6 +135,49 @@ pub fn request_connect(ssid: String, password: String) {
 pub fn request_disconnect() {
     WIFI_CMD_QUEUE.lock().push(WifiCmd::Disconnect);
 }
+
+/// True while a process has parked Wi-Fi, Reticulum and other background
+/// services for the emulator. Read by the GNSS, status-bar and panel tasks so
+/// they stop waking the CPU; the net task keeps only BLE alive.
+static EMU_MODE: AtomicBool = AtomicBool::new(false);
+static EMU_OWNER: AtomicU32 = AtomicU32::new(0);
+
+pub fn emu_mode() -> bool {
+    EMU_MODE.load(Ordering::Relaxed)
+}
+
+/// Parks the network side for the calling process. Idempotent for its owner.
+pub fn enter_emu_mode() -> KResult<()> {
+    let pid = crate::scheduler::process::get_current_pid()
+        .ok_or(KError::PermissionDenied)?;
+    let owner = EMU_OWNER.load(Ordering::Relaxed);
+    if EMU_MODE.load(Ordering::Acquire) && owner != pid {
+        return Err(KError::Busy);
+    }
+    EMU_OWNER.store(pid, Ordering::Relaxed);
+    EMU_MODE.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Resumes the network side when the owner leaves emulator mode.
+pub fn leave_emu_mode() -> KResult<()> {
+    let pid = crate::scheduler::process::get_current_pid()
+        .ok_or(KError::PermissionDenied)?;
+    if EMU_OWNER.load(Ordering::Relaxed) == pid {
+        EMU_MODE.store(false, Ordering::Release);
+        EMU_OWNER.store(0, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+/// Called from process reap so a killed or crashed emulator still restores
+/// the services it parked.
+pub fn emu_process_exit(pid: u32) {
+    if EMU_OWNER.load(Ordering::Relaxed) == pid {
+        EMU_MODE.store(false, Ordering::Release);
+        EMU_OWNER.store(0, Ordering::Relaxed);
+    }
+}
 pub fn current_ip() -> Option<[u8; 4]> {
     *CURRENT_IP.lock()
 }
@@ -155,6 +198,9 @@ pub const WLAN_SCAN: u32 = 3;
 /// Clears the credentials saved in NVS so the next boot falls back to the
 /// compiled defaults. Root-only, like connect and disconnect.
 pub const WLAN_FORGET: u32 = 4;
+/// Suspends Wi-Fi, the network stack and Reticulum for an emulator; BLE stays
+/// up. `arg` 1 enters, 0 leaves. Root only.
+pub const WLAN_EMU_MODE: u32 = 5;
 
 /// Límites de campo (D-2), impuestos aquí en el kernel: SSID ≤ 32 (802.11), pass WPA ≤ 64.
 const WLAN_SSID_MAX: usize = 32;
@@ -237,6 +283,17 @@ impl crate::vfs::devfs::Device for WlanDevice {
                     return Err(KError::PermissionDenied);
                 }
                 crate::drivers::wifi_store::clear()?;
+                Ok(0)
+            }
+            WLAN_EMU_MODE => {
+                if crate::scheduler::process::caller_creds().0 != 0 {
+                    return Err(KError::PermissionDenied);
+                }
+                if arg != 0 {
+                    enter_emu_mode()?;
+                } else {
+                    leave_emu_mode()?;
+                }
                 Ok(0)
             }
             _ => Err(KError::InvalidArgument),
@@ -854,10 +911,43 @@ pub fn net_task(_arg: usize) {
     let mut next_link_check = uptime_ms().saturating_add(1_000);
     let mut next_diag_sample = uptime_ms();
     let mut buf = [0u8; ECHO_CHUNK];
+    let mut emu_suspended = false;
 
     *NET_SOCKETS.lock() = Some(sockets_set);
 
     loop {
+        if emu_mode() {
+            if !emu_suspended {
+                emu_suspended = true;
+                associated = false;
+                have_ip = false;
+                let _ = controller.disconnect();
+                qdev.clear();
+                iface.update_ip_addrs(|a| a.clear());
+                iface.routes_mut().remove_default_ipv4_route();
+                *CURRENT_IP.lock() = None;
+                crate::drivers::netinfo::set_ipv4(None);
+                crate::drivers::netinfo::set_routes(&[]);
+                set_status(WifiStatus::Down);
+                println!("[net] emulator mode: Wi-Fi and Reticulum parked");
+            }
+            // Only Bluetooth stays alive while the emulator runs.
+            crate::drivers::ble::poll_advertise();
+            crate::drivers::ble_hci::poll();
+            scheduler::sleep_ms(NET_IDLE_MS);
+            continue;
+        }
+        if emu_suspended {
+            emu_suspended = false;
+            associated = false;
+            have_ip = false;
+            *CURRENT_IP.lock() = None;
+            set_status(WifiStatus::Connecting);
+            next_link_check = uptime_ms();
+            let _ = controller.connect();
+            println!("[net] emulator mode ended: reconnecting Wi-Fi");
+        }
+
         crate::drivers::netdiag::net_loop_tick();
 
         // Radio -> memory, with no Mutex held. Flush first: esp-wifi hands out a

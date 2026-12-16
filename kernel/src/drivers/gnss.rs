@@ -503,6 +503,10 @@ fn offer(sentence: &str) {
 /// which is the margin this needs.
 pub fn task(_arg: usize) {
     loop {
+        if crate::drivers::wifi::emu_mode() {
+            crate::scheduler::sleep_ms(50);
+            continue;
+        }
         let n = service();
         // Nothing to do and no more waiting: the loop must spin fast enough to
         // beat the FIFO. `sleep_ms(5)` is a real block, so the idle task still

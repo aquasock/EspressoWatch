@@ -1514,3 +1514,39 @@ Answer the operator's question on core splitting: the default build has `default
 - User Test: PASS
 
 ---
+
+## 46 COMMIT Unreleased 2026-12-15T23:36:23-07:00
+
+#### Coming From:
+
+Unreleased f8084de
+
+#### Purpose:
+
+Park Wi-Fi, Reticulum and the background tasks while `gbc` runs so the emulator stops sharing the single active core with network and housekeeping work.
+
+#### Outcome:
+
+`kernel/src/drivers/wifi.rs` adds a fifth `/dev/wlan0` ioctl, `WLAN_EMU_MODE` (5, root only, arg 1 enters and 0 leaves), backed by an `EMU_MODE` flag owned by one pid. On entry the net task disconnects the station, clears the interface addresses, DHCP state, queued device and published routes, marks Wi-Fi `Down` and loops only `ble::poll_advertise` and `ble_hci::poll`, so Bluetooth stays up while Reticulum transport, SSH/HTTP/OTA socket servicing, netdiag sampling and link checks stop; on exit it reconnects the station and lets the loop recover normally. `gnss::task` pauses its 5 ms drain, `status_strip::task` skips its 1 Hz update and `panelterm`'s panel task sleeps in 50 ms steps while the mode is set; the touch and heartbeat tasks stay live. `scheduler/process::release_resources` calls `wifi::emu_process_exit(pid)`, so a killed or crashed emulator also restores the services. `userland/apps/src/bin/gbc.rs` opens `/dev/wlan0`, sends `WLAN_EMU_MODE` 1 before the frame loop and 0 at the end. On the watch, 8 runs of 120 Zelda DX frames over the serial console gave an emulation median of 1.94 s and a range of 16.0 to 16.4 ms/frame against 2.27 s and 18.9 ms before, present 0.79 s and total 2.81 s (23.5 ms/frame, about 42.6 fps against 38 fps). Wi-Fi reported `Connected` with the same address over serial and SSH after the run, Reticulum still answered `rns`, and a background `gbc ... &` run showed the BLE watch scan counter advancing while the emulator ran. The release build passed with `gbc` compacted to 34,524 bytes and `.text` 30,179 bytes of the 32 KB slot, image 2,806,704 bytes, sha256 `61e4536e3d77db41a7c6e5cea0cd6f67d5d6ff360ba63a83991ceb23553c3143`, flashed at `0x20000`; the host suite passed 661 of 661 tests with one skip. The operator tested the build on the watch and reported `pass`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry forty-six with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Enable the `smp` feature and pin `gbc` to core 1 with system tasks on core 0, first closing API-019's other-core cache write-back gap in `psram_exec::sync_caches` (it does not cover the other core touching lines during the flush), then consider double-buffered present overlapping emulation on the second core to make the frame `max(emu, present)`. Emulation is still 16.1 ms/frame against a 16.7 ms 60 fps budget, so interpreter work continues in parallel. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/gnss.rs
+- kernel/src/drivers/panelterm.rs
+- kernel/src/drivers/status_strip.rs
+- kernel/src/drivers/wifi.rs
+- kernel/src/scheduler/process.rs
+- userland/apps/src/bin/gbc.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
