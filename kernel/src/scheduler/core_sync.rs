@@ -48,8 +48,6 @@ mod imp {
     }
 
     fn app_core_main() {
-        // Core 1 needs its own 100 Hz timer for slice expiry and to wake the
-        // idle loop out of waiti so a ready emulator task can be scheduled.
         crate::arch::xtensa::timer::init_core1();
         crate::scheduler::run_secondary();
     }

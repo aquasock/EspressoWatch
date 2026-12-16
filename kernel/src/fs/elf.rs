@@ -251,7 +251,7 @@ fn place(
     // to pass, and therefore no way to pass the wrong one. It costs a full icache
     // invalidate per exec, which is the right trade for a path that runs once per
     // program launch.
-    psram_exec::sync_caches();
+    psram_exec::sync_caches_text(text_exec, psram_exec::SLOT_SIZE);
 
     Ok(LoadedElf {
         entry: eh.e_entry.wrapping_add(text_bias),

@@ -1586,3 +1586,44 @@ The dual-core build is not ready: a spawned program during `gbc` on core 1 crash
 - User Test: FAIL
 
 ---
+
+## 48 COMMIT Unreleased 2026-12-16T01:13:37-07:00
+
+#### Coming From:
+
+Unreleased 3adf288
+
+#### Purpose:
+
+Checkpoint the SMP crash investigation with the diagnostic instrumentation used to isolate the dual-core fault, including the finding that the double-exception vector is linked at the wrong address.
+
+#### Outcome:
+
+`kernel/src/mm/psram_exec.rs` gained `sync_caches_text`, which writes back the DCache frozen as before but invalidates only the instruction lines of the freshly loaded slot through `Cache_Invalidate_ICache_Items`/`Cache_Get_ICache_Line_Size` instead of `Cache_Invalidate_ICache_All`, and `kernel/src/fs/elf.rs` calls it after `place`; the crash reproduced anyway, so a global ICache invalidate during a load was ruled out. Diagnostics were then added across the tree: `kernel/src/arch/xtensa/debug_exc.rs` is a new raw lock-free USB-Serial-JTAG exception/panic reporter that prints core, cause, PC, frame-walk and stack scan (installed by dropping esp-backtrace's `exception-handler` and `panic-handler` features in `kernel/Cargo.toml`), `kernel/src/arch/xtensa/timer.rs` prints `.` for every core-0 tick and `:` for every core-1 tick and stores the core-0 interrupted context in `CORE0_PC`/`CORE0_PS`/`CORE0_A0`/`CORE0_A1`, `kernel/src/syscall/handler.rs` bumps `PROGRESS` on every dispatch, `kernel/src/arch/xtensa/sync.rs` prints waiter and holder sites after 30M spin iterations, `kernel/src/arch/xtensa/interrupts.rs` gates `check_signals` to core 0, and `kernel/src/scheduler/mod.rs` keeps core-1 idle looping on `waiti` without yielding. The stress test (repeated `export A=1` over serial) showed the board still dies with SMP active: with the core-1 timer disabled it completed 1676 iterations in 85 seconds without a fault, with the core-1 timer enabled and a bare interrupt-clear ISR it crashed after 53 iterations, and earlier runs captured a core-0 `linked_list_allocator` `Freed node aliases existing hole! Bad free?` panic and a scheduler-mutex re-entry panic. OpenOCD/JTAG on a hung board showed both cores halted at PC `0x403783c0` with illegal instruction and the vector area there reading zeros; `0x403783c0` is `vecbase + 0x3c0`, the ESP32-S3 hardware DoubleExceptionVector address (`XCHAL_DOUBLEEXC_VECTOR_VADDR = 0x400003C0`), but the linked `_DoubleExceptionVector` is at `0x40378380` because `vendor/xtensa-lx-rt/exception-esp32.x.jinja` lays out `.vectors` with a hardcoded `ALIGN(64)` chain and never uses the `XCHAL_*_VECOFS` values that `build.rs` passes into the template, leaving 64 zero bytes at `0x403783c0`, so any double exception fetches zero and wedges both cores until the RTC watchdog resets; upstream `xtensa-lx-rt` 0.18 has the same template. The release build passed, the host suite passed 662 of 662 tests with no skips, and the flashed diagnostic image is `/tmp/espressowatch-E3.bin` (2,887,696 bytes, sha256 `1bea4c2876104cc43230511f476b8315952825fe24536a7b4e91d2a51eb584f3`) at `0x20000`. The operator has not tested this cycle and it is not shippable: the diagnostics print per tick, the raw handlers replace the normal ones, and the SMP corruption remains unresolved. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry forty-eight with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Fix the vector table in `vendor/xtensa-lx-rt/exception-esp32.x.jinja` so `DoubleExceptionVector` lands at `vecbase + 0x3c0` (use the `VECOFS` values already rendered into the template or pad the layout explicitly), give `__default_naked_double_exception` a real lock-free reporter for `DEPC`, `EXCCAUSE` and `EXCVADDR`, then re-run the shell stress test to expose the first fault that was previously turning into a silent double-exception hang. After that, diagnose the real SMP corruption (`linked_list_allocator` bad free and mutex re-entry on core 0 while core 1 runs) and strip all diagnostic instrumentation (tick markers, raw handlers, `PROGRESS`, mutex spin report, the core-1 idle change) before a shippable SMP build; if the corruption cannot be fixed, revert `smp` to off and the core-1 timer/affinity changes. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items.
+
+#### Files Modified:
+
+- kernel/Cargo.toml
+- kernel/src/arch/xtensa/debug_exc.rs
+- kernel/src/arch/xtensa/interrupts.rs
+- kernel/src/arch/xtensa/mod.rs
+- kernel/src/arch/xtensa/sync.rs
+- kernel/src/arch/xtensa/timer.rs
+- kernel/src/fs/elf.rs
+- kernel/src/mm/psram_exec.rs
+- kernel/src/scheduler/core_sync.rs
+- kernel/src/scheduler/mod.rs
+- kernel/src/syscall/handler.rs
+- tools/tests/cache_sync_tests.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

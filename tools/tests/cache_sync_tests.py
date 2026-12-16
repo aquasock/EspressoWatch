@@ -21,8 +21,8 @@ class TestCacheSync(unittest.TestCase):
     def body(self):
         with open(EXEC, encoding="utf-8") as f:
             src = f.read()
-        m = re.search(r"pub fn sync_caches\(\) \{(.*?)\n\}", src, re.S)
-        self.assertIsNotNone(m, "sync_caches not found")
+        m = re.search(r"fn sync_caches_inner\(.*?\) \{(.*?)\n\}", src, re.S)
+        self.assertIsNotNone(m, "sync_caches_inner not found")
         return m.group(1)
 
     def test_flush_is_inside_the_interrupt_mask(self):
@@ -32,6 +32,7 @@ class TestCacheSync(unittest.TestCase):
             "Cache_Suspend_DCache_Autoload()",
             "dcache_writeback_all_frozen()",
             "Cache_Resume_DCache_Autoload(",
+            "Cache_Invalidate_ICache_Items(",
             "Cache_Invalidate_ICache_All()",
             "interrupts::restore(",
         ]

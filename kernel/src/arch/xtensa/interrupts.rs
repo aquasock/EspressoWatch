@@ -40,7 +40,9 @@ unsafe extern "C" fn __level_1_interrupt(
     if crate::scheduler::need_resched() {
         crate::scheduler::preempt_switch(save_frame);
     }
-    let _ = crate::scheduler::process::check_signals(save_frame);
+    if crate::scheduler::core_sync::current_core_id() == 0 {
+        let _ = crate::scheduler::process::check_signals(save_frame);
+    }
 }
 
 #[inline(always)]

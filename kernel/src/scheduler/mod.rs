@@ -794,6 +794,10 @@ fn idle_entry(_arg: usize) {
         unsafe {
             core::arch::asm!("waiti 0");
         }
+        #[cfg(feature = "smp")]
+        if core_id() == 1 {
+            continue;
+        }
         yield_now();
     }
 }

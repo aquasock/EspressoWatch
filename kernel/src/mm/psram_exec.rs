@@ -66,6 +66,8 @@ extern "C" {
     ) -> i32;
 
     fn Cache_Invalidate_ICache_All();
+    fn Cache_Invalidate_ICache_Items(addr: u32, items: u32);
+    fn Cache_Get_ICache_Line_Size() -> u32;
     fn Cache_Suspend_DCache_Autoload() -> u32;
     fn Cache_Resume_DCache_Autoload(autoload: u32);
 }
@@ -336,13 +338,36 @@ pub fn sync_stats() -> (u32, u32) {
 #[inline(never)]
 #[link_section = ".rwtext"]
 pub fn sync_caches() {
+    sync_caches_inner(None);
+}
+
+/// Like [`sync_caches`], but drops only the instruction lines covering the
+/// freshly written slot instead of every line in the chip's ICache. The
+/// AppCpu can be executing another slot's code while core 0 loads a program;
+/// a global invalidate takes the other core's live lines with it.
+#[inline(never)]
+#[link_section = ".rwtext"]
+pub fn sync_caches_text(text_exec: u32, text_size: u32) {
+    sync_caches_inner(Some((text_exec, text_size)));
+}
+
+#[inline(never)]
+#[link_section = ".rwtext"]
+fn sync_caches_inner(invalidate_text: Option<(u32, u32)>) {
     let prev = interrupts::disable();
     let start = now_us();
     unsafe {
         let autoload = Cache_Suspend_DCache_Autoload();
         dcache_writeback_all_frozen();
         Cache_Resume_DCache_Autoload(autoload);
-        Cache_Invalidate_ICache_All();
+        match invalidate_text {
+            Some((addr, size)) => {
+                let line = Cache_Get_ICache_Line_Size();
+                let items = (size + line - 1) / line;
+                Cache_Invalidate_ICache_Items(addr, items);
+            }
+            None => Cache_Invalidate_ICache_All(),
+        }
     }
     let took = now_us().wrapping_sub(start) as u32;
     SYNCS.fetch_add(1, Ordering::Relaxed);

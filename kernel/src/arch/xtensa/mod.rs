@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod context;
+pub mod debug_exc;
 pub mod interrupts;
 pub mod sync;
 pub mod timer;
