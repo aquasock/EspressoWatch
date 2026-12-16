@@ -170,6 +170,60 @@ fn case_slide() {
     t.release();
 }
 
+fn contains(rect: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
+    let (rx, ry, rw, rh) = rect;
+    x >= rx && x < rx + rw && y >= ry && y < ry + rh
+}
+
+fn case_emu_hidden() {
+    let rects = emu_hidden_rects();
+    assert_eq!(rects.len(), 3);
+    let first_hidden_y = col_slot_y(EMU_HIDDEN_SLOTS_FROM);
+    assert_eq!(first_hidden_y, col_face_y(2).1 + 1);
+    assert_eq!(rects[0], (LEFT_X0, first_hidden_y, LEFT_X1 - LEFT_X0 + 1,
+                         COL_Y1 - first_hidden_y + 1));
+    assert_eq!(rects[1], (RIGHT_X0, first_hidden_y, RIGHT_X1 - RIGHT_X0 + 1,
+                         COL_Y1 - first_hidden_y + 1));
+    assert_eq!(rects[2], (BTN_X0, BTN_Y0, BTN_X1 - BTN_X0 + 1,
+                         BTN_Y1 - BTN_Y0 + 1));
+
+    // Hidden action buttons land inside the blacked rectangles.
+    for (s, want) in [(3, MarginButton::Up), (4, MarginButton::Down)] {
+        let (x, y) = center_col_right(s);
+        assert_eq!(hit_test(x, y), Some(want));
+        assert!(contains(rects[1], x, y), "right slot {s} must be hidden");
+        assert!(hidden_in_emu(want));
+    }
+    for s in 0..BTN_N {
+        let (x, y) = center_bottom(s);
+        let b = hit_test(x, y).unwrap();
+        assert!(contains(rects[2], x, y), "bottom slot {s} must be hidden");
+        assert!(hidden_in_emu(b));
+    }
+    // The buttons that stay visible are outside the hidden rectangles and
+    // still usable.
+    for s in 0..EMU_HIDDEN_SLOTS_FROM {
+        let (g0, g1) = col_face_y(s);
+        for &(x, y) in &[(LEFT_X0, g0), (LEFT_X1, g1), (RIGHT_X0, g0), (RIGHT_X1, g1)] {
+            for r in rects {
+                assert!(!contains(r, x, y), "visible column slot {s} at {x},{y} must not be hidden");
+            }
+        }
+    }
+    for (s, want) in [(1, MarginButton::Left), (2, MarginButton::Right)] {
+        let (x, y) = center_col_right(s);
+        assert_eq!(hit_test(x, y), Some(want));
+        assert!(!hidden_in_emu(want));
+    }
+    for b in [MarginButton::Left, MarginButton::Right, MarginButton::Noop] {
+        assert!(!hidden_in_emu(b), "{b:?} must stay usable");
+    }
+    for b in [MarginButton::Up, MarginButton::Down, MarginButton::Next,
+              MarginButton::Enter, MarginButton::Quit] {
+        assert!(hidden_in_emu(b), "{b:?} must be hidden");
+    }
+}
+
 fn main() {
     let name = std::env::args().nth(1).expect("case name");
     match name.as_str() {
@@ -179,6 +233,7 @@ fn main() {
         "tap" => case_tap(),
         "hold" => case_hold(),
         "slide" => case_slide(),
+        "emu_hidden" => case_emu_hidden(),
         other => panic!("unknown case {other}"),
     }
 }

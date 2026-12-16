@@ -154,8 +154,12 @@ pub fn enter_emu_mode() -> KResult<()> {
     if EMU_MODE.load(Ordering::Acquire) && owner != pid {
         return Err(KError::Busy);
     }
+    let was = EMU_MODE.load(Ordering::Acquire);
     EMU_OWNER.store(pid, Ordering::Relaxed);
     EMU_MODE.store(true, Ordering::Release);
+    if !was {
+        let _ = crate::drivers::margins::hide_for_emu();
+    }
     Ok(())
 }
 
@@ -166,6 +170,7 @@ pub fn leave_emu_mode() -> KResult<()> {
     if EMU_OWNER.load(Ordering::Relaxed) == pid {
         EMU_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
+        let _ = crate::drivers::margins::paint();
     }
     Ok(())
 }
@@ -176,6 +181,7 @@ pub fn emu_process_exit(pid: u32) {
     if EMU_OWNER.load(Ordering::Relaxed) == pid {
         EMU_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
+        let _ = crate::drivers::margins::paint();
     }
 }
 pub fn current_ip() -> Option<[u8; 4]> {

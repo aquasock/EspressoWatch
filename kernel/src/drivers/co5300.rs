@@ -898,13 +898,19 @@ pub fn push_rect_ctrl(
     })
 }
 
-/// Fills a rectangle of the controller's RAM with one RGB565 colour.
+/// Fills a rectangle of controller RAM with one RGB565 colour.
 ///
-/// The payload is the same staging buffer sent over and over, so the whole
-/// rectangle streams as one transfer with the chip select held low, exactly as
-/// a framebuffer band does. `x` and `y` are in visible-glass coordinates and
-/// `set_window` adds the controller's column offset.
-fn fill_rect(x: u16, y: u16, w: u16, h: u16, colour: u16) -> Result<(), esp_hal::spi::Error> {
+/// `x` and `y` are controller coordinates, so the caller can spend a
+/// sacrificial row and column at the window's top-left for the pixel pair the
+/// CO5300 drops when a new window starts. The payload is one staging buffer
+/// sent repeatedly under a single select-low stream.
+pub fn fill_rect_ctrl(
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    colour: u16,
+) -> Result<(), esp_hal::spi::Error> {
     if w == 0 || h == 0 {
         return Ok(());
     }
@@ -913,7 +919,7 @@ fn fill_rect(x: u16, y: u16, w: u16, h: u16, colour: u16) -> Result<(), esp_hal:
     let hi = (colour >> 8) as u8;
     let lo = colour as u8;
     with_panel(|p| {
-        p.set_window(x, y, w, h)?;
+        p.set_window_ctrl(x, y, w, h)?;
         unsafe {
             let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
             let mut i = 0usize;
@@ -934,6 +940,16 @@ fn fill_rect(x: u16, y: u16, w: u16, h: u16, colour: u16) -> Result<(), esp_hal:
         cs_high();
         result
     })
+}
+
+/// Fills a rectangle of controller RAM with one RGB565 colour, taking x and y
+/// in visible-glass coordinates.
+///
+/// The payload is the same staging buffer sent over and over, so the whole
+/// rectangle streams as one transfer with the chip select held low, exactly as
+/// a framebuffer band does. `set_window` adds the controller's column offset.
+fn fill_rect(x: u16, y: u16, w: u16, h: u16, colour: u16) -> Result<(), esp_hal::spi::Error> {
+    fill_rect_ctrl(x + PANEL_COL_OFFSET, y, w, h, colour)
 }
 
 /// Blacks the whole 410x502 glass, including the margins outside the 320x400

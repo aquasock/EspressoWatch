@@ -401,8 +401,32 @@ fn paint_rect(
     co5300::push_rect_ctrl(ctrl_x, y, w, h, &buf)
 }
 
+/// Blacks out the margin buttons hidden while the emulator owns the glass:
+/// the lower two slots of both side columns and all three bottom-strip
+/// buttons. Each fill spends one sacrificial row and column so the CO5300's
+/// dropped top-left pixels do not leave a stale border or ink behind.
+pub fn hide_for_emu() -> Result<(), esp_hal::spi::Error> {
+    if !co5300::is_ready() {
+        return Ok(());
+    }
+    let off = co5300::PANEL_COL_OFFSET as i32;
+    for (x, y, w, h) in crate::drivers::margins_geom::emu_hidden_rects() {
+        co5300::fill_rect_ctrl(
+            (x + off - 1) as u16,
+            (y - 1) as u16,
+            (w + 1) as u16,
+            (h + 1) as u16,
+            0x0000,
+        )?;
+    }
+    Ok(())
+}
+
 /// Paints all three margin groups: the two side columns and the bottom strip.
 pub fn paint() -> Result<(), esp_hal::spi::Error> {
+    if !co5300::is_ready() {
+        return Ok(());
+    }
     let off = co5300::PANEL_COL_OFFSET as i32;
 
     // Left column: one sacrificial row above and one column left (controller

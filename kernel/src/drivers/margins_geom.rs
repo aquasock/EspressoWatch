@@ -120,6 +120,39 @@ pub fn hit_test(x: i32, y: i32) -> Option<MarginButton> {
     None
 }
 
+/// The first column slot hidden while the emulator owns the glass. Slots 3
+/// and 4 are the bottom two buttons on each side; all three bottom-strip
+/// buttons are hidden too.
+pub const EMU_HIDDEN_SLOTS_FROM: i32 = 3;
+
+/// Inclusive `(x, y, w, h)` visible-glass rectangles hidden during emulator
+/// mode: the lower two slots of each side column and the whole bottom strip.
+/// The top edge starts at the separator after slot 2 so the visible slot's
+/// bottom border is left untouched.
+pub const fn emu_hidden_rects() -> [(i32, i32, i32, i32); 3] {
+    let y0 = col_slot_y(EMU_HIDDEN_SLOTS_FROM);
+    let col_h = COL_Y1 - y0 + 1;
+    [
+        (LEFT_X0, y0, LEFT_X1 - LEFT_X0 + 1, col_h),
+        (RIGHT_X0, y0, RIGHT_X1 - RIGHT_X0 + 1, col_h),
+        (BTN_X0, BTN_Y0, BTN_X1 - BTN_X0 + 1, BTN_Y1 - BTN_Y0 + 1),
+    ]
+}
+
+/// Whether a button is hidden and therefore inert in emulator mode. The left
+/// column's ABCD buttons are Noop already; the hidden actionable buttons are
+/// the two lower right arrows and the three bottom-strip keys.
+pub const fn hidden_in_emu(button: MarginButton) -> bool {
+    match button {
+        MarginButton::Next
+        | MarginButton::Enter
+        | MarginButton::Quit
+        | MarginButton::Up
+        | MarginButton::Down => true,
+        MarginButton::Left | MarginButton::Right | MarginButton::Noop => false,
+    }
+}
+
 /// Tracks one touch gesture so only the initial down on a button fires.
 ///
 /// Press reports continue while a finger rests on the glass; holding must not

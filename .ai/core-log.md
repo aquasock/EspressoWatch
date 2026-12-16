@@ -1819,3 +1819,40 @@ The sprite-priority divergence is closed on the operator's pass, and the next de
 - User Test: PASS
 
 ---
+
+## 54 COMMIT Unreleased 2026-12-16T14:10:03-07:00
+
+#### Coming From:
+
+Unreleased bf87d36
+
+#### Purpose:
+
+Hide the lower two margin slots on each side and all three bottom-strip buttons while `gbc` runs, making those hidden buttons inert and restoring the full margin chrome when the emulator exits or is reaped.
+
+#### Outcome:
+
+`kernel/src/drivers/margins_geom.rs` gained the pure hidden-region geometry `EMU_HIDDEN_SLOTS_FROM = 3`, `emu_hidden_rects()` (the lower two slots of the left and right columns from `col_slot_y(3)` through `COL_Y1`, plus the whole bottom strip) and `hidden_in_emu()`, which marks `Up`, `Down`, `Next`, `Enter` and `Quit` as hidden while leaving the top three side slots, `Left`, `Right` and `Noop` unchanged. `kernel/src/drivers/margins.rs` added `hide_for_emu()`, which fills those three rectangles black through the new controller-coordinate `co5300::fill_rect_ctrl` with one sacrificial row and column so the CO5300's dropped top-left pixels do not leave stale chrome, and `paint()` now returns early when the panel is not ready. `kernel/src/drivers/wifi.rs` calls `hide_for_emu()` on the transition into emulator mode and repaints the full margins in `leave_emu_mode()` and `emu_process_exit()`, so a normal exit, kill or crash restores the chrome. `kernel/src/drivers/touch.rs` drops actionable presses that fall on `hidden_in_emu()` buttons while emulator mode is active, preventing a hidden button from sending a key or haptic tap while `gbc` reads `/dev/touch0` directly. `tools/tests/margin_host/main.rs` and `tools/tests/margin_input_tests.py` added the `emu_hidden` case covering the exact rectangles, hidden buttons and visible buttons. A full 16 MiB flash backup was taken before flashing as `backups/espressowatch-2026-12-16T1403.bin`, 16,777,216 bytes with sha256 `408e2c0acc65ee01a381ede7c9ead2c16b96538d5f24c48b6e9d3c9f120ee3fb`, whose app slot at `0x20000` matched the entry 53 image and whose partition table at `0x8000` began with `aa50`; the host suite passed 678 of 678 tests with one skip, the release build passed, and the released image at `0x20000` is 2,814,080 bytes with sha256 `dadd11c37f9e8a98ea0115b1eb614c55bf8f6136e39ece72a0f59158620f3076`. The serial console booted through to the userland shell and a 60-frame `gbc /mnt/sd/zelda_dx.gbc 60` run loaded 1 MiB in 3,509 ms, completed 60 frames in 1,174 ms with 60 submitted, 60 shown, 0 failed and 0 dropped, and returned to the prompt without a fault; the operator tested the build on the watch and reported `works great. pass`. README was updated for the emulator-time hiding and the 678 test count, and reference record DEV-011 was revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry fifty-four of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The emulator-time margin hiding is closed on the operator's pass; the next deferred work remains saving cartridge memory to the SD card, which needs a plan and approval first. Remaining open work is holding off espfs compaction while a game runs, the clock ladder edge parked by the operator, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items; sound is not output, and frames are not synchronised to the panel's tearing-effect line on GPIO 6.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/co5300.rs
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/margins_geom.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/drivers/wifi.rs
+- tools/tests/margin_host/main.rs
+- tools/tests/margin_input_tests.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

@@ -357,7 +357,10 @@ pub fn service() {
             st.presses = st.presses.saturating_add(1);
         }
         if let Some(button) = hit {
-            if button.is_actionable() {
+            if button.is_actionable()
+                && !(crate::drivers::wifi::emu_mode()
+                    && crate::drivers::margins_geom::hidden_in_emu(button))
+            {
                 st.queue_button(button);
             }
         }

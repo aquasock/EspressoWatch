@@ -64,6 +64,9 @@ class TestMarginInput(unittest.TestCase):
     def test_slide(self):
         self.run_case("slide")
 
+    def test_emu_hidden(self):
+        self.run_case("emu_hidden")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
