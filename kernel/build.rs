@@ -480,7 +480,7 @@ fn main() {
     ensure_wifi_credentials(&_manifest_for_init);
     println!("cargo:rerun-if-changed=../userland/apps/src");
     println!("cargo:rerun-if-changed=../userland/libc/src");
-    println!("cargo:rerun-if-changed=../vendor/magenboy/src");
+    println!("cargo:rerun-if-changed=../vendor/gnuboy/src");
     println!("cargo:rerun-if-changed=build.rs");
 
     let manifest = env::var("CARGO_MANIFEST_DIR").unwrap();

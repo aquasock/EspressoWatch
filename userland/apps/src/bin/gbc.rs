@@ -3,17 +3,17 @@
 
 //! `gbc` — Game Boy / Game Boy Color emulator on the watch.
 //!
-//! Runs the vendored MagenBoy core in userland, maps the 160x144 frame 2x into
-//! the shared framebuffer (320x288, top-aligned), presents it as one band, and
-//! samples `/dev/touch0` for on-screen controls.
+//! Runs the vendored Rust gnuboy core in userland, maps the 160x144 frame 2x
+//! into the shared framebuffer (320x288, top-aligned), presents it as one band,
+//! and samples `/dev/touch0` for on-screen controls.
 
 extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
+use gnuboy_core::{Gnuboy, HwType, VideoFormat};
 use libc::{
     arg, close, gettimeofday, ioctl, open, read, seek, sleep_ms, timeval, uptime_ms, write,
     O_RDONLY,
@@ -38,6 +38,7 @@ struct Fb {
     width: usize,
     height: usize,
     addr: usize,
+    stride: usize,
 }
 
 impl Fb {
@@ -59,7 +60,8 @@ impl Fb {
             close(fd);
             return None;
         }
-        Some(Fb { fd, width, height, addr: map.addr as usize })
+        let stride = if map.stride != 0 { map.stride as usize } else { width * 2 };
+        Some(Fb { fd, width, height, addr: map.addr as usize, stride })
     }
     fn width(&self) -> usize { self.width }
     fn height(&self) -> usize { self.height }
@@ -70,41 +72,87 @@ impl Fb {
         let _ = ioctl(self.fd, FBIO_PRESENT_BAND, ((y & 0xFFFF) << 16) | (h & 0xFFFF));
     }
 }
-use magenboy_core::apu::audio_device::StereoSample;
-use magenboy_core::keypad::button::Button;
-use magenboy_core::keypad::joypad::Joypad;
-use magenboy_core::keypad::joypad_provider::JoypadProvider;
-use magenboy_core::machine::mbc_initializer::initialize_mbc;
-use magenboy_core::ppu::gfx_device::{GfxDevice, Pixel};
-use magenboy_core::{AudioDevice, GameBoy, Mode};
 
 const TOUCH_IOC_LAST: u32 = 0x4903;
+
+const PAD_RIGHT: u8 = 0x01;
+const PAD_LEFT: u8 = 0x02;
+const PAD_UP: u8 = 0x04;
+const PAD_DOWN: u8 = 0x08;
+const PAD_A: u8 = 0x10;
+const PAD_B: u8 = 0x20;
+const PAD_SELECT: u8 = 0x40;
+const PAD_START: u8 = 0x80;
 
 // The compiler emits calls to these for slice and vector operations. The
 // default compiler-builtins versions are several hundred bytes each; these
 // byte loops are small enough to keep the emulator inside the 32 KB text slot.
 // Volatile accesses keep the optimizer from turning the loops back into calls
 // to themselves.
+#[inline(always)]
+unsafe fn copy_bytes(dst: *mut u8, src: *const u8, n: usize) {
+    let mut d = dst;
+    let mut s = src;
+    let mut rem = n;
+    if rem >= 8 && (((d as usize) ^ (s as usize)) & 3) == 0 {
+        while ((d as usize) & 3) != 0 && rem > 0 {
+            core::ptr::write_volatile(d, core::ptr::read_volatile(s));
+            d = d.add(1);
+            s = s.add(1);
+            rem -= 1;
+        }
+        while rem >= 4 {
+            let v = core::ptr::read_volatile(s as *const u32);
+            core::ptr::write_volatile(d as *mut u32, v);
+            d = d.add(4);
+            s = s.add(4);
+            rem -= 4;
+        }
+    }
+    while rem >= 4 {
+        let b0 = core::ptr::read_volatile(s);
+        let b1 = core::ptr::read_volatile(s.add(1));
+        let b2 = core::ptr::read_volatile(s.add(2));
+        let b3 = core::ptr::read_volatile(s.add(3));
+        core::ptr::write_volatile(d, b0);
+        core::ptr::write_volatile(d.add(1), b1);
+        core::ptr::write_volatile(d.add(2), b2);
+        core::ptr::write_volatile(d.add(3), b3);
+        d = d.add(4);
+        s = s.add(4);
+        rem -= 4;
+    }
+    while rem > 0 {
+        core::ptr::write_volatile(d, core::ptr::read_volatile(s));
+        d = d.add(1);
+        s = s.add(1);
+        rem -= 1;
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-    let mut i = 0usize;
-    while i < n {
-        core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i)));
-        i += 1;
-    }
+    copy_bytes(dst, src, n);
     dst
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
     if (dst as usize) < (src as usize) {
-        let mut i = 0usize;
-        while i < n {
-            core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i)));
-            i += 1;
-        }
+        copy_bytes(dst, src, n);
     } else if (dst as usize) > (src as usize) {
         let mut i = n;
+        while i >= 4 {
+            i -= 4;
+            let b0 = core::ptr::read_volatile(src.add(i));
+            let b1 = core::ptr::read_volatile(src.add(i + 1));
+            let b2 = core::ptr::read_volatile(src.add(i + 2));
+            let b3 = core::ptr::read_volatile(src.add(i + 3));
+            core::ptr::write_volatile(dst.add(i), b0);
+            core::ptr::write_volatile(dst.add(i + 1), b1);
+            core::ptr::write_volatile(dst.add(i + 2), b2);
+            core::ptr::write_volatile(dst.add(i + 3), b3);
+        }
         while i > 0 {
             i -= 1;
             core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i)));
@@ -116,10 +164,23 @@ pub unsafe extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut
 #[no_mangle]
 pub unsafe extern "C" fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
     let b = c as u8;
-    let mut i = 0usize;
-    while i < n {
-        core::ptr::write_volatile(dst.add(i), b);
-        i += 1;
+    let mut p = dst;
+    let mut rem = n;
+    while rem > 0 && ((p as usize) & 3) != 0 {
+        core::ptr::write_volatile(p, b);
+        p = p.add(1);
+        rem -= 1;
+    }
+    let word = (b as u32) | ((b as u32) << 8) | ((b as u32) << 16) | ((b as u32) << 24);
+    while rem >= 4 {
+        core::ptr::write_volatile(p as *mut u32, word);
+        p = p.add(4);
+        rem -= 4;
+    }
+    while rem > 0 {
+        core::ptr::write_volatile(p, b);
+        p = p.add(1);
+        rem -= 1;
     }
     dst
 }
@@ -156,75 +217,12 @@ fn now_us() -> u32 {
         .wrapping_add(tv.tv_usec as u32)
 }
 
-static BLIT_US: AtomicU32 = AtomicU32::new(0);
-
 const GB_W: usize = 160;
 const GB_H: usize = 144;
 const SCALE: usize = 2;
 const DST_W: usize = GB_W * SCALE;
 const DST_H: usize = GB_H * SCALE;
 const TARGET_FPS: usize = 60;
-
-static PAD_BITS: AtomicU8 = AtomicU8::new(0);
-
-fn bit(b: Button) -> u8 {
-    1 << (b as u8)
-}
-
-struct Pad;
-impl JoypadProvider for Pad {
-    fn provide(&mut self, joypad: &mut Joypad) {
-        let bits = PAD_BITS.load(Ordering::Relaxed);
-        let mut i = 0;
-        while i < joypad.buttons.len() {
-            joypad.buttons[i] = bits & (1 << i) != 0;
-            i += 1;
-        }
-    }
-}
-
-struct NoAudio;
-impl AudioDevice for NoAudio {
-    fn push_buffer(&mut self, _buffer: &[StereoSample]) {}
-}
-
-struct Gfx {
-    fb: *mut u8,
-    stride: usize,
-    x0: usize,
-    y0: usize,
-}
-
-impl GfxDevice for Gfx {
-    fn swap_buffer(&mut self, buffer: &[Pixel; GB_H * GB_W]) {
-        let t0 = now_us();
-        let mut sy = 0usize;
-        while sy < GB_H {
-            let row = &buffer[sy * GB_W..(sy + 1) * GB_W];
-            let mut sx = 0usize;
-            while sx < GB_W {
-                // The panel framebuffer stores RGB565 big-endian bytes; on this
-                // little-endian CPU a byte-swapped u16 store writes them in order.
-                let p = row[sx].swap_bytes();
-                let x = self.x0 + sx * SCALE;
-                let mut dy = 0usize;
-                while dy < SCALE {
-                    let y = self.y0 + sy * SCALE + dy;
-                    let off = y * self.stride + x * 2;
-                    unsafe {
-                        let dst = self.fb.add(off) as *mut u16;
-                        core::ptr::write_unaligned(dst, p);
-                        core::ptr::write_unaligned(dst.add(1), p);
-                    }
-                    dy += 1;
-                }
-                sx += 1;
-            }
-            sy += 1;
-        }
-        BLIT_US.fetch_add(now_us().wrapping_sub(t0), Ordering::Relaxed);
-    }
-}
 
 fn poll_touch(fd: i32) -> u8 {
     if fd < 0 {
@@ -250,25 +248,24 @@ fn poll_touch(fd: i32) -> u8 {
         let dx = x - 95;
         let dy = y - 189;
         if dx * dx + dy * dy > 20 * 20 {
-            let b = if dx.abs() > dy.abs() {
-                if dx < 0 { Button::Left } else { Button::Right }
+            bits |= if dx.abs() > dy.abs() {
+                if dx < 0 { PAD_LEFT } else { PAD_RIGHT }
             } else {
-                if dy < 0 { Button::Up } else { Button::Down }
+                if dy < 0 { PAD_UP } else { PAD_DOWN }
             };
-            bits |= bit(b);
         }
     }
 
     // A/B: right third of the game image, split vertically: B on the left half,
     // A on the right half.
     if x >= 250 && x <= 364 && y >= 45 && y <= 332 {
-        bits |= if x >= 307 { bit(Button::A) } else { bit(Button::B) };
+        bits |= if x >= 307 { PAD_A } else { PAD_B };
     }
 
     // Select/Start: the strip under the game image (framebuffer rows 288..399,
     // panel rows 333..444), which the game itself does not occupy.
     if x >= 45 && x <= 364 && y >= 333 && y <= 444 {
-        bits |= if x < 205 { bit(Button::Select) } else { bit(Button::Start) };
+        bits |= if x < 205 { PAD_SELECT } else { PAD_START };
     }
 
     bits
@@ -311,6 +308,30 @@ fn load_file(path: &str) -> Result<Vec<u8>, ()> {
     Ok(data)
 }
 
+fn blit(gb: &Gnuboy, fb: *mut u8, stride: usize, x0: usize, y0: usize) {
+    let src = gb.frame();
+    let mut sy = 0usize;
+    while sy < GB_H {
+        unsafe {
+            let srow = src.as_ptr().add(sy * GB_W);
+            let d0 = fb.add((y0 + sy * SCALE) * stride + x0 * 2);
+            let d1 = fb.add((y0 + sy * SCALE + 1) * stride + x0 * 2);
+            let mut sx = 0usize;
+            while sx < GB_W {
+                // The panel framebuffer stores RGB565 big-endian bytes; on this
+                // little-endian CPU a byte-swapped pair writes them in order.
+                let p = (*srow.add(sx)).swap_bytes();
+                let word = (p as u32) | ((p as u32) << 16);
+                let off = sx * 4;
+                core::ptr::write_unaligned(d0.add(off) as *mut u32, word);
+                core::ptr::write_unaligned(d1.add(off) as *mut u32, word);
+                sx += 1;
+            }
+        }
+        sy += 1;
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     if argc < 2 {
@@ -331,8 +352,20 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     };
     out_line("gbc: loaded ", rom.len() as u32, " bytes in ", (uptime_ms() - load_start) as u32, " ms\n");
 
-    let mode = if rom[0x143] & 0x80 != 0 { Mode::CGB } else { Mode::DMG };
-    let mut mbc = initialize_mbc(&rom, None);
+    let mut gb = Box::new(Gnuboy::new(VideoFormat::Rgb565Le, 44100));
+    gb.set_hwtype(HwType::Cgb);
+    gb.set_palette(35);
+    match gb.load_rom(rom) {
+        Ok(()) => {}
+        Err(code) => {
+            out("gbc: rom rejected ");
+            out_num((-code) as u32);
+            out("\n");
+            return 1;
+        }
+    }
+    gb.reset(true);
+    let mode = gb.hwtype();
 
     let fb = match Fb::open() {
         Some(f) => f,
@@ -349,26 +382,12 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     }
     let x0 = (fb_w - DST_W) / 2;
     let y0 = 0usize;
-
-    let gfx = Gfx {
-        fb: fb.address() as *mut u8,
-        stride: fb_w * 2,
-        x0,
-        y0,
-    };
+    let fb_ptr = fb.address() as *mut u8;
+    let stride = fb.stride;
 
     let touch_fd = open("/dev/touch0", O_RDONLY) as i32;
-    PAD_BITS.store(0, Ordering::Relaxed);
 
-    let mut gb = Box::new(GameBoy::new_with_mode(
-        &mut *mbc,
-        Pad,
-        NoAudio,
-        gfx,
-        mode,
-    ));
-
-    out(if let Mode::CGB = mode { "gbc: CGB mode, image " } else { "gbc: DMG mode, image " });
+    out(if mode == HwType::Cgb as u8 { "gbc: CGB mode, image " } else { "gbc: DMG mode, image " });
     out_num(DST_W as u32);
     out("x");
     out_num(DST_H as u32);
@@ -388,21 +407,20 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
 
     loop {
         let t0 = now_us();
-        PAD_BITS.store(poll_touch(touch_fd), Ordering::Relaxed);
+        gb.set_pad(poll_touch(touch_fd));
         let t1 = now_us();
-        let b0 = BLIT_US.load(Ordering::Relaxed);
-        gb.cycle_frame();
-        let b1 = BLIT_US.load(Ordering::Relaxed);
+        gb.run_frame(true);
         let t2 = now_us();
-        let _ = fb.present_band(y0, DST_H);
+        blit(&gb, fb_ptr, stride, x0, y0);
         let t3 = now_us();
+        let _ = fb.present_band(y0, DST_H);
+        let t4 = now_us();
         frames += 1;
 
-        let blit = b1.wrapping_sub(b0);
         touch_us = touch_us.wrapping_add(t1.wrapping_sub(t0));
-        emu_us = emu_us.wrapping_add(t2.wrapping_sub(t1).wrapping_sub(blit));
-        blit_us = blit_us.wrapping_add(blit);
-        present_us = present_us.wrapping_add(t3.wrapping_sub(t2));
+        emu_us = emu_us.wrapping_add(t2.wrapping_sub(t1));
+        blit_us = blit_us.wrapping_add(t3.wrapping_sub(t2));
+        present_us = present_us.wrapping_add(t4.wrapping_sub(t3));
 
         if frames % 120 == 0 {
             out_line("gbc: f=", frames, " emu_us=", emu_us, "\n");

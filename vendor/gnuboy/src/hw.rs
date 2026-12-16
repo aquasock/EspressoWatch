@@ -1,0 +1,609 @@
+//! Memory map, MBCs, interrupts, timers' register side and the CGB registers.
+
+use crate::*;
+
+impl Gnuboy {
+    // The map entries are stored pre-biased by the page's base address, as in
+    // gnuboy's C core: a mapped access is p[a] with the full 16-bit address, so
+    // the hot path needs no page-offset mask.
+    #[inline(always)]
+    pub(crate) fn readb(&mut self, a: u16) -> u8 {
+        let p = self.rmap[(a >> 12) as usize];
+        if p.is_null() {
+            self.hw_read(a)
+        } else {
+            unsafe { *p.add(a as usize) }
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn writeb(&mut self, a: u16, b: u8) {
+        let p = self.wmap[(a >> 12) as usize];
+        if p.is_null() {
+            self.hw_write(a, b);
+        } else {
+            unsafe {
+                *p.add(a as usize) = b;
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn readw(&mut self, a: u16) -> u16 {
+        let p = self.rmap[(a >> 12) as usize];
+        if (a & 0x0FFF) == 0x0FFF || p.is_null() {
+            let lo = self.readb(a) as u16;
+            let hi = self.readb(a.wrapping_add(1)) as u16;
+            lo | (hi << 8)
+        } else {
+            unsafe { (p.add(a as usize) as *const u16).read_unaligned() }
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn writew(&mut self, a: u16, w: u16) {
+        let p = self.wmap[(a >> 12) as usize];
+        if (a & 0x0FFF) == 0x0FFF || p.is_null() {
+            self.writeb(a, w as u8);
+            self.writeb(a.wrapping_add(1), (w >> 8) as u8);
+        } else {
+            unsafe {
+                (p.add(a as usize) as *mut u16).write_unaligned(w);
+            }
+        }
+    }
+
+    pub(crate) fn hw_interrupt(&mut self, i: u8, level: bool) {
+        if !level {
+            self.ilines &= !i;
+        } else if (self.ilines & i) == 0 {
+            self.ilines |= i;
+            self.ioregs[RI_IF] |= i;
+            if (self.ioregs[RI_IE] & i) != 0 {
+                self.cpu.halted = false;
+            }
+        }
+    }
+
+    fn rtc_latch(&mut self, b: u8) {
+        let bi = b as i32;
+        if ((self.cart.rtc.latch ^ bi) & bi & 1) != 0 {
+            self.cart.rtc.regs[0] = self.cart.rtc.s;
+            self.cart.rtc.regs[1] = self.cart.rtc.m;
+            self.cart.rtc.regs[2] = self.cart.rtc.h;
+            self.cart.rtc.regs[3] = self.cart.rtc.d;
+            self.cart.rtc.regs[4] = self.cart.rtc.flags;
+        }
+        self.cart.rtc.latch = bi & 1;
+    }
+
+    fn rtc_write(&mut self, b: u8) {
+        let rtc = &mut self.cart.rtc;
+        let v = b as i32;
+        match rtc.sel & 0xf {
+            0x8 => {
+                rtc.regs[0] = v;
+                rtc.s = v % 60;
+            }
+            0x9 => {
+                rtc.regs[1] = v;
+                rtc.m = v % 60;
+            }
+            0xA => {
+                rtc.regs[2] = v;
+                rtc.h = v % 24;
+            }
+            0xB => {
+                rtc.regs[3] = v;
+                rtc.d = ((rtc.d & 0x100) | v) % 365;
+            }
+            0xC => {
+                rtc.regs[4] = v;
+                rtc.flags = v;
+                rtc.d = ((rtc.d & 0xff) | ((v & 1) << 9)) % 365;
+            }
+            _ => {}
+        }
+        rtc.dirty = 1;
+    }
+
+    fn rtc_tick(&mut self) {
+        let rtc = &mut self.cart.rtc;
+        if (rtc.flags & 0x40) != 0 {
+            return;
+        }
+        rtc.ticks += 1;
+        if rtc.ticks >= 60 {
+            rtc.s += 1;
+            if rtc.s >= 60 {
+                rtc.m += 1;
+                if rtc.m >= 60 {
+                    rtc.h += 1;
+                    if rtc.h >= 24 {
+                        rtc.d += 1;
+                        if rtc.d >= 365 {
+                            rtc.d = 0;
+                            rtc.flags |= 0x80;
+                        }
+                        rtc.h = 0;
+                    }
+                    rtc.m = 0;
+                }
+                rtc.s = 0;
+            }
+            rtc.ticks = 0;
+        }
+    }
+
+    fn hw_dma(&mut self, b: u8) {
+        let mut a = (b as u16) << 8;
+        for i in 0..160 {
+            let v = self.readb(a);
+            self.oam[i] = v;
+            a = a.wrapping_add(1);
+        }
+    }
+
+    fn hw_hdma(&mut self, c: u8) {
+        if ((self.hdma as u8) | c) & 0x80 != 0 {
+            self.hdma = c as i32;
+            self.ioregs[RI_HDMA5] = c & 0x7f;
+            return;
+        }
+
+        let mut src = ((self.ioregs[RI_HDMA1] as usize) << 8)
+            | (self.ioregs[RI_HDMA2] as usize & 0xF0);
+        let mut dst = 0x8000
+            | ((self.ioregs[RI_HDMA3] as usize & 0x1F) << 8)
+            | (self.ioregs[RI_HDMA4] as usize & 0xF0);
+        let mut cnt = (c as usize + 1) << 4;
+
+        while cnt > 0 {
+            cnt -= 1;
+            let v = self.readb(src as u16);
+            self.writeb(dst as u16, v);
+            src += 1;
+            dst += 1;
+        }
+
+        self.ioregs[RI_HDMA1] = (src >> 8) as u8;
+        self.ioregs[RI_HDMA2] = (src & 0xF0) as u8;
+        self.ioregs[RI_HDMA3] = ((dst >> 8) & 0x1F) as u8;
+        self.ioregs[RI_HDMA4] = (dst & 0xF0) as u8;
+        self.ioregs[RI_HDMA5] = 0xFF;
+    }
+
+    pub(crate) fn hw_hdma_cont(&mut self) {
+        let mut src = ((self.ioregs[RI_HDMA1] as usize) << 8)
+            | (self.ioregs[RI_HDMA2] as usize & 0xF0);
+        let mut dst = 0x8000
+            | ((self.ioregs[RI_HDMA3] as usize & 0x1F) << 8)
+            | (self.ioregs[RI_HDMA4] as usize & 0xF0);
+        let mut cnt = 16;
+
+        while cnt > 0 {
+            cnt -= 1;
+            let v = self.readb(src as u16);
+            self.writeb(dst as u16, v);
+            src += 1;
+            dst += 1;
+        }
+
+        self.ioregs[RI_HDMA1] = (src >> 8) as u8;
+        self.ioregs[RI_HDMA2] = (src & 0xF0) as u8;
+        self.ioregs[RI_HDMA3] = ((dst >> 8) & 0x1F) as u8;
+        self.ioregs[RI_HDMA4] = (dst & 0xF0) as u8;
+        let h5 = self.ioregs[RI_HDMA5].wrapping_sub(1);
+        self.ioregs[RI_HDMA5] = h5;
+        self.hdma = self.hdma.wrapping_sub(1);
+    }
+
+    fn pad_refresh(&mut self) {
+        let oldp1 = self.ioregs[RI_P1];
+        let mut p1 = oldp1 & 0x30;
+        p1 |= 0xC0;
+        if p1 & 0x10 == 0 {
+            p1 |= self.pad & 0x0F;
+        }
+        if p1 & 0x20 == 0 {
+            p1 |= self.pad >> 4;
+        }
+        p1 ^= 0x0F;
+        self.ioregs[RI_P1] = p1;
+        if oldp1 & !p1 & 0x0F != 0 {
+            self.hw_interrupt(IF_PAD, true);
+            self.hw_interrupt(IF_PAD, false);
+        }
+    }
+
+    pub(crate) fn hw_setpad(&mut self, new_pad: u8) {
+        self.pad = new_pad;
+        self.pad_refresh();
+    }
+
+    pub(crate) fn hw_reset(&mut self, hard: bool) {
+        self.ilines = 0;
+        self.serial = 0;
+        self.hdma = 0;
+        self.pad = 0;
+
+        self.ioregs = [0; 256];
+        self.ioregs[RI_P1] = 0xFF;
+        self.ioregs[RI_LCDC] = 0x91;
+        self.ioregs[RI_BGP] = 0xFC;
+        self.ioregs[RI_OBP0] = 0xFF;
+        self.ioregs[RI_OBP1] = 0xFF;
+        self.ioregs[RI_SVBK] = 0xF9;
+        self.ioregs[RI_HDMA5] = 0xFF;
+        self.ioregs[RI_VBK] = 0xFE;
+
+        if hard {
+            self.wram.fill(0xFF);
+            self.ram.fill(0xFF);
+            self.cart.rtc = Rtc::default();
+        }
+
+        self.rmap = [core::ptr::null(); 16];
+        self.wmap = [core::ptr::null_mut(); 16];
+
+        self.cart.sram_dirty = 0;
+        self.cart.bankmode = 0;
+        self.cart.rombank = 1;
+        self.cart.rambank = 0;
+        self.cart.enableram = 0;
+        self.hw_updatemap();
+    }
+
+    pub(crate) fn hw_vblank(&mut self) {
+        self.frames = self.frames.wrapping_add(1);
+        self.rtc_tick();
+        self.sound_emulate();
+    }
+
+    pub(crate) fn hw_updatemap(&mut self) {
+        self.rmap = [core::ptr::null(); 16];
+        self.wmap = [core::ptr::null_mut(); 16];
+
+        if self.rom.is_empty() || self.cart.romsize == 0 {
+            return;
+        }
+
+        let rom = self.rom.as_ptr();
+        let rombank = (self.cart.rombank & (self.cart.romsize - 1)) as usize;
+
+        // Bank 0 (0x0000-0x3FFF), four pages sharing the bank base.
+        for i in 0..4 {
+            self.rmap[i] = rom;
+        }
+
+        // Switchable ROM bank (0x4000-0x7FFF).
+        let bankptr = unsafe { rom.add(rombank * 0x4000) };
+        let biased = bankptr.wrapping_sub(0x4000);
+        for i in 4..8 {
+            self.rmap[i] = biased;
+        }
+
+        // Video RAM (0x8000-0x9FFF).
+        let vbank = (self.ioregs[RI_VBK] & 1) as usize;
+        let vptr = unsafe { self.vram.as_mut_ptr().add(vbank * 0x2000) };
+        let vbiased = vptr.wrapping_sub(0x8000);
+        self.rmap[8] = vbiased as *const u8;
+        self.rmap[9] = vbiased as *const u8;
+        self.wmap[8] = vbiased;
+        self.wmap[9] = vbiased;
+
+        // Cartridge RAM (0xA000-0xBFFF) always goes through hw_read/hw_write.
+
+        // Work RAM bank 0 (0xC000-0xCFFF) and its echo (0xE000-0xEFFF).
+        let wptr = self.wram.as_mut_ptr();
+        let wc = wptr.wrapping_sub(0xC000);
+        let we = wptr.wrapping_sub(0xE000);
+        self.rmap[0xC] = wc as *const u8;
+        self.wmap[0xC] = wc;
+        self.rmap[0xE] = we as *const u8;
+        self.wmap[0xE] = we;
+
+        if self.is_cgb() {
+            let svbk = self.ioregs[RI_SVBK] & 7;
+            let bank = (if svbk != 0 { svbk } else { 1 }) as usize;
+            let dptr = unsafe { wptr.add(bank * 0x1000) };
+            let wd = dptr.wrapping_sub(0xD000);
+            self.rmap[0xD] = wd as *const u8;
+            self.wmap[0xD] = wd;
+        }
+    }
+
+    fn mbc_write(&mut self, a: u16, mut b: u8) {
+        match self.cart.mbc {
+            MBC_MBC1 => match a & 0xE000 {
+                0x0000 => self.cart.enableram = ((b & 0x0F) == 0x0A) as i32,
+                0x2000 => {
+                    if (b & 0x1F) == 0 {
+                        b = 0x01;
+                    }
+                    self.cart.rombank =
+                        (self.cart.rombank & 0x60) | ((b & 0x1F) as u32);
+                }
+                0x4000 => {
+                    if self.cart.bankmode != 0 {
+                        self.cart.rambank = (b & 0x03) as u32;
+                    } else {
+                        self.cart.rombank =
+                            (self.cart.rombank & 0x1F) | (((b & 3) as u32) << 5);
+                    }
+                }
+                0x6000 => self.cart.bankmode = (b & 1) as i32,
+                _ => {}
+            },
+            MBC_MBC2 => {
+                if (a & 0xC100) == 0x0000 {
+                    self.cart.enableram = ((b & 0x0F) == 0x0A) as i32;
+                } else if (a & 0xC100) == 0x0100 {
+                    self.cart.rombank = (b & 0x0F) as u32;
+                }
+            }
+            MBC_HUC3 | MBC_MBC3 => match a & 0xE000 {
+                0x0000 => self.cart.enableram = ((b & 0x0F) == 0x0A) as i32,
+                0x2000 => {
+                    self.cart.rombank =
+                        (b as u32) & (self.cart.romsize - 1);
+                    if self.cart.rombank == 0 {
+                        self.cart.rombank = 1;
+                    }
+                }
+                0x4000 => {
+                    self.cart.rtc.sel = (b & 0x0f) as i32;
+                    self.cart.rambank =
+                        (b as u32) & 0x07 & (self.cart.ramsize - 1);
+                }
+                0x6000 => self.rtc_latch(b),
+                _ => {}
+            },
+            MBC_MBC5 => match a & 0x7000 {
+                0x0000 | 0x1000 => self.cart.enableram = ((b & 0x0F) == 0x0A) as i32,
+                0x2000 => {
+                    self.cart.rombank = (self.cart.rombank & 0x100) | (b as u32);
+                }
+                0x3000 => {
+                    self.cart.rombank = (self.cart.rombank & 0xFF)
+                        | (((b & 1) as u32) << 8);
+                }
+                0x4000 | 0x5000 => {
+                    let mask = if self.cart.has_rumble { 0x7 } else { 0xF };
+                    self.cart.rambank =
+                        ((b & mask) as u32) & (self.cart.ramsize - 1);
+                }
+                _ => {}
+            },
+            MBC_HUC1 => match a & 0xE000 {
+                0x0000 => self.cart.enableram = ((b & 0x0F) == 0x0A) as i32,
+                0x2000 => {
+                    if (b & 0x1F) == 0 {
+                        b = 0x01;
+                    }
+                    self.cart.rombank =
+                        (self.cart.rombank & 0x60) | ((b & 0x1F) as u32);
+                }
+                0x4000 => {
+                    if self.cart.bankmode != 0 {
+                        self.cart.rambank =
+                            ((b & 0x03) as u32) & (self.cart.ramsize - 1);
+                    } else {
+                        self.cart.rombank =
+                            (self.cart.rombank & 0x1F) | (((b & 3) as u32) << 5);
+                    }
+                }
+                0x6000 => self.cart.bankmode = (b & 1) as i32,
+                _ => {}
+            },
+            _ => {}
+        }
+
+        self.hw_updatemap();
+    }
+
+    pub(crate) fn hw_write(&mut self, a: u16, b: u8) {
+        match a & 0xE000 {
+            0x0000 | 0x2000 | 0x4000 | 0x6000 => self.mbc_write(a, b),
+            0x8000 => {
+                let bank = (self.ioregs[RI_VBK] & 1) as usize;
+                let idx = bank * 0x2000 + (a as usize & 0x1FFF);
+                self.vram[idx] = b;
+            }
+            0xA000 => {
+                if self.cart.enableram == 0 {
+                    return;
+                }
+                if self.cart.rtc.sel & 8 != 0 {
+                    self.rtc_write(b);
+                } else {
+                    let idx = self.cart.rambank as usize * 0x2000
+                        + (a as usize & 0x1FFF);
+                    if self.ram[idx] != b {
+                        self.ram[idx] = b;
+                        self.cart.sram_dirty |= 1 << self.cart.rambank;
+                    }
+                }
+            }
+            0xC000 => {
+                let bank = if (a & 0xF000) == 0xC000 {
+                    0usize
+                } else {
+                    let svbk = self.ioregs[RI_SVBK] & 7;
+                    (if svbk != 0 { svbk } else { 1 }) as usize
+                };
+                let idx = bank * 0x1000 + (a as usize & 0x0FFF);
+                self.wram[idx] = b;
+            }
+            _ => {
+                // 0xE000..0xFFFF
+                if a < 0xFE00 {
+                    let bank = ((a >> 12) & 1) as usize;
+                    let idx = bank * 0x1000 + (a as usize & 0x0FFF);
+                    self.wram[idx] = b;
+                } else if (a & 0xFF00) == 0xFE00 {
+                    if a < 0xFEA0 {
+                        self.oam[(a & 0xFF) as usize] = b;
+                    }
+                } else if a >= 0xFF10 && a <= 0xFF3F {
+                    self.sound_write((a & 0xFF) as u8, b);
+                } else if a >= 0xFF80 && a <= 0xFFFE {
+                    self.ioregs[(a & 0xFF) as usize] = b;
+                } else {
+                    let r = (a & 0xFF) as usize;
+                    match r {
+                        RI_P1 => {
+                            self.ioregs[r] = b;
+                            self.pad_refresh();
+                        }
+                        RI_SB => self.ioregs[r] = b,
+                        RI_SC => {
+                            if (b & 0x81) == 0x81 {
+                                self.serial = 1952;
+                            } else {
+                                self.serial = 0;
+                            }
+                            self.ioregs[r] = b;
+                        }
+                        RI_DIV => self.ioregs[r] = 0,
+                        RI_TIMA | RI_TMA | RI_TAC => self.ioregs[r] = b,
+                        RI_IF => self.ioregs[r] = b & 0x1F,
+                        RI_LCDC => self.lcd_lcdc_change(b),
+                        RI_STAT => {
+                            self.ioregs[r] =
+                                (self.ioregs[r] & 0x07) | (b & 0x78);
+                            if !self.is_cgb() && (self.ioregs[r] & 2) == 0 {
+                                self.hw_interrupt(IF_STAT, true);
+                            }
+                            self.lcd_stat_trigger();
+                        }
+                        RI_SCY | RI_SCX => self.ioregs[r] = b,
+                        RI_LYC => {
+                            self.ioregs[r] = b;
+                            self.lcd_stat_trigger();
+                        }
+                        RI_DMA => self.hw_dma(b),
+                        RI_BGP | RI_OBP0 | RI_OBP1 => {
+                            if self.ioregs[r] != b {
+                                self.ioregs[r] = b;
+                                self.lcd_pal_dirty();
+                            }
+                        }
+                        RI_WY | RI_WX => self.ioregs[r] = b,
+                        RI_BIOS => {
+                            self.ioregs[r] = b;
+                            self.hw_updatemap();
+                        }
+                        RI_IE => self.ioregs[r] = b & 0x1F,
+                        _ => {
+                            if !self.is_cgb() {
+                                return;
+                            }
+                            match r {
+                                RI_KEY1 => {
+                                    self.ioregs[r] =
+                                        (self.ioregs[r] & 0x80) | (b & 0x01);
+                                }
+                                RI_VBK => {
+                                    self.ioregs[r] = b | 0xFE;
+                                    self.hw_updatemap();
+                                }
+                                RI_HDMA1 | RI_HDMA2 | RI_HDMA3 | RI_HDMA4 => {
+                                    self.ioregs[r] = b;
+                                }
+                                RI_HDMA5 => self.hw_hdma(b),
+                                RI_BCPS => {
+                                    self.ioregs[RI_BCPS] = b & 0xBF;
+                                    self.ioregs[RI_BCPD] =
+                                        self.pal[(b & 0x3F) as usize];
+                                }
+                                RI_BCPD => {
+                                    let idx = (self.ioregs[RI_BCPS] & 0x3F) as usize;
+                                    self.pal[idx] = b;
+                                    self.lcd_pal_dirty();
+                                    self.ioregs[RI_BCPD] = b;
+                                    if self.ioregs[RI_BCPS] & 0x80 != 0 {
+                                        self.ioregs[RI_BCPS] =
+                                            (self.ioregs[RI_BCPS] + 1) & 0xBF;
+                                    }
+                                }
+                                RI_OCPS => {
+                                    self.ioregs[RI_OCPS] = b & 0xBF;
+                                    self.ioregs[RI_OCPD] =
+                                        self.pal[64 + (b & 0x3F) as usize];
+                                }
+                                RI_OCPD => {
+                                    let idx = 64
+                                        + (self.ioregs[RI_OCPS] & 0x3F) as usize;
+                                    self.pal[idx] = b;
+                                    self.lcd_pal_dirty();
+                                    self.ioregs[RI_OCPD] = b;
+                                    if self.ioregs[RI_OCPS] & 0x80 != 0 {
+                                        self.ioregs[RI_OCPS] =
+                                            (self.ioregs[RI_OCPS] + 1) & 0xBF;
+                                    }
+                                }
+                                RI_SVBK => {
+                                    self.ioregs[r] = b | 0xF8;
+                                    self.hw_updatemap();
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn hw_read(&mut self, a: u16) -> u8 {
+        match a & 0xE000 {
+            0x0000 | 0x2000 => self.rom[(a & 0x3FFF) as usize],
+            0x4000 | 0x6000 => {
+                let bank = (self.cart.rombank & (self.cart.romsize - 1)) as usize;
+                self.rom[bank * 0x4000 + (a & 0x3FFF) as usize]
+            }
+            0x8000 => {
+                let bank = (self.ioregs[RI_VBK] & 1) as usize;
+                self.vram[bank * 0x2000 + (a & 0x1FFF) as usize]
+            }
+            0xA000 => {
+                if self.cart.enableram == 0 {
+                    return 0xFF;
+                }
+                if self.cart.rtc.sel & 8 != 0 {
+                    return self.cart.rtc.regs[(self.cart.rtc.sel & 7) as usize] as u8;
+                }
+                let idx =
+                    self.cart.rambank as usize * 0x2000 + (a & 0x1FFF) as usize;
+                self.ram[idx]
+            }
+            0xC000 => {
+                let bank = if (a & 0xF000) == 0xC000 {
+                    0usize
+                } else {
+                    let svbk = self.ioregs[RI_SVBK] & 7;
+                    (if svbk != 0 { svbk } else { 1 }) as usize
+                };
+                self.wram[bank * 0x1000 + (a & 0x0FFF) as usize]
+            }
+            _ => {
+                if a < 0xFE00 {
+                    let bank = ((a >> 12) & 1) as usize;
+                    return self.wram[bank * 0x1000 + (a as usize & 0x0FFF)];
+                }
+                if (a & 0xFF00) == 0xFE00 {
+                    return if a < 0xFEA0 {
+                        self.oam[(a & 0xFF) as usize]
+                    } else {
+                        0xFF
+                    };
+                }
+                if a >= 0xFF10 && a <= 0xFF3F {
+                    self.sound_emulate();
+                }
+                self.ioregs[(a & 0xFF) as usize]
+            }
+        }
+    }
+}

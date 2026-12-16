@@ -776,7 +776,7 @@ The system includes **225 userland binaries** in `/bin` (plus 6 canonical symlin
 222. **`led`**: Sets the WS2812B bead through `/dev/rgb0` (`led <RRGGBB>|status`); not initialised on this board because GPIO 38 is the panel's QSPI data lane.
 223. **`haptic`**: Drives the DRV2605 haptic amplifier through `/dev/haptic0` (`haptic tap|play N|stop|status`).
 224. **`touchpad`**: Queries the CST9220 touch controller through `/dev/touch0` (`touchpad status|clear|last`), reporting chip info, counters and the last decoded point.
-225. **`gbc`**: Game Boy / Game Boy Color emulator running the vendored MagenBoy core in userland (`gbc <rom.gbc> [frames]`); loads the ROM from any VFS path into the PSRAM heap, renders 160x144 at 2x top-aligned in the shared framebuffer as a 320x288 image, clears the console text from the whole frame before the first band, presents one band per frame, and maps `/dev/touch0` to the Game Boy pad. First-build profiling measured 150.6 ms/frame in emulation, 17.4 ms in the 2x blit, 13.2 ms in present and 0.8 ms in touch polling, about 5.5 fps.
+225. **`gbc`**: Game Boy / Game Boy Color emulator running a vendored Rust port of gnuboy in userland (`gbc <rom.gbc> [frames]`); loads the ROM from any VFS path into the PSRAM heap, renders 160x144 at 2x top-aligned in the shared framebuffer as a 320x288 image, clears the console text from the whole frame before the first band, presents one band per frame, and maps `/dev/touch0` to the Game Boy pad. The Rust core matches C gnuboy pixel-for-pixel over 120 host frames. On the watch with Zelda DX it measured 25.6 ms/frame in emulation (about 39 fps for the core alone), 17.5 ms in the 2x blit, 13.2 ms in present and 0.9 ms in touch polling, about 17.7 fps end to end.
 
 ---
 

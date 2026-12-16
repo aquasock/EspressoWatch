@@ -1,0 +1,15 @@
+[package]
+name = "gnuboy_core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "no_std Rust port of gnuboy (Game Boy / Game Boy Color emulator core)"
+
+[lib]
+name = "gnuboy_core"
+path = "src/lib.rs"
+
+[features]
+default = []
+
+[workspace]

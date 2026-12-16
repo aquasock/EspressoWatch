@@ -9,3 +9,6 @@ codegen-units = 1
 debug = false
 strip = true
 panic = "abort"
+
+[profile.release.package.gnuboy_core]
+opt-level = 3

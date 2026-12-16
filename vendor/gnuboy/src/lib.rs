@@ -1,0 +1,530 @@
+//! `gnuboy_core` — a `no_std` Rust port of the gnuboy Game Boy / Game Boy Color
+//! emulator core.
+//!
+//! The design mirrors the C gnuboy core in the Escapement tree: a flat CPU
+//! interpreter that advances hardware in small batches, pointer-based memory
+//! maps, a scanline-tiled PPU, and a register-level APU. No BIOS is required;
+//! like the C core with no BIOS loaded, execution starts at the cartridge entry
+//! point 0x0100.
+//!
+//! The C source this is translated from is GPL-2.0-only
+//! (see `COPYING` and `CREDITS` in this directory).
+
+#![no_std]
+
+extern crate alloc;
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+mod cpu;
+mod hw;
+mod lcd;
+mod sound;
+mod tables;
+
+pub const GB_WIDTH: usize = 160;
+pub const GB_HEIGHT: usize = 144;
+
+// Interrupt flags.
+pub(crate) const IF_VBLANK: u8 = 0x01;
+pub(crate) const IF_STAT: u8 = 0x02;
+pub(crate) const IF_TIMER: u8 = 0x04;
+pub(crate) const IF_SERIAL: u8 = 0x08;
+pub(crate) const IF_PAD: u8 = 0x10;
+
+// I/O register offsets.
+pub(crate) const RI_P1: usize = 0x00;
+pub(crate) const RI_SB: usize = 0x01;
+pub(crate) const RI_SC: usize = 0x02;
+pub(crate) const RI_DIV: usize = 0x04;
+pub(crate) const RI_TIMA: usize = 0x05;
+pub(crate) const RI_TMA: usize = 0x06;
+pub(crate) const RI_TAC: usize = 0x07;
+pub(crate) const RI_IF: usize = 0x0F;
+pub(crate) const RI_LCDC: usize = 0x40;
+pub(crate) const RI_STAT: usize = 0x41;
+pub(crate) const RI_SCY: usize = 0x42;
+pub(crate) const RI_SCX: usize = 0x43;
+pub(crate) const RI_LY: usize = 0x44;
+pub(crate) const RI_LYC: usize = 0x45;
+pub(crate) const RI_DMA: usize = 0x46;
+pub(crate) const RI_BGP: usize = 0x47;
+pub(crate) const RI_OBP0: usize = 0x48;
+pub(crate) const RI_OBP1: usize = 0x49;
+pub(crate) const RI_WY: usize = 0x4A;
+pub(crate) const RI_WX: usize = 0x4B;
+pub(crate) const RI_KEY1: usize = 0x4D;
+pub(crate) const RI_VBK: usize = 0x4F;
+pub(crate) const RI_BIOS: usize = 0x50;
+pub(crate) const RI_HDMA1: usize = 0x51;
+pub(crate) const RI_HDMA2: usize = 0x52;
+pub(crate) const RI_HDMA3: usize = 0x53;
+pub(crate) const RI_HDMA4: usize = 0x54;
+pub(crate) const RI_HDMA5: usize = 0x55;
+pub(crate) const RI_BCPS: usize = 0x68;
+pub(crate) const RI_BCPD: usize = 0x69;
+pub(crate) const RI_OCPS: usize = 0x6A;
+pub(crate) const RI_OCPD: usize = 0x6B;
+pub(crate) const RI_SVBK: usize = 0x70;
+pub(crate) const RI_IE: usize = 0xFF;
+
+// Sound register offsets.
+pub(crate) const RI_NR10: usize = 0x10;
+pub(crate) const RI_NR11: usize = 0x11;
+pub(crate) const RI_NR12: usize = 0x12;
+pub(crate) const RI_NR13: usize = 0x13;
+pub(crate) const RI_NR14: usize = 0x14;
+pub(crate) const RI_NR21: usize = 0x16;
+pub(crate) const RI_NR22: usize = 0x17;
+pub(crate) const RI_NR23: usize = 0x18;
+pub(crate) const RI_NR24: usize = 0x19;
+pub(crate) const RI_NR30: usize = 0x1A;
+pub(crate) const RI_NR31: usize = 0x1B;
+pub(crate) const RI_NR32: usize = 0x1C;
+pub(crate) const RI_NR33: usize = 0x1D;
+pub(crate) const RI_NR34: usize = 0x1E;
+pub(crate) const RI_NR41: usize = 0x20;
+pub(crate) const RI_NR42: usize = 0x21;
+pub(crate) const RI_NR43: usize = 0x22;
+pub(crate) const RI_NR44: usize = 0x23;
+pub(crate) const RI_NR50: usize = 0x24;
+pub(crate) const RI_NR51: usize = 0x25;
+pub(crate) const RI_NR52: usize = 0x26;
+
+// MBC kinds, in the same order as gnuboy's enum.
+pub(crate) const MBC_NONE: u8 = 0;
+pub(crate) const MBC_MBC1: u8 = 1;
+pub(crate) const MBC_MBC2: u8 = 2;
+pub(crate) const MBC_MBC3: u8 = 3;
+pub(crate) const MBC_MBC5: u8 = 4;
+pub(crate) const MBC_MBC6: u8 = 5;
+pub(crate) const MBC_MBC7: u8 = 6;
+pub(crate) const MBC_HUC1: u8 = 7;
+pub(crate) const MBC_HUC3: u8 = 8;
+pub(crate) const MBC_MMM01: u8 = 9;
+
+pub(crate) const GB_PALETTE_CGB: i32 = 35;
+pub(crate) const GB_PALETTE_COUNT: i32 = 37;
+
+/// Emulated hardware type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum HwType {
+    Dmg = 0,
+    Cgb = 1,
+    Sgb = 2,
+}
+
+/// Pixel format written into the frame buffer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VideoFormat {
+    /// RGB565, native little-endian u16.
+    Rgb565Le,
+    /// RGB565 with the two bytes swapped, for big-endian panel bytes.
+    Rgb565Be,
+}
+
+/// CPU registers and counters.
+#[derive(Clone, Copy)]
+pub(crate) struct Cpu {
+    pub pc: u16,
+    pub sp: u16,
+    pub a: u8,
+    pub f: u8,
+    pub b: u8,
+    pub c: u8,
+    pub d: u8,
+    pub e: u8,
+    pub h: u8,
+    pub l: u8,
+    pub timer: i32,
+    pub div: i32,
+    pub ime: bool,
+    pub ima: bool,
+    pub halted: bool,
+    pub double_speed: bool,
+}
+
+impl Cpu {
+    #[inline(always)]
+    pub(crate) fn bc(&self) -> u16 {
+        ((self.b as u16) << 8) | self.c as u16
+    }
+    #[inline(always)]
+    pub(crate) fn de(&self) -> u16 {
+        ((self.d as u16) << 8) | self.e as u16
+    }
+    #[inline(always)]
+    pub(crate) fn hl(&self) -> u16 {
+        ((self.h as u16) << 8) | self.l as u16
+    }
+    #[inline(always)]
+    pub(crate) fn af(&self) -> u16 {
+        ((self.a as u16) << 8) | self.f as u16
+    }
+    #[inline(always)]
+    pub(crate) fn set_bc(&mut self, v: u16) {
+        self.b = (v >> 8) as u8;
+        self.c = v as u8;
+    }
+    #[inline(always)]
+    pub(crate) fn set_de(&mut self, v: u16) {
+        self.d = (v >> 8) as u8;
+        self.e = v as u8;
+    }
+    #[inline(always)]
+    pub(crate) fn set_hl(&mut self, v: u16) {
+        self.h = (v >> 8) as u8;
+        self.l = v as u8;
+    }
+    #[inline(always)]
+    pub(crate) fn set_af(&mut self, v: u16) {
+        self.a = (v >> 8) as u8;
+        self.f = v as u8;
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Rtc {
+    pub sel: i32,
+    pub flags: i32,
+    pub latch: i32,
+    pub dirty: i32,
+    pub ticks: i32,
+    pub d: i32,
+    pub h: i32,
+    pub m: i32,
+    pub s: i32,
+    pub regs: [i32; 5],
+}
+
+pub(crate) struct Cart {
+    pub name: [u8; 17],
+    pub colorize: i32,
+    pub romsize: u32,
+    pub ramsize: u32,
+    pub sram_dirty: u32,
+    pub has_rumble: bool,
+    pub has_sensor: bool,
+    pub has_battery: bool,
+    pub has_rtc: bool,
+    pub rtc: Rtc,
+    pub mbc: u8,
+    pub bankmode: i32,
+    pub enableram: i32,
+    pub rombank: u32,
+    pub rambank: u32,
+}
+
+impl Cart {
+    fn new() -> Self {
+        Cart {
+            name: [0; 17],
+            colorize: 0,
+            romsize: 0,
+            ramsize: 0,
+            sram_dirty: 0,
+            has_rumble: false,
+            has_sensor: false,
+            has_battery: false,
+            has_rtc: false,
+            rtc: Rtc::default(),
+            mbc: MBC_NONE,
+            bankmode: 0,
+            enableram: 0,
+            rombank: 0,
+            rambank: 0,
+        }
+    }
+}
+
+/// The Game Boy / Game Boy Color emulator.
+pub struct Gnuboy {
+    pub(crate) cpu: Cpu,
+    pub(crate) cart: Cart,
+
+    pub(crate) rom: Vec<u8>,
+    pub(crate) ram: Vec<u8>,
+    pub(crate) wram: Vec<u8>,
+    pub(crate) vram: Vec<u8>,
+
+    pub(crate) ioregs: [u8; 256],
+    pub(crate) oam: [u8; 256],
+    pub(crate) pal: [u8; 128],
+
+    pub(crate) rmap: [*const u8; 16],
+    pub(crate) wmap: [*mut u8; 16],
+
+    pub(crate) lcd_cycles: i32,
+    pub(crate) ilines: u8,
+    pub(crate) pad: u8,
+    pub(crate) serial: i32,
+    pub(crate) hdma: i32,
+    pub(crate) hwtype: u8,
+    pub(crate) frames: u32,
+
+    pub(crate) vid_enabled: bool,
+    pub(crate) vid_format: VideoFormat,
+    pub(crate) colorize: i32,
+    pub(crate) palette: [u16; 64],
+    pub(crate) frame: Vec<u16>,
+
+    // Padded so a negative WX (the window can start at -7) stays in bounds.
+    pub(crate) lcd_buf: [u8; 320],
+    pub(crate) lcd_wx: i32,
+    pub(crate) lcd_wy: i32,
+    pub(crate) pal_dirty: bool,
+
+    pub(crate) snd: sound::Sound,
+    pub(crate) samplerate: i32,
+    pub(crate) window_offset: i32,
+}
+
+impl Gnuboy {
+    /// Creates an emulator. Call [`load_rom`](Self::load_rom), then
+    /// [`reset`](Self::reset), then [`run_frame`](Self::run_frame).
+    pub fn new(video_format: VideoFormat, samplerate: u32) -> Self {
+        Gnuboy {
+            cpu: Cpu {
+                pc: 0,
+                sp: 0,
+                a: 0,
+                f: 0,
+                b: 0,
+                c: 0,
+                d: 0,
+                e: 0,
+                h: 0,
+                l: 0,
+                timer: 0,
+                div: 0,
+                ime: false,
+                ima: false,
+                halted: false,
+                double_speed: false,
+            },
+            cart: Cart::new(),
+            rom: Vec::new(),
+            ram: Vec::new(),
+            wram: vec![0u8; 8 * 4096],
+            vram: vec![0u8; 2 * 8192],
+            ioregs: [0; 256],
+            oam: [0; 256],
+            pal: [0; 128],
+            rmap: [core::ptr::null(); 16],
+            wmap: [core::ptr::null_mut(); 16],
+            lcd_cycles: 0,
+            ilines: 0,
+            pad: 0,
+            serial: 0,
+            hdma: 0,
+            hwtype: HwType::Dmg as u8,
+            frames: 0,
+            vid_enabled: false,
+            vid_format: video_format,
+            colorize: GB_PALETTE_CGB,
+            palette: [0; 64],
+            frame: vec![0u16; GB_WIDTH * GB_HEIGHT],
+            lcd_buf: [0; 320],
+            lcd_wx: 0,
+            lcd_wy: 0,
+            pal_dirty: true,
+            snd: sound::Sound::new(),
+            samplerate: samplerate as i32,
+            window_offset: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_cgb(&self) -> bool {
+        self.hwtype == HwType::Cgb as u8
+    }
+
+    /// Loads a cartridge image, taking ownership of the supplied buffer so no
+    /// second copy of a multi-megabyte ROM is made.
+    pub fn load_rom(&mut self, mut data: Vec<u8>) -> Result<(), i32> {
+        if data.len() < 0x200 {
+            return Err(-1);
+        }
+
+        let header = &data[..0x200];
+        let cart_type = header[0x0147];
+        let rom_size_byte = header[0x0148];
+        let ram_size_byte = header[0x0149];
+
+        if header[0x0143] == 0x80 || header[0x0143] == 0xC0 {
+            self.hwtype = HwType::Cgb as u8;
+        } else if header[0x0146] == 0x03 {
+            self.hwtype = HwType::Sgb as u8;
+        } else {
+            self.hwtype = HwType::Dmg as u8;
+        }
+
+        self.cart.name[..16].copy_from_slice(&header[0x0134..0x0144]);
+        self.cart.name[16] = 0;
+
+        self.cart.has_battery = matches!(
+            cart_type,
+            3 | 6 | 9 | 13 | 15 | 16 | 19 | 27 | 30 | 255
+        );
+        self.cart.has_rtc = matches!(cart_type, 15 | 16);
+        self.cart.has_rumble = matches!(cart_type, 28 | 29 | 30);
+        self.cart.has_sensor = cart_type == 34;
+        self.cart.colorize = 0;
+
+        self.cart.mbc = match cart_type {
+            1..=3 => MBC_MBC1,
+            5..=6 => MBC_MBC2,
+            11..=13 => MBC_MMM01,
+            15..=19 => MBC_MBC3,
+            25..=30 => MBC_MBC5,
+            32 => MBC_MBC6,
+            34 => MBC_MBC7,
+            254 => MBC_HUC3,
+            255 => MBC_HUC1,
+            _ => MBC_NONE,
+        };
+
+        let rom_banks: u32 = if rom_size_byte < 9 {
+            2u32 << rom_size_byte
+        } else if rom_size_byte > 0x51 && rom_size_byte < 0x55 {
+            128
+        } else {
+            return Err(-2);
+        };
+        self.cart.romsize = rom_banks;
+
+        let ram_banks: u32 = if ram_size_byte < 6 {
+            [1u32, 1, 1, 4, 16, 8][ram_size_byte as usize]
+        } else {
+            1
+        };
+        self.cart.ramsize = ram_banks;
+
+        if !self.is_cgb() {
+            self.detect_colorization(header);
+        }
+
+        // Make the buffer exactly the declared cartridge size, so every mapped
+        // ROM bank is a valid slice.
+        let needed = rom_banks as usize * 0x4000;
+        if data.len() < needed {
+            data.resize(needed, 0);
+        } else if data.len() > needed {
+            data.truncate(needed);
+        }
+        self.rom = data;
+        self.ram = vec![0u8; ram_banks as usize * 0x2000];
+
+        let name = &self.cart.name;
+        if name.starts_with(b"SIREN GB2 ") || name.starts_with(b"DONKEY KONG") {
+            self.window_offset = 12;
+        } else if name.starts_with(b"RES EVIL GD") || name.starts_with(b"BIOHAZARDGDB") {
+            self.window_offset = 10;
+        } else {
+            self.window_offset = 0;
+        }
+
+        self.hw_updatemap();
+        Ok(())
+    }
+
+    fn detect_colorization(&mut self, header: &[u8]) {
+        use tables::{COLORIZATION_PALETTES, COL_DISAMBIG_CHARS, COL_PALETTE_INFO, COL_CHECKSUM};
+        let mut checksum: u8 = 0;
+        for &b in &header[0x0134..0x0144] {
+            checksum = checksum.wrapping_add(b);
+        }
+        let mut info_idx: usize = 0;
+        for (idx, &c) in COL_CHECKSUM.iter().enumerate() {
+            if c == checksum {
+                info_idx = idx;
+                if idx > 0x40 {
+                    let mut i = idx - 0x41;
+                    let mut j = 0usize;
+                    while i < 29 {
+                        if header[0x0137] == COL_DISAMBIG_CHARS[i] {
+                            info_idx += j;
+                            break;
+                        }
+                        i += 14;
+                        j += 14;
+                    }
+                }
+                break;
+            }
+        }
+        self.cart.colorize = COL_PALETTE_INFO[info_idx] as i32;
+        let _ = COLORIZATION_PALETTES;
+    }
+
+    /// Power-on or soft reset, matching `gnuboy_reset`.
+    pub fn reset(&mut self, hard: bool) {
+        self.hw_reset(hard);
+        self.lcd_reset(hard);
+        self.cpu_reset();
+        self.sound_reset();
+    }
+
+    /// Sets the active button bitmap (gnuboy pad encoding).
+    pub fn set_pad(&mut self, pad: u8) {
+        if self.pad != pad {
+            self.hw_setpad(pad);
+        }
+    }
+
+    /// Emulates one full frame. `draw == false` skips scanline rendering.
+    pub fn run_frame(&mut self, draw: bool) {
+        self.vid_enabled = draw;
+        let mut cycles: i32 = 0;
+
+        if self.ioregs[RI_LCDC] & 0x80 == 0 {
+            cycles += 154 * 228;
+            let _ = self.cpu_emulate(cycles);
+            return;
+        }
+
+        while self.ioregs[RI_LY] <= 144 {
+            cycles += 228;
+            cycles -= self.cpu_emulate(cycles);
+        }
+
+        self.hw_vblank();
+
+        while self.ioregs[RI_LY] > 0 {
+            cycles += 228;
+            cycles -= self.cpu_emulate(cycles);
+        }
+    }
+
+    /// The 160x144 frame rendered by the last drawn frame, in the configured
+    /// video format.
+    pub fn frame(&self) -> &[u16] {
+        &self.frame
+    }
+
+    pub fn hwtype(&self) -> u8 {
+        self.hwtype
+    }
+
+    /// Kept for parity with the C API; it has no effect.
+    pub fn set_hwtype(&mut self, _hwtype: HwType) {}
+
+    pub fn get_palette(&self) -> i32 {
+        self.colorize
+    }
+
+    pub fn set_palette(&mut self, pal: i32) {
+        self.colorize = pal;
+        self.lcd_pal_dirty();
+    }
+
+    pub fn sram(&self) -> &[u8] {
+        &self.ram
+    }
+
+    pub fn sram_dirty(&self) -> bool {
+        self.cart.sram_dirty != 0
+    }
+}

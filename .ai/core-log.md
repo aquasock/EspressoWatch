@@ -1262,3 +1262,50 @@ Port gnuboy to Rust and validate it against C gnuboy on the host before replacin
 - User Test: N/A
 
 ---
+
+## 39 COMMIT Unreleased 2026-12-15T22:00:43-07:00
+
+#### Coming From:
+
+Unreleased 97f8bdd
+
+#### Purpose:
+
+Replace the slow MagenBoy-based `gbc` core with a `no_std` Rust port of gnuboy and validate it against the C core on the host and on the watch.
+
+#### Outcome:
+
+`userland/apps/src/bin/gbc.rs` now runs a `no_std` Rust port of the gnuboy core (`gnuboy_core`) from `vendor/gnuboy` instead of MagenBoy. The port keeps gnuboy's flat opcode interpreter, pre-biased `rmap`/`wmap` page pointers, scanline PPU, MBC handling and register-level APU state, with `COPYING` and `CREDITS` vendored alongside it and `opt-level = 3` set for the package in `userland/Cargo.toml`; `gbc` maps gnuboy's pad bits onto the existing touch zones and the 37,004-byte compacted binary fits the 32 KB text slot. On the host the Rust core matched the C gnuboy reference pixel-for-pixel over 120 and 600 frames (frame-block hash `154d7e6fdc69a9cd`) and ran at about 8.2k fps against 10.8k fps for C. The release build passed with an image of 2,806,848 bytes, sha256 `33dd11bc66f34f2f98bdcb914873eeb79f1675e64f275ff61a072371578e1382`, flashed at `0x20000`; the host suite passed 661 of 661 tests with one skip. On the watch, 120 Zelda DX frames reported emu_us=3,071,394, blit_us=2,098,227, pres_us=1,579,191 and touch_us=112,800, i.e. 25.6 ms emulation, 17.5 ms blit, 13.2 ms present and 0.9 ms touch per frame, 6,767 ms total for 120 frames (~17.7 fps), with the 1 MiB ROM loading in 3,431 ms. `vendor/magenboy` was removed, `userland/apps/Cargo.toml` and `kernel/build.rs` point at `vendor/gnuboy`, and README and THIRD_PARTY.md describe the Rust port and its recorded licence discrepancy. The operator tested the build on the watch and reported `pass`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry thirty-nine with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Bring the emulator toward 60 fps, starting with the display path because blit plus present is 54 percent of the frame: eliminate the PSRAM framebuffer round trip by expanding the 160x144 frame directly into the kernel's internal DRAM staging buffer for DMA, and check whether `Rgb565Be` and aligned stores remove the per-pixel byte swap and slow stores in `gbc`'s blit. After that, move the emulator's hot state, VRAM, WRAM and frame buffer from PSRAM into internal SRAM and then tune the CPU core, since emulation alone is 25.6 ms/frame. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- THIRD_PARTY.md
+- kernel/build.rs
+- userland/Cargo.lock
+- userland/Cargo.toml
+- userland/apps/Cargo.toml
+- userland/apps/src/bin/gbc.rs
+- vendor/gnuboy/Cargo.toml
+- vendor/gnuboy/COPYING
+- vendor/gnuboy/CREDITS
+- vendor/gnuboy/examples/host_bench.rs
+- vendor/gnuboy/src/cpu.rs
+- vendor/gnuboy/src/hw.rs
+- vendor/gnuboy/src/lcd.rs
+- vendor/gnuboy/src/lib.rs
+- vendor/gnuboy/src/sound.rs
+- vendor/gnuboy/src/tables.rs
+- vendor/magenboy/
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
