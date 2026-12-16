@@ -58,9 +58,10 @@ pub const ORIGIN_X: u16 = 45;
 pub const ORIGIN_Y: u16 = 45;
 pub const PANEL_COL_OFFSET: u16 = 22;
 
-/// QSPI clock. The controller is clean at 40 MHz on this board and the transfer
-/// is not clock bound, so there is nothing to gain above it and margin to lose.
-const SPI_HZ: u32 = 40_000_000;
+/// QSPI clock. The same CO5300 panel is driven at 80 MHz by the TinyDesk port
+/// on this board (`display.c` LCD_SPI_HZ), and the 320x400 full-frame path is
+/// bandwidth-bound, so 80 MHz halves the wire time over the previous 40 MHz.
+const SPI_HZ: u32 = 80_000_000;
 
 /// Quad command byte for a register write, and its address width.
 const CMD_WRITE: u16 = 0x02;
@@ -74,12 +75,13 @@ const ADDR_RAMWR: u32 = 0x002C_00;
 ///
 /// The maximum single GDMA transfer is 32736 bytes, and the engine reads each
 /// chunk after it has been staged into DRAM (internal SRAM): a direct DMA from
-/// the PSRAM framebuffer hangs on this board. 16000 bytes makes a full 320x400
-/// frame 16 transfers where the old FIFO path took 4,000.
-const DMA_CHUNK: usize = 16_000;
+/// the PSRAM framebuffer hangs on this board. 32000 bytes divides a full
+/// 320x400 frame (256000 bytes) into exactly eight transfers instead of
+/// sixteen, halving the per-transfer setup and wait overhead.
+const DMA_CHUNK: usize = 32_000;
 
 /// Enough descriptors for one `DMA_CHUNK` buffer. A descriptor covers at most
-/// 4095 bytes for a transmit buffer, so 16000 bytes need 4; the rest is margin.
+/// 4095 bytes for a transmit buffer, so 32000 bytes need 8; the rest is margin.
 const DMA_TX_DESCS_LEN: usize = 10;
 
 /// Descriptor storage for the transmit DMA buffer, in internal DRAM as GDMA
@@ -93,7 +95,48 @@ const REG_BUF_LEN: usize = 64;
 static mut REG_BUF: [u8; REG_BUF_LEN] = [0; REG_BUF_LEN];
 
 /// DRAM staging buffer for pixel chunks: GDMA reads this directly.
-static mut PIXEL_STAGE: [u8; DMA_CHUNK] = [0; DMA_CHUNK];
+///
+/// Held as u32 words so the copy into it is word-aligned and can use 32-bit
+/// loads/stores instead of the ROM byte-wise memcpy, which measured about 20 ms
+/// for the 250 KiB frame on this board.
+static mut PIXEL_STAGE: [u32; DMA_CHUNK / 4] = [0; DMA_CHUNK / 4];
+
+/// Copies `src[..n]` into the DRAM stage with 32-bit word moves when the source
+/// allows it, falling back to byte copy for unaligned rectangles.
+unsafe fn stage_copy(src: &[u8], n: usize) {
+    let dst = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
+    if n >= 4 && (src.as_ptr() as usize) % 4 == 0 {
+        let words = n / 4;
+        let s = src.as_ptr() as *const u32;
+        let d = dst as *mut u32;
+        let mut i = 0usize;
+        // Volatile keeps LLVM from folding this back into the ROM byte memcpy
+        // that this function exists to avoid; four words per iteration cuts
+        // the loop overhead as well.
+        while i + 4 <= words {
+            let a = core::ptr::read_volatile(s.add(i));
+            let b = core::ptr::read_volatile(s.add(i + 1));
+            let c = core::ptr::read_volatile(s.add(i + 2));
+            let e = core::ptr::read_volatile(s.add(i + 3));
+            core::ptr::write_volatile(d.add(i), a);
+            core::ptr::write_volatile(d.add(i + 1), b);
+            core::ptr::write_volatile(d.add(i + 2), c);
+            core::ptr::write_volatile(d.add(i + 3), e);
+            i += 4;
+        }
+        while i < words {
+            core::ptr::write_volatile(d.add(i), core::ptr::read_volatile(s.add(i)));
+            i += 1;
+        }
+        let mut j = words * 4;
+        while j < n {
+            *dst.add(j) = *src.get_unchecked(j);
+            j += 1;
+        }
+    } else {
+        core::ptr::copy_nonoverlapping(src.as_ptr(), dst, n);
+    }
+}
 
 static BUS: Mutex<Option<SpiDma<'static, Blocking>>> = Mutex::new(None);
 static CS: Mutex<Option<Output<'static>>> = Mutex::new(None);
@@ -494,54 +537,35 @@ fn push_pixels(want: usize, src: &[u8]) -> Result<(), esp_hal::spi::Error> {
     let mut err: Option<esp_hal::spi::Error> = None;
     cs_low();
 
-    match dma_half_duplex(
-        bus,
-        DataMode::Single,
-        Command::_8Bit(CMD_PIXELS, DataMode::Single),
-        Address::_24Bit(ADDR_RAMWR, DataMode::Single),
-        0,
-        0,
-        EmptyBuf,
-    ) {
-        Ok(b) => bus = b,
-        Err((e, b)) => {
-            bus = b;
-            err = Some(e);
+    // The command and address ride on the first pixel chunk instead of a
+    // separate zero-length transfer. Chip select stays low across all chunks,
+    // so the controller sees one continuous stream.
+    let mut sent = 0usize;
+    while err.is_none() && sent < want {
+        let n = core::cmp::min(DMA_CHUNK, want - sent);
+        unsafe {
+            stage_copy(&src[sent..sent + n], n);
         }
-    }
-
-    if err.is_none() {
-        let mut sent = 0usize;
-        while sent < want {
-            let n = core::cmp::min(DMA_CHUNK, want - sent);
-            let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
-            unsafe {
-                core::ptr::copy_nonoverlapping(src.as_ptr().add(sent), stage, n);
-            }
-            match dma_tx_buf_raw(stage, n) {
-                Ok(tx) => match dma_half_duplex(
-                    bus,
-                    DataMode::Quad,
-                    Command::None,
-                    Address::None,
-                    0,
-                    n,
-                    tx,
-                ) {
-                    Ok(b) => bus = b,
-                    Err((e, b)) => {
-                        bus = b;
-                        err = Some(e);
-                        break;
-                    }
-                },
-                Err(e) => {
+        let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
+        let (cmd, addr) = if sent == 0 {
+            (
+                Command::_8Bit(CMD_PIXELS, DataMode::Single),
+                Address::_24Bit(ADDR_RAMWR, DataMode::Single),
+            )
+        } else {
+            (Command::None, Address::None)
+        };
+        match dma_tx_buf_raw(stage, n) {
+            Ok(tx) => match dma_half_duplex(bus, DataMode::Quad, cmd, addr, 0, n, tx) {
+                Ok(b) => bus = b,
+                Err((e, b)) => {
+                    bus = b;
                     err = Some(e);
-                    break;
                 }
-            }
-            sent += n;
+            },
+            Err(e) => err = Some(e),
         }
+        sent += n;
     }
 
     cs_high();
@@ -607,51 +631,29 @@ fn fill_rect(x: u16, y: u16, w: u16, h: u16, colour: u16) -> Result<(), esp_hal:
 
     let mut err: Option<esp_hal::spi::Error> = None;
     cs_low();
-    match dma_half_duplex(
-        bus,
-        DataMode::Single,
-        Command::_8Bit(CMD_PIXELS, DataMode::Single),
-        Address::_24Bit(ADDR_RAMWR, DataMode::Single),
-        0,
-        0,
-        EmptyBuf,
-    ) {
-        Ok(b) => bus = b,
-        Err((e, b)) => {
-            bus = b;
-            err = Some(e);
-        }
-    }
-
-    if err.is_none() {
-        let mut sent = 0usize;
-        while sent < total {
-            let n = core::cmp::min(DMA_CHUNK, total - sent);
-            let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
-            match dma_tx_buf_raw(stage, n) {
-                Ok(tx) => match dma_half_duplex(
-                    bus,
-                    DataMode::Quad,
-                    Command::None,
-                    Address::None,
-                    0,
-                    n,
-                    tx,
-                ) {
-                    Ok(b) => bus = b,
-                    Err((e, b)) => {
-                        bus = b;
-                        err = Some(e);
-                        break;
-                    }
-                },
-                Err(e) => {
+    let mut sent = 0usize;
+    while err.is_none() && sent < total {
+        let n = core::cmp::min(DMA_CHUNK, total - sent);
+        let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
+        let (cmd, addr) = if sent == 0 {
+            (
+                Command::_8Bit(CMD_PIXELS, DataMode::Single),
+                Address::_24Bit(ADDR_RAMWR, DataMode::Single),
+            )
+        } else {
+            (Command::None, Address::None)
+        };
+        match dma_tx_buf_raw(stage, n) {
+            Ok(tx) => match dma_half_duplex(bus, DataMode::Quad, cmd, addr, 0, n, tx) {
+                Ok(b) => bus = b,
+                Err((e, b)) => {
+                    bus = b;
                     err = Some(e);
-                    break;
                 }
-            }
-            sent += n;
+            },
+            Err(e) => err = Some(e),
         }
+        sent += n;
     }
 
     cs_high();

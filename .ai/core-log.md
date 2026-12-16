@@ -1086,3 +1086,35 @@ None.
 - User Test: N/A
 
 ---
+
+## 34 COMMIT Unreleased 2026-12-15T19:39:09-07:00
+
+#### Coming From:
+
+Unreleased cb4579a
+
+#### Purpose:
+
+Raise the panel and PSRAM clocks and cut full-framebuffer transfer overhead so the display path runs near 60 fps for everything.
+
+#### Outcome:
+
+`kernel/src/drivers/co5300.rs` now runs the panel QSPI bus at 80 MHz (matching TinyDesk's LCD_SPI_HZ), stages full-frame DMA in 32 KB chunks instead of 16 KB, folds the pixel command and address into the first chunk instead of a separate zero-length transfer, and copies the PSRAM source into the DRAM stage with 32-bit word moves instead of the ROM byte memcpy. `kernel/src/main.rs` configures the QUAD PSRAM at 80 MHz with a 160 MHz core clock and 80 MHz flash. An instrumented full frame split the 26.7 ms present into 20.0 ms of byte copy and 6.6 ms of DMA before those changes, and 10.7 ms copy plus 6.5 ms DMA after, with total present at 18 ms. On the watch, fbtest reports 30 ms draw and 18 ms present (down from 33 ms present), fbdraw reports 29 ms draw and 18 ms present (down from 61 ms draw and 32 ms present), and fbanim reports 120 frames in 122 ms (~983 fps, up from ~631 fps). A 120 MHz PSRAM attempt crashed with LoadProhibited on the instruction-bus self-test at 0x43800003 and was not kept. The operator tested the glass and reported `works great. pass`. The host suite passed 661 of 661 tests with one existing skip, the release build passed, and the image (2,928,640 bytes, sha256 `9a575c7115ae2e50fa3b776fc1510477fd3ffafd7cf06d5143231dd0b6d55bce`) was flashed at `0x20000` with its hash verified; a clean reset booted with the panel, status strip, Wi-Fi and DHCP healthy. README and DEV-007/DEV-008 were revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry thirty-four with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The faster full-frame display path is closed on the operator's pass. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- kernel/src/main.rs
+- kernel/src/drivers/co5300.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

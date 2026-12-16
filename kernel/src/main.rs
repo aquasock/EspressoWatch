@@ -66,6 +66,14 @@ fn main() -> ! {
             .with_cpu_clock(CpuClock::max())
             .with_psram(esp_hal::psram::PsramConfig {
                 size: esp_hal::psram::PsramSize::Size(8 * 1024 * 1024),
+                // esp-hal's defaults (80 MHz core, 40 MHz PSRAM) leave
+                // framebuffer staging copies at about 13 MB/s, the dominant
+                // cost of a full-frame present. 80 MHz PSRAM with a 160 MHz
+                // core clock (flash stays at 80 MHz) doubles that without the
+                // tuning the 120 MHz setting would need.
+                core_clock: esp_hal::psram::SpiTimingConfigCoreClock::SpiTimingConfigCoreClock160m,
+                flash_frequency: esp_hal::psram::FlashFreq::FlashFreq80m,
+                ram_frequency: esp_hal::psram::SpiRamFreq::Freq80m,
                 ..Default::default()
             }),
     );
