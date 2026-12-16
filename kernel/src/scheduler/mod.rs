@@ -551,6 +551,10 @@ pub fn sleeper_count() -> usize {
 
 /// Event ids. Small and fixed, so the generation array stays a plain array.
 pub const EVENT_SCAN: u32 = 0;
+/// GPIO 12 falling edge from the touch controller has a report waiting.
+pub const EVENT_TOUCH: u32 = 1;
+/// The panel session has new output or a decoded key waiting for its task.
+pub const EVENT_PANEL: u32 = 2;
 const EVENT_COUNT: usize = 4;
 
 struct EventState {

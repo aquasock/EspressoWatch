@@ -859,6 +859,10 @@ fn push_bytes(seq: &[u8]) {
         q.buf[slot] = c;
         q.head = q.head.wrapping_add(1);
     }
+    drop(q);
+    // Wake the panel task immediately instead of letting it poll for keys.
+    crate::scheduler::wake_event(crate::scheduler::EVENT_PANEL);
+    crate::scheduler::set_need_resched();
 }
 
 /// Pops one decoded character, if any.

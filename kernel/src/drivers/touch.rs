@@ -24,14 +24,16 @@
 //! * The controller emits no release event, so a release is inferred from
 //!   reports stopping for `RELEASE_MS`.
 //!
-//! The driver polls every 20 ms while a finger is down and every 50 ms at rest,
-//! like TinyDesk without the interrupt path: the INT line is GPIO 12 (active
-//! low, needs a pull-up), but polling is the fallback that cannot be lost to a
-//! missing pull-up and is plenty for the current consumer. The poll task
+//! The INT line is GPIO 12 (active low, open-drain with the pad's pull-up).
+//! A falling-edge GPIO interrupt wakes the touch task through `EVENT_TOUCH`,
+//! and polling at 20 ms while a finger is down and 50 ms at rest remains the
+//! fallback, matching TinyDesk's interrupt-plus-poll design. The poll task
 //! updates the shared state; `/dev/touch0` exposes the status and last point,
 //! and the `touchpad` userland command reads it.
 
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use esp_hal::delay::Delay;
+use esp_hal::handler;
 use esp_println::println;
 
 use crate::arch::xtensa::sync::Mutex;
@@ -67,8 +69,13 @@ const CHIP_9220: u16 = 0x9220;
 /// has to sit above that cadence or each held report looks like a new touch;
 /// 100 ms is the value TinyDesk uses and tolerates the held-report gaps.
 const RELEASE_MS: u64 = 100;
-const ACTIVE_MS: u64 = 10;
-const IDLE_MS: u64 = 10;
+const ACTIVE_MS: u64 = 20;
+const IDLE_MS: u64 = 50;
+
+/// Set by the GPIO 12 falling-edge ISR so a report is serviced without waiting
+/// for the next poll tick. The poll timeout remains the fallback, as in TinyDesk.
+static IRQ_PENDING: AtomicBool = AtomicBool::new(false);
+static IRQ_COUNT: AtomicU32 = AtomicU32::new(0);
 
 pub const TOUCH_IOC_STATUS: u32 = 0x4901;
 pub const TOUCH_IOC_CLEAR: u32 = 0x4902;
@@ -167,6 +174,46 @@ fn le32(b: &[u8]) -> u32 {
 /// Touch INT line: GPIO 12, active low, open-drain with the pad's pull-up.
 const INT_PIN: u8 = 12;
 
+/// GPIO 12 falling-edge ISR. Does no I2C: it acknowledges the GPIO latch, marks
+/// a report pending, and wakes the touch task through the scheduler event so
+/// `preempt_switch` can run it on return from the interrupt.
+#[handler(priority = esp_hal::interrupt::Priority::Priority1)]
+fn touch_gpio_isr() {
+    unsafe {
+        let gpio = &*esp32s3::GPIO::PTR;
+        gpio.status_w1tc()
+            .write(|w| w.bits(1u32 << INT_PIN));
+    }
+    IRQ_PENDING.store(true, Ordering::Release);
+    IRQ_COUNT.fetch_add(1, Ordering::Relaxed);
+    crate::scheduler::wake_event(crate::scheduler::EVENT_TOUCH);
+    crate::scheduler::set_need_resched();
+}
+
+/// Arms the GPIO 12 falling-edge interrupt used to wake the poll task.
+fn arm_int_irq() -> bool {
+    let gpio = unsafe { &*esp32s3::GPIO::PTR };
+    gpio.status_w1tc()
+        .write(|w| unsafe { w.bits(1u32 << INT_PIN) });
+    gpio.pin(INT_PIN as usize).modify(|_, w| unsafe {
+        // 2 = falling edge, int_ena bit 0 = CPU interrupt enable.
+        w.int_type().bits(2);
+        w.int_ena().bits(1);
+        w.wakeup_enable().bit(false)
+    });
+    unsafe {
+        esp_hal::interrupt::bind_interrupt(
+            esp_hal::peripherals::Interrupt::GPIO,
+            touch_gpio_isr.handler(),
+        );
+    }
+    esp_hal::interrupt::enable(
+        esp_hal::peripherals::Interrupt::GPIO,
+        esp_hal::interrupt::Priority::Priority1,
+    )
+    .is_ok()
+}
+
 /// Brings up the controller. Returns false when it does not answer, reports a
 /// bad checkcode or chip type, or has no firmware.
 pub fn init() -> bool {
@@ -234,8 +281,11 @@ pub fn init() -> bool {
 
     // The INT line is open-drain and needs the internal pull-up before it can
     // be trusted. TinyDesk's initTouch() configures it INPUT_PULLUP for the
-    // same reason.
+    // same reason. Then arm the falling-edge GPIO interrupt so the poll task
+    // wakes immediately rather than at the next tick; polling remains the
+    // fallback if the line is lost.
     let int_ok = crate::drivers::gpio::input_pullup(INT_PIN).is_ok();
+    let irq_ok = int_ok && arm_int_irq();
 
     let mut st = STATE.lock();
     st.ready = true;
@@ -248,8 +298,8 @@ pub fn init() -> bool {
     drop(st);
 
     println!(
-        "[touch] CST{:#06x} {}x{} fw{:#010x} mode={:#04x} int={} at {:#04x}",
-        chip_type, max_x, max_y, fw, mode, int_ok, ADDR
+        "[touch] CST{:#06x} {}x{} fw{:#010x} mode={:#04x} int={} irq={} at {:#04x}",
+        chip_type, max_x, max_y, fw, mode, int_ok, irq_ok, ADDR
     );
     true
 }
@@ -342,16 +392,17 @@ fn release_if_stale() {
     }
 }
 
-/// Poll task. INT gates every bus read: the controller pulls it low when it
-/// has a report, and reading only then keeps the bus quiet -- the controller
-/// NACKs reads when it has nothing to hand over, and repeated idle reads are
-/// what wedged esp-hal's blocking I2C driver. Polling at the 100 Hz tick keeps
-/// a tap from waiting behind a longer idle sleep while still leaving the bus
-/// untouched at rest.
+/// Poll task. A falling edge on INT wakes it immediately through the GPIO
+/// interrupt; the 20 ms/50 ms timeout is the polling fallback TinyDesk also
+/// keeps. INT still gates the bus read: the controller NACKs when it has
+/// nothing to hand over, and repeated idle reads are what wedged esp-hal's
+/// blocking I2C driver.
 pub fn task(_arg: usize) {
     loop {
+        let seen = crate::scheduler::event_generation(crate::scheduler::EVENT_TOUCH);
+        let irq = IRQ_PENDING.swap(false, Ordering::AcqRel);
         let asserted = crate::drivers::gpio::read(INT_PIN).map(|v| !v).unwrap_or(false);
-        if asserted {
+        if irq || asserted {
             service();
         } else if STATE.lock().tap.is_down() {
             release_if_stale();
@@ -363,7 +414,11 @@ pub fn task(_arg: usize) {
             crate::drivers::panelterm::margin_button_pressed(button);
         }
         let down = STATE.lock().tap.is_down();
-        crate::scheduler::sleep_ms(if down { ACTIVE_MS } else { IDLE_MS });
+        let _ = crate::scheduler::wait_event_timeout(
+            crate::scheduler::EVENT_TOUCH,
+            seen,
+            if down { ACTIVE_MS } else { IDLE_MS },
+        );
     }
 }
 
@@ -393,7 +448,7 @@ fn status_text() -> String {
         hex.push_str(&alloc::format!("{:02x}", byte));
     }
     alloc::format!(
-        "touch_addr: {:#04x}\ntouch_ready: {}\ntouch_chip: {:#06x}\ntouch_fw: {:#010x}\ntouch_checkcode: {:#010x}\ntouch_res: {}x{}\ntouch_mode: {:#04x}\ntouch_reads: {}\ntouch_reports: {}\ntouch_presses: {}\ntouch_releases: {}\ntouch_down: {}\ntouch_x: {}\ntouch_y: {}\ntouch_last_ms: {}\ntouch_last_error: {}\ntouch_last_block: {}\n",
+        "touch_addr: {:#04x}\ntouch_ready: {}\ntouch_chip: {:#06x}\ntouch_fw: {:#010x}\ntouch_checkcode: {:#010x}\ntouch_res: {}x{}\ntouch_mode: {:#04x}\ntouch_irqs: {}\ntouch_reads: {}\ntouch_reports: {}\ntouch_presses: {}\ntouch_releases: {}\ntouch_down: {}\ntouch_x: {}\ntouch_y: {}\ntouch_last_ms: {}\ntouch_last_error: {}\ntouch_last_block: {}\n",
         ADDR,
         st.ready,
         st.chip_type,
@@ -402,6 +457,7 @@ fn status_text() -> String {
         st.max_x,
         st.max_y,
         st.mode,
+        IRQ_COUNT.load(Ordering::Relaxed),
         st.reads,
         st.reports,
         st.presses,

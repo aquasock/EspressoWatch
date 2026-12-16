@@ -25,7 +25,13 @@ where
     SCL: Peripheral + 'static,
     SCL::P: PeripheralOutput,
 {
-    let i2c = I2c::new(i2c0, Config::default())
+    // 400 kHz, matching TinyDesk's board bus and the CST9220 touch driver's
+    // TOUCH_HZ. Every part on this bus (AXP2101, XL9555, PCF85063A, DRV2605 and
+    // the touch controller) supports Fast-mode; the touch path issues a 15-byte
+    // report read plus an ack write per report, so the bus rate is directly on
+    // the input latency path.
+    let cfg = Config::default().with_frequency(fugit::HertzU32::Hz(400_000));
+    let i2c = I2c::new(i2c0, cfg)
         .map_err(|_| KError::IoError)?
         .with_sda(sda)
         .with_scl(scl);

@@ -116,6 +116,9 @@ pub struct SessionChannel {
     /// wire -> session. Unused by the Uart arm, which reads the FIFO directly.
     to_session: Mutex<VecDeque<u8>>,
 
+    /// Tasks blocked in `read` waiting for input on a direct session console.
+    input_waiters: Mutex<Vec<crate::scheduler::task::Tid>>,
+
     /// session -> wire. Unused by the Uart arm.
     from_session: Mutex<VecDeque<u8>>,
 
@@ -182,6 +185,69 @@ impl SessionChannel {
         self.open.store(false, Ordering::Release);
         self.to_session.lock().clear();
         self.from_session.lock().clear();
+        self.wake_input_waiters();
+        if matches!(self.kind, ChannelKind::Panel) {
+            crate::scheduler::wake_event(crate::scheduler::EVENT_PANEL);
+            crate::scheduler::set_need_resched();
+        }
+    }
+
+    fn wake_input_waiters(&self) {
+        let mut waiters = self.input_waiters.lock();
+        let mut woke = false;
+        for tid in waiters.drain(..) {
+            crate::scheduler::unblock_task(tid);
+            woke = true;
+        }
+        drop(waiters);
+        if woke {
+            crate::scheduler::set_need_resched();
+        }
+    }
+
+    fn wake_panel_output(&self) {
+        crate::scheduler::wake_event(crate::scheduler::EVENT_PANEL);
+        crate::scheduler::set_need_resched();
+    }
+
+    fn push_input_ring(&self, data: &[u8]) -> usize {
+        if data.is_empty() {
+            return 0;
+        }
+        let mut ring = self.to_session.lock();
+        let n = core::cmp::min(RING_CAP.saturating_sub(ring.len()), data.len());
+        ring.extend(data[..n].iter().copied());
+        if n > 0 {
+            self.wake_input_waiters();
+        }
+        n
+    }
+
+    /// Blocks the calling task until the input ring has a byte or the session
+    /// closes. Used only for the panel console's direct fds, where there is no
+    /// pty discipline or UART FIFO to pump.
+    fn read_ring_blocking(&self, buf: &mut [u8]) -> KResult<usize> {
+        loop {
+            let mut ring = self.to_session.lock();
+            let n = core::cmp::min(buf.len(), ring.len());
+            for slot in buf[..n].iter_mut() {
+                match ring.pop_front() {
+                    Some(b) => *slot = b,
+                    None => break,
+                }
+            }
+            if n > 0 {
+                return Ok(n);
+            }
+            if !self.is_open() {
+                return Ok(0);
+            }
+            let tid = crate::scheduler::current();
+            self.input_waiters.lock().push(tid);
+            crate::scheduler::block_current_noswitch();
+            drop(ring);
+            crate::scheduler::yield_now();
+        }
     }
 
     /// Accepts as much as fits and reports how much that was, which may be short.
@@ -218,9 +284,16 @@ impl SessionChannel {
                     Ok(buf.len())
                 }
                 ChannelKind::Ssh { .. } | ChannelKind::Panel | ChannelKind::Rnsh { .. } => {
-                    let mut ring = self.from_session.lock();
-                    let n = core::cmp::min(RING_CAP.saturating_sub(ring.len()), buf.len());
-                    ring.extend(buf[..n].iter().copied());
+                    let is_panel = matches!(self.kind, ChannelKind::Panel);
+                    let n = {
+                        let mut ring = self.from_session.lock();
+                        let n = core::cmp::min(RING_CAP.saturating_sub(ring.len()), buf.len());
+                        ring.extend(buf[..n].iter().copied());
+                        n
+                    };
+                    if n > 0 && is_panel {
+                        self.wake_panel_output();
+                    }
                     match n {
                         0 => Err(KError::WouldBlock),
                         n => Ok(n),
@@ -256,25 +329,32 @@ impl SessionChannel {
                 if let Some(idx) = self.pty_index() {
                     return crate::drivers::pty::channel_write(idx, buf);
                 }
-                let mut ring = self.from_session.lock();
-                let mut taken = 0usize;
-                for (body, nl) in onlcr_chunks(buf) {
-                    let n = core::cmp::min(RING_CAP.saturating_sub(ring.len()), body.len());
-                    ring.extend(body[..n].iter().copied());
-                    taken += n;
-                    if n < body.len() {
-                        break;
-                    }
-                    if nl {
-                        // All or nothing: half a \r\n on the wire is worse than
-                        // none, so leave the \n for the caller's next attempt.
-                        if RING_CAP.saturating_sub(ring.len()) < 2 {
+                let is_panel = matches!(self.kind, ChannelKind::Panel);
+                let taken = {
+                    let mut ring = self.from_session.lock();
+                    let mut taken = 0usize;
+                    for (body, nl) in onlcr_chunks(buf) {
+                        let n = core::cmp::min(RING_CAP.saturating_sub(ring.len()), body.len());
+                        ring.extend(body[..n].iter().copied());
+                        taken += n;
+                        if n < body.len() {
                             break;
                         }
-                        ring.extend(b"\r\n".iter().copied());
-                        // The caller handed us one byte, not the two we sent.
-                        taken += 1;
+                        if nl {
+                            // All or nothing: half a \r\n on the wire is worse than
+                            // none, so leave the \n for the caller's next attempt.
+                            if RING_CAP.saturating_sub(ring.len()) < 2 {
+                                break;
+                            }
+                            ring.extend(b"\r\n".iter().copied());
+                            // The caller handed us one byte, not the two we sent.
+                            taken += 1;
+                        }
                     }
+                    taken
+                };
+                if taken > 0 && is_panel {
+                    self.wake_panel_output();
                 }
                 match taken {
                     0 => Err(KError::WouldBlock),
@@ -302,18 +382,29 @@ impl SessionChannel {
                 }
                 got
             }
-            ChannelKind::Panel | ChannelKind::Ssh { .. } | ChannelKind::Rnsh { .. } => {
+            ChannelKind::Panel => {
                 match self.pty_index() {
                     // An attached pair is the authority on what was typed, because
                     // the discipline has already edited it. Reading the ring here
                     // would hand the shell raw wire bytes alongside a terminal that
                     // claims to have delivered lines.
                     Some(idx) => return crate::drivers::pty::channel_read(idx, buf),
+                    // The panel console can wait for input instead of making the
+                    // shell poll every tick: touch and keyboard wake it directly.
+                    None => self.read_ring_blocking(buf)?,
+                }
+            }
+            ChannelKind::Ssh { .. } | ChannelKind::Rnsh { .. } => {
+                match self.pty_index() {
+                    Some(idx) => return crate::drivers::pty::channel_read(idx, buf),
                     None => pop(&self.to_session, buf),
                 }
             }
         };
         if n == 0 {
+            if !self.is_open() {
+                return Ok(0);
+            }
             return Err(KError::WouldBlock);
         }
         let fg = self.fg_pgid.load(Ordering::Acquire);
@@ -336,6 +427,9 @@ impl SessionChannel {
                 deliver_signal_to_pgid(fg, sig);
             }
             if keep == 0 {
+                if matches!(self.kind, ChannelKind::Panel) && self.pty_index().is_none() {
+                    return self.read(buf);
+                }
                 return Err(KError::WouldBlock);
             }
             return Ok(keep);
@@ -460,14 +554,14 @@ impl SessionChannel {
                     filtered.push(b);
                 }
             }
-            let _ = push(&self.to_session, &filtered);
+            let _ = self.push_input_ring(&filtered);
             if sig != 0 {
                 let _ = self.write(b"^C\n");
                 deliver_signal_to_pgid(fg, sig);
             }
             return data.len();
         }
-        push(&self.to_session, data)
+        self.push_input_ring(data)
     }
 
     /// Bytes waiting in the input ring (diagnostic).
@@ -562,6 +656,7 @@ pub fn create(kind: ChannelKind, user: Option<String>) -> Arc<SessionChannel> {
         kind,
         user,
         to_session: Mutex::new(VecDeque::new()),
+        input_waiters: Mutex::new(Vec::new()),
         from_session: Mutex::new(VecDeque::new()),
         fg_pgid: AtomicU32::new(0),
         pty: core::sync::atomic::AtomicI32::new(-1),

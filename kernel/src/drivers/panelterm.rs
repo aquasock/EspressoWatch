@@ -208,6 +208,9 @@ fn panel_task(arg: usize) {
     let mut last_blink_phase = true;
     loop {
         let mut busy = false;
+        // Sample before draining: an output write that lands after take_output
+        // bumps the generation, and the wait below then returns immediately.
+        let panel_seen = scheduler::event_generation(scheduler::EVENT_PANEL);
 
         // Output: draw it.
         //
@@ -270,12 +273,14 @@ fn panel_task(arg: usize) {
         }
 
         if !busy {
-            // Nothing to drain and nothing dirty. Sleeping a tick keeps key and
-            // output latency under 10 ms, which is below what a person can feel on
-            // a console, and lets the idle task run; `yield_now` here kept this
-            // task runnable forever and was one of the five busy loops behind the
-            // 33,000 switches per second in core-log entry 38.
-            scheduler::sleep_ms(10);
+            // Session writes and decoded keyboard input wake EVENT_PANEL so output
+            // and keys do not wait for a tick; the timeout is the fallback and
+            // still lets the idle task run.
+            let _ = scheduler::wait_event_timeout(
+                scheduler::EVENT_PANEL,
+                panel_seen,
+                10,
+            );
         }
     }
 }

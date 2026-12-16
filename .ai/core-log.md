@@ -849,3 +849,39 @@ The touch-operated margin buttons and PID 1 orphan-zombie fix are closed on the 
 - User Test: PASS
 
 ---
+
+## 27 COMMIT Unreleased 2026-12-15T17:00:04-07:00
+
+#### Coming From:
+
+Unreleased 2f72177
+
+#### Purpose:
+
+Reduce touch input latency by bringing the I2C bus and interrupt path in line with TinyDesk, then remove panel console polling latency from the input and redraw path.
+
+#### Outcome:
+
+The operator found the margin buttons still laggy compared with the earlier TinyDesk build, so TinyDesk's `ports/twatchultra/main/touch.c` and `power.c` were checked and the three measured differences were ported: `i2c::init` moved from esp-hal's 100 kHz default to the 400 kHz Fast-mode bus TinyDesk uses, GPIO 12 was armed as a falling-edge GPIO interrupt whose handler clears the latch, records an IRQ count, raises `EVENT_TOUCH` and requests rescheduling without doing I2C, and the touch task now samples the event generation and waits up to 20 ms while pressed and 50 ms at rest as the poll fallback; `touchpad status` gained `touch_irqs`, and the operator reported the touch was much better. The remaining complaint was console polling: `SessionChannel::read` returned `WouldBlock` on an empty panel input ring so `/bin/sh` slept 10 ms between attempts, the panel task slept 10 ms when idle, and `att::push_bytes` only queued keys without waking it. `session.rs` now has per-channel `input_waiters`, a direct-panel `read_ring_blocking` that blocks on the input ring and is woken by `push_input_ring`, and writes on the panel channel call `wake_panel_output` to fire `EVENT_PANEL`; `att::push_bytes` also fires `EVENT_PANEL`, and `panelterm::panel_task` samples the generation before draining and waits on `EVENT_PANEL` with a 10 ms timeout. The operator tested the buttons and panel console on the watch and reported `works perfect. pass`. The host suite passed 654 of 654 tests with one existing skip, the release build passed, the final image (2,920,272 bytes, sha256 `c86468bbe99ccf4dd6aed43e755db6ea774914fc6812bc4bd4bbbe5864ddb805`) was flashed at `0x20000` with its hash verified, boot was healthy with `[touch] CST0x9220 410x502 fw0x01000003 mode=0x09 int=true irq=true`, touch reads remained 0 at rest and `ps` showed the panel shell blocked awaiting input. README was updated for the 400 kHz bus, interrupt wakeup and event-driven panel console, DEV-014 was revised and API-022 was added with routing and quick-index entries. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry twenty-seven with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Touch responsiveness and panel console latency are closed on the operator's pass; the next actionable work is the top status strip as its own cycle. Remaining open work is the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/att.rs
+- kernel/src/drivers/i2c.rs
+- kernel/src/drivers/panelterm.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/scheduler/mod.rs
+- kernel/src/session.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
