@@ -60,6 +60,12 @@ class TestStatusStrip(unittest.TestCase):
     def test_month_rollover(self):
         self.run_case("month_rollover")
 
+    def test_phoenix_time(self):
+        self.run_case("phoenix_time")
+
+    def test_timezone_table(self):
+        self.run_case("timezone_table")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

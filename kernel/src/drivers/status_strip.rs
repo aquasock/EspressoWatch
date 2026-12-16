@@ -36,7 +36,8 @@ static FAILS: AtomicU32 = AtomicU32::new(0);
 
 pub fn current_fields() -> (StatusFields, bool) {
     let set = crate::drivers::clock::is_set();
-    (status_strip_core::format(crate::drivers::clock::wall_secs(), set), set)
+    let offset = crate::drivers::timezone::offset_secs();
+    (status_strip_core::format(crate::drivers::clock::wall_secs(), set, offset), set)
 }
 
 pub fn layout_for(fields: &StatusFields) -> StatusLayout {
@@ -155,11 +156,13 @@ pub fn render() -> String {
     let (fields, set) = current_fields();
     let layout = layout_for(&fields);
     alloc::format!(
-        "statusbar_date: {}\nstatusbar_time: {}\nstatusbar_battery: {}\nstatusbar_clock_set: {}\nstatusbar_x0: {}\nstatusbar_x1: {}\nstatusbar_y0: {}\nstatusbar_y1: {}\nstatusbar_pushes: {}\nstatusbar_fails: {}\n",
+        "statusbar_date: {}\nstatusbar_time: {}\nstatusbar_battery: {}\nstatusbar_clock_set: {}\nstatusbar_timezone: {}\nstatusbar_utc_offset: {}\nstatusbar_x0: {}\nstatusbar_x1: {}\nstatusbar_y0: {}\nstatusbar_y1: {}\nstatusbar_pushes: {}\nstatusbar_fails: {}\n",
         fields.date_str(),
         fields.time_str(),
         fields.battery_str(),
         set,
+        crate::drivers::timezone::zone_name(),
+        crate::drivers::timezone::offset_secs(),
         layout.x0,
         layout.x1,
         layout.y0,

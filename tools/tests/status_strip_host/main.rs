@@ -3,11 +3,14 @@
 
 #[path = "../../../kernel/src/drivers/status_strip_core.rs"]
 mod status_strip_core;
+#[path = "../../../kernel/src/drivers/timezone_core.rs"]
+mod timezone_core;
 
 use status_strip_core::*;
+use timezone_core::offset_secs;
 
 fn case_unset() {
-    let f = format(0, false);
+    let f = format(0, false, -7 * 3600);
     assert_eq!(f.date_str(), "--/--");
     assert_eq!(f.time_str(), "--:--");
     assert_eq!(f.battery_str(), "100%");
@@ -15,7 +18,7 @@ fn case_unset() {
 
 fn case_known_time() {
     // 2026-12-15T16:45:00Z, the timestamp from the bench session.
-    let f = format(1_797_353_100, true);
+    let f = format(1_797_353_100, true, 0);
     assert_eq!(f.date_str(), "15-12");
     assert_eq!(f.time_str(), "16:45");
     assert_eq!(f.battery_str(), "100%");
@@ -23,17 +26,17 @@ fn case_known_time() {
 
 fn case_leap_day_and_midnight() {
     // 2024-02-29T00:00:00Z, leap day must be 29-02 and 00:00.
-    let f = format(1_709_164_800, true);
+    let f = format(1_709_164_800, true, 0);
     assert_eq!(f.date_str(), "29-02");
     assert_eq!(f.time_str(), "00:00");
     // 2000-01-01T00:00:00Z, century leap-year boundary.
-    let f = format(946_684_800, true);
+    let f = format(946_684_800, true, 0);
     assert_eq!(f.date_str(), "01-01");
     assert_eq!(f.time_str(), "00:00");
 }
 
 fn case_layout() {
-    let f = format(1_797_353_100, true);
+    let f = format(1_797_353_100, true, 0);
     let l = layout(7, 10, 200, 1, 43, f.date.len() as i32, f.time.len() as i32, f.battery.len() as i32);
     // Lumen 7x10: time 5 cells at 2x = 70x20; date/battery 5/4 cells at 1x = 35/28.
     assert_eq!(l.time.w, 70);
@@ -62,9 +65,40 @@ fn case_layout() {
 
 fn case_month_rollover() {
     // 2025-01-01T00:10:00Z: date rolls to 01-01 even though the epoch month is Dec.
-    let f = format(1_735_690_200, true);
+    let f = format(1_735_690_200, true, 0);
     assert_eq!(f.date_str(), "01-01");
     assert_eq!(f.time_str(), "00:10");
+}
+
+fn case_phoenix_time() {
+    let off = offset_secs("America/Phoenix").expect("Phoenix must resolve");
+    assert_eq!(off, -7 * 3600);
+    // 2026-12-15T16:45:00Z is 09:45 MST on the same date.
+    let f = format(1_797_353_100, true, off);
+    assert_eq!(f.date_str(), "15-12");
+    assert_eq!(f.time_str(), "09:45");
+    // 2026-12-16T02:05:00Z is 19:05 MST on the previous date.
+    let f = format(1_797_386_700, true, off);
+    assert_eq!(f.date_str(), "15-12");
+    assert_eq!(f.time_str(), "19:05");
+    // 2026-12-16T06:59:00Z is 23:59, and 07:00:00Z rolls into the next day.
+    let f = format(1_797_404_340, true, off);
+    assert_eq!(f.date_str(), "15-12");
+    assert_eq!(f.time_str(), "23:59");
+    let f = format(1_797_404_400, true, off);
+    assert_eq!(f.date_str(), "16-12");
+    assert_eq!(f.time_str(), "00:00");
+}
+
+fn case_timezone_table() {
+    assert_eq!(offset_secs("UTC"), Some(0));
+    assert_eq!(offset_secs("Etc/UTC\n"), Some(0));
+    assert_eq!(offset_secs("America/Phoenix\n"), Some(-7 * 3600));
+    assert_eq!(offset_secs("US/Arizona"), Some(-7 * 3600));
+    assert_eq!(offset_secs("America/New_York"), Some(-5 * 3600));
+    assert_eq!(offset_secs("Asia/Tokyo"), Some(9 * 3600));
+    assert_eq!(offset_secs("Not/AZone"), None);
+    assert_eq!(offset_secs(""), None);
 }
 
 fn main() {
@@ -75,6 +109,8 @@ fn main() {
         "leap_day_and_midnight" => case_leap_day_and_midnight(),
         "layout" => case_layout(),
         "month_rollover" => case_month_rollover(),
+        "phoenix_time" => case_phoenix_time(),
+        "timezone_table" => case_timezone_table(),
         other => panic!("unknown case {other}"),
     }
 }

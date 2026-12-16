@@ -1342,7 +1342,7 @@ fn init_etc_files() {
     );
     seed_if_missing(
         "/etc/timezone",
-        b"UTC\n",
+        b"America/Phoenix\n",
     );
     seed_if_missing(
         "/etc/tmpfiles.d/tmp.conf",

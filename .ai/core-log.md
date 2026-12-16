@@ -922,3 +922,42 @@ The top status strip is closed on the operator's pass; it currently formats UTC 
 - User Test: PASS
 
 ---
+
+## 29 COMMIT Unreleased 2026-12-15T17:59:02-07:00
+
+#### Coming From:
+
+Unreleased cdc6ebd
+
+#### Purpose:
+
+Apply the configured `/etc/timezone` to the top status strip so its date and clock show Phoenix local time instead of UTC.
+
+#### Outcome:
+
+The status strip now displays local time while the kernel wall clock and syscalls remain UTC: `kernel/src/drivers/timezone_core.rs` holds a fixed-offset zone table with `America/Phoenix` (also `US/Arizona`, `MST` and `UTC-7`) at UTC-7 alongside the zones `timedatectl` knows, `kernel/src/drivers/timezone.rs` reads `/etc/timezone` through the VFS, caches it for 5 s and keeps the last good offset on a failed read, and `status_strip_core::format` now takes the offset before doing the civil date and clock split. `/proc/statusbar` gained `statusbar_timezone` and `statusbar_utc_offset`, fresh filesystems seed `/etc/timezone` as `America/Phoenix`, and `timedatectl` now knows and lists `America/Phoenix`. On this watch the existing `/etc/timezone` read `UTC`, so it was switched with `timedatectl set-timezone America/Phoenix`; after a reboot `/etc/timezone` read `America/Phoenix` and `/proc/statusbar` read `statusbar_date: 15-12`, `statusbar_time: 17:49`, `statusbar_timezone: America/Phoenix`, `statusbar_utc_offset: -25200`, pushes 1 and fails 0, and the operator reported `looks great! pass`. The host suite passed 661 of 661 tests with one existing skip, including the new Phoenix rollover and timezone-table cases in `tools/tests/status_strip_host/main.rs`; the release build passed; and the image (2,928,016 bytes, sha256 `63ee6b75ada228090ad9fea25e6a003dead0fe5a3ad6813d20c7f0236089157c`) was flashed at `0x20000` with its hash verified. README was updated for the timezone behavior and DEV-015 was revised with its routing, quick-index and measurement sources. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry twenty-nine with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Timezone display in the status strip is closed on the operator's pass. Remaining open work is the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/status_strip.rs
+- kernel/src/drivers/status_strip_core.rs
+- kernel/src/drivers/timezone.rs
+- kernel/src/drivers/timezone_core.rs
+- kernel/src/main.rs
+- tools/tests/status_strip_host/main.rs
+- tools/tests/status_strip_tests.py
+- userland/apps/src/bin/timedatectl.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

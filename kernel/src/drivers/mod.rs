@@ -39,6 +39,8 @@ pub mod spi;
 pub mod statusled;
 pub mod status_strip;
 pub mod status_strip_core;
+pub mod timezone;
+pub mod timezone_core;
 pub mod st7789;
 pub mod touch;
 pub mod ssh;

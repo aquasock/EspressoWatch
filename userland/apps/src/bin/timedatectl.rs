@@ -108,6 +108,7 @@ fn tz_offset_secs(tz: &str) -> i32 {
         "America/Caracas" | "America/La_Paz" | "America/Santiago" | "UTC-4" => -4 * 3600,
         "America/New_York" | "America/Bogota" | "America/Lima" | "UTC-5" => -5 * 3600,
         "America/Mexico_City" | "America/Chicago" | "UTC-6" => -6 * 3600,
+        "America/Phoenix" | "US/Arizona" | "MST" | "UTC-7" => -7 * 3600,
         "America/Argentina/Buenos_Aires" | "America/Sao_Paulo" | "UTC-3" => -3 * 3600,
         "Europe/Madrid" | "Europe/Paris" | "Europe/Berlin" | "UTC+1" => 3600,
         "Asia/Tokyo" | "UTC+9" => 9 * 3600,
@@ -130,6 +131,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         println!("America/New_York");
         println!("America/Bogota");
         println!("America/Mexico_City");
+        println!("America/Phoenix");
         println!("America/Argentina/Buenos_Aires");
         println!("Europe/Madrid");
         println!("Europe/Berlin");

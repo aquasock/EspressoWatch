@@ -50,10 +50,10 @@ fn put2(dst: &mut [u8], at: usize, v: u32) {
     dst[at + 1] = b'0' + (v % 10) as u8;
 }
 
-/// Builds the three fields from unix seconds and whether the clock is
-/// plausible. Unset uses TinyDesk's placeholders and the battery is always
-/// `100%` (the label TinyDesk's strip carries).
-pub fn format(unix_secs: u64, set: bool) -> StatusFields {
+/// Builds the three fields from unix seconds, whether the clock is plausible,
+/// and the local UTC offset in seconds. Unset uses TinyDesk's placeholders and
+/// the battery is always `100%` (the label TinyDesk's strip carries).
+pub fn format(unix_secs: u64, set: bool, offset_secs: i32) -> StatusFields {
     let mut f = StatusFields {
         date: *b"--/--",
         time: *b"--:--",
@@ -63,8 +63,9 @@ pub fn format(unix_secs: u64, set: bool) -> StatusFields {
         return f;
     }
 
-    let days = (unix_secs / 86_400) as i64;
-    let rem = unix_secs % 86_400;
+    let local = (unix_secs as i64 + offset_secs as i64).max(0) as u64;
+    let days = (local / 86_400) as i64;
+    let rem = local % 86_400;
     let (_year, month, day) = civil_from_days(days);
     let hour = (rem / 3600) as u32;
     let minute = ((rem % 3600) / 60) as u32;
