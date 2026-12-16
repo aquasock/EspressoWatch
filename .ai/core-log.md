@@ -1550,3 +1550,39 @@ Enable the `smp` feature and pin `gbc` to core 1 with system tasks on core 0, fi
 - User Test: PASS
 
 ---
+
+## 47 COMMIT Unreleased 2026-12-15T23:52:57-07:00
+
+#### Coming From:
+
+Unreleased f5b3843
+
+#### Purpose:
+
+Checkpoint the dual-core emulator attempt that enables `smp`, pins `gbc` to the AppCpu and adds the core-1 timer and cache-freeze write-back, before the crash it hit is diagnosed.
+
+#### Outcome:
+
+`kernel/Cargo.toml` now enables `smp` in the default feature set; `kernel/src/main.rs` no longer spawns the placeholder `core1-worker`; `kernel/src/scheduler/core_sync.rs` starts a second 100 Hz tick on the AppCpu through `arch::xtensa::timer::init_core1`; `kernel/src/arch/xtensa/timer.rs` drives alarm 1 with `systimer_tick_isr_core1` calling `scheduler::tick_core1`, while the global tick counter and sleeper wakeups remain on core 0; `kernel/src/scheduler/mod.rs` gained `slice_remaining1`, `tick_core1`, per-core slice resets, and defaults every task to core 0 with the internal-stack spawn (the emulator) pinned to core 1. `kernel/src/mm/psram_exec.rs` replaces the ROM `Cache_WriteBack_All` call with `dcache_writeback_all_frozen`, an inline-assembly sequence that writes `EXTMEM_DCACHE_FREEZE_REG`, triggers the write-back through `EXTMEM_DCACHE_SYNC_CTRL_REG` and waits with `memw`, so the AppCpu cannot touch a line being written back (the part API-019 said was uncovered); `tools/tests/cache_sync_tests.py` was updated to require the frozen path and to forbid the ROM write-back caller. The release build passed, the host suite passed 662 of 662 tests with no skips, and the image was 2,808,288 bytes, sha256 `7188f2e523ff8a4bbe6e08a5a1efff8c2737775dd2af8838ca1773544f96e0bd`, flashed at `0x20000`. The watch booted, associated with Wi-Fi, accepted SSH, reported `idle1` running in `/proc/tasks`, and a foreground `gbc /tmp/rom.gbc 300` completed with two 120-frame windows at 1,972,832 and 1,859,470 us emulation, about 12.8 ms per frame across the 300 frames. Eight 240-frame runs measured an emulation median of 1,840.6 ms (7.7 ms/frame, 7.3 to 7.8 ms range) and total median 5,462.5 ms, so the emulator's own work roughly halved on core 1. However, spawning another program while `gbc` ran in the background crashed the board: `cat /proc/tasks` during `gbc /tmp/rom.gbc 1200 &` produced an `IllegalInstruction` at PC `0x4208fe5f` (`core::fmt::write`), a panic `attempt to divide by zero` at `esp-hal-0.23.1/src/time.rs:58`, then a storm of `InstrProhibited`/`LoadProhibited` lines and a USB re-enumeration. The fault is not diagnosed; suspects are the ELF loader's `sync_caches` on core 0 interacting with the running core-1 task, a cross-core race in a kernel structure the loader touches, or the core-1 timer setup. The operator stopped the cycle and asked for a status checkpoint. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry forty-seven with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The dual-core build is not ready: a spawned program during `gbc` on core 1 crashes the watch, so either diagnose and fix that fault (starting by checking whether the ELF loader's cache flush during a concurrent core-1 run is safe and whether core 0 and core 1 share any kernel structure unsafely) or revert the `smp` default and the core-1 timer/affinity changes before shipping anything else; do not present this image as a pass. Emulation on core 1 measured about 7.7 ms/frame while it worked, which leaves present (about 3.3 ms/frame) as the next overlap target if SMP is kept. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items.
+
+#### Files Modified:
+
+- kernel/Cargo.toml
+- kernel/src/arch/xtensa/timer.rs
+- kernel/src/main.rs
+- kernel/src/mm/psram_exec.rs
+- kernel/src/scheduler/core_sync.rs
+- kernel/src/scheduler/mod.rs
+- tools/tests/cache_sync_tests.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

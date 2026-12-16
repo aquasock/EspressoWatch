@@ -52,6 +52,9 @@ struct Scheduler {
     slice_remaining: u32,
 
     #[cfg(feature = "smp")]
+    slice_remaining1: u32,
+
+    #[cfg(feature = "smp")]
     current1: Tid,
 
     #[cfg(feature = "smp")]
@@ -220,6 +223,8 @@ pub fn init() {
             next_tid: IDLE_TID + 1,
             slice_remaining: QUANTUM_TICKS,
             #[cfg(feature = "smp")]
+            slice_remaining1: QUANTUM_TICKS,
+            #[cfg(feature = "smp")]
             current1: IDLE_TID,
             #[cfg(feature = "smp")]
             idle1: IDLE_TID,
@@ -343,9 +348,10 @@ fn spawn_inner(
         is_user,
         internal_stack,
     )?;
-    if name == "net" {
-        task.affinity = Some(0);
-    }
+    // Everything defaults to core 0. The emulator's spawn takes the internal
+    // stack slot and is pinned to core 1 so it never shares a core with the
+    // system tasks.
+    task.affinity = if internal_stack { Some(1) } else { Some(0) };
     if start_blocked {
         task.state = TaskState::Blocked;
     }
@@ -431,10 +437,18 @@ pub fn tick() {
         if !owned {
             return None;
         }
-        if s.slice_remaining > 0 {
-            s.slice_remaining -= 1;
+        #[cfg(feature = "smp")]
+        let (remaining, on_idle) = if core == 1 {
+            (&mut s.slice_remaining1, s.current1 == s.idle1)
+        } else {
+            (&mut s.slice_remaining, s.current == s.idle)
+        };
+        #[cfg(not(feature = "smp"))]
+        let (remaining, on_idle) = (&mut s.slice_remaining, s.current == s.idle);
+        if *remaining > 0 {
+            *remaining -= 1;
         }
-        Some((s.slice_remaining == 0, s.current == s.idle))
+        Some((*remaining == 0, on_idle))
     });
 
     let (expired, on_idle) = match state {
@@ -459,6 +473,30 @@ pub fn tick() {
     // round and would deadlock against a task going to sleep.
     wake_sleepers();
 
+    if expired {
+        set_need_resched();
+    }
+}
+
+/// The AppCpu's timer tick: slice accounting and reschedule only. The global
+/// tick counter, sleeper deadlines and wakeups stay on core 0.
+#[cfg(feature = "smp")]
+pub fn tick_core1() {
+    let sp = ISR_SP[1].load(Ordering::Relaxed);
+    let expired = with_sched(|s| {
+        let owned = s.tasks.values().any(|t| {
+            let base = t.stack_base as usize;
+            base != 0 && sp >= base && sp <= base + t.stack_size
+        });
+        if !owned {
+            return false;
+        }
+        if s.slice_remaining1 > 0 {
+            s.slice_remaining1 -= 1;
+        }
+        s.slice_remaining1 == 0
+    })
+    .unwrap_or(false);
     if expired {
         set_need_resched();
     }
@@ -1072,6 +1110,7 @@ pub fn preempt_switch(save_frame: &mut esp_hal::xtensa_lx_rt::exception::Context
                 {
                     if core == 1 {
                         s.current1 = next;
+                        s.slice_remaining1 = QUANTUM_TICKS;
                     } else {
                         s.current = next;
                         s.slice_remaining = QUANTUM_TICKS;
@@ -1153,6 +1192,7 @@ pub fn run_secondary() -> ! {
                 t.state = TaskState::Running;
             }
             s.current1 = first;
+            s.slice_remaining1 = QUANTUM_TICKS;
             let task = s.tasks.get(&first).unwrap();
             let base = task.stack_base as u32;
             let top = (task.stack_base as usize + task.stack_size) as u32;

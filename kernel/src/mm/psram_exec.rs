@@ -65,7 +65,6 @@ extern "C" {
         fixed: u32,
     ) -> i32;
 
-    fn Cache_WriteBack_All();
     fn Cache_Invalidate_ICache_All();
     fn Cache_Suspend_DCache_Autoload() -> u32;
     fn Cache_Resume_DCache_Autoload(autoload: u32);
@@ -246,6 +245,71 @@ pub fn slot_data(idx: SlotIndex) -> *mut u8 {
     (user_data_base() + TEXT_REGION_SIZE + idx.0 * SLOT_SIZE) as *mut u8
 }
 
+/// Writes the whole data cache back with the cache frozen, so the other core
+/// cannot touch a line while it is in flight (ESP32-S3 cache write-back
+/// erratum). The register sequence mirrors ESP-IDF's
+/// `cache_writeback_items_freeze`, with addr/size 0 meaning all lines as the
+/// ROM's `Cache_WriteBack_All` passes them.
+///
+/// Interrupts must already be masked by the caller. This block makes no calls
+/// and touches no stack or cached data between freeze and unfreeze, because
+/// the frozen core itself would busy-wait on any cache access.
+#[inline(never)]
+#[link_section = ".rwtext"]
+unsafe fn dcache_writeback_all_frozen() {
+    let freeze = 0x600c_4150usize;
+    let ctrl = 0x600c_4028usize;
+    let addr = 0x600c_402cusize;
+    core::arch::asm!(
+        // Set the all-lines address/size before freezing, like the ROM path.
+        "movi {scratch}, 0",
+        "memw",
+        "s32i {scratch}, {addr}, 0",
+        "s32i {scratch}, {addr}, 4",
+        // Freeze DCache with mode=0 (a miss on the other core busy-waits).
+        "l32i {scratch}, {freeze}, 0",
+        "movi {tmp}, -3",
+        "and {scratch}, {scratch}, {tmp}",
+        "movi {tmp}, 1",
+        "or {scratch}, {scratch}, {tmp}",
+        "memw",
+        "s32i {scratch}, {freeze}, 0",
+        "movi {tmp}, 4",
+        "1:",
+        "l32i {scratch}, {freeze}, 0",
+        "memw",
+        "bnone {scratch}, {tmp}, 1b",
+        // Trigger the write-back and wait for completion.
+        "movi {tmp}, 2",
+        "l32i {scratch}, {ctrl}, 0",
+        "or {scratch}, {scratch}, {tmp}",
+        "memw",
+        "s32i {scratch}, {ctrl}, 0",
+        "movi {tmp}, 8",
+        "2:",
+        "l32i {scratch}, {ctrl}, 0",
+        "memw",
+        "bnone {scratch}, {tmp}, 2b",
+        // Unfreeze and wait until the freeze is reported done.
+        "l32i {scratch}, {freeze}, 0",
+        "movi {tmp}, -2",
+        "and {scratch}, {scratch}, {tmp}",
+        "memw",
+        "s32i {scratch}, {freeze}, 0",
+        "movi {tmp}, 4",
+        "3:",
+        "l32i {scratch}, {freeze}, 0",
+        "memw",
+        "bany {scratch}, {tmp}, 3b",
+        addr = in(reg) addr,
+        ctrl = in(reg) ctrl,
+        freeze = in(reg) freeze,
+        tmp = out(reg) _,
+        scratch = out(reg) _,
+        options(nostack),
+    );
+}
+
 /// Flushes since boot, and the longest one in microseconds.
 static SYNCS: AtomicU32 = AtomicU32::new(0);
 static SYNC_MAX_US: AtomicU32 = AtomicU32::new(0);
@@ -265,9 +329,10 @@ pub fn sync_stats() -> (u32, u32) {
 /// boot, where programs are launched while the BLE controller is interrupting
 /// constantly. ESP-IDF documents the erratum, and the mask, in
 /// `esp_rom/patches/esp_rom_cache_writeback_esp32s3.S`; it also suspends the
-/// data cache's autoload around the flush, as here. Its cache freeze guards
-/// against the other core, which this kernel does not run by default; building
-/// with `smp` would need that as well.
+/// data cache's autoload around the flush, as here. The other-core case is
+/// covered by `dcache_writeback_all_frozen` below, which freezes DCache around
+/// the write-back so a task on the AppCpu waits instead of reading a line being
+/// written back.
 #[inline(never)]
 #[link_section = ".rwtext"]
 pub fn sync_caches() {
@@ -275,7 +340,7 @@ pub fn sync_caches() {
     let start = now_us();
     unsafe {
         let autoload = Cache_Suspend_DCache_Autoload();
-        Cache_WriteBack_All();
+        dcache_writeback_all_frozen();
         Cache_Resume_DCache_Autoload(autoload);
         Cache_Invalidate_ICache_All();
     }

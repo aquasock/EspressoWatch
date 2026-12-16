@@ -810,13 +810,8 @@ fn main() -> ! {
 
     #[cfg(feature = "smp")]
     {
-        let _ = scheduler::spawn_core1(
-            "core1-worker",
-            scheduler::core_sync::worker_entry,
-            0,
-            layout::DEFAULT_STACK_SIZE,
-            PRIO_DEFAULT,
-        );
+        // The second core runs only the emulator task (pinned by affinity); no
+        // placeholder worker is spawned here.
         scheduler::core_sync::start_secondary_core(peripherals.CPU_CTRL);
     }
 
