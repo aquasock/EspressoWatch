@@ -1964,3 +1964,38 @@ The Game Boy Select and Start placement is closed on the operator's pass; the ne
 - User Test: PASS
 
 ---
+
+## 58 COMMIT Unreleased 2026-12-16T15:35:27-07:00
+
+#### Coming From:
+
+Unreleased c321961
+
+#### Purpose:
+
+Remove the Game Boy control release lag and fix the watchdog reset that fast tapping then exposed.
+
+#### Outcome:
+
+`kernel/src/drivers/touch.rs` now polls the controller on its 20 ms timeout while a finger is down, because the CST9217 has no release event and reports a lift only as an all-0xFF idle block on the next read; INT alone plus the 100 ms stale timeout held a tap 100 to 160 ms too long and made Link overshoot. The release also rejects 0x00 and 0xAB no-data blocks as contact, restoring the check the earlier rework dropped. After that change tested faster but a fast sequence of A taps froze the board, and the next boot reported `Boot reset reason: RTC Watchdog Reset`; the cause was esp-hal 0.23.1's blocking I2C `read_all_from_fifo_blocking` and `write_remaining_tx_fifo_blocking`, which spin forever when a slave acknowledges its address and supplies no data while the kernel's I2C mutex masks interrupts. esp-hal 0.23.1 is now vendored at `vendor/esp-hal` and selected through `[patch.crates-io]` in `Cargo.toml`, with both FIFO waits bounded at 10 ms and the peripheral reset on expiry; `kernel/src/drivers/touch.rs` keeps the 20 ms active polling and no-data rejection. `Cargo.lock` records the path patch, README's touch description and THIRD_PARTY.md document the vendored crate. The host suite passed 681 of 681 tests with one skip, the release build passed, and the deployed image at `0x20000` is 2,815,232 bytes with sha256 `d0919ea4f4b2e40931cc9569ad450a6ffdb30fdf308d066091ae39a6a0394b1c`; esptool reported `Hash of data verified.` and the serial console booted to the userland shell. An earlier touch-polling image from this cycle (2,816,288 bytes, sha256 `3848f57fadb62c38a3194a218a1df5e94e87daa469677044e1c2d62280f2c387`) was tested by the operator first, who found movement faster and less laggy before the rapid-A crash. No full flash backup was taken this cycle, following the operator's direction not to take one before every build; the latest remains `backups/espressowatch-2026-12-16T1403.bin`. The operator tested the final build on the watch and reported `pass. works good`. Reference records DEV-014 and API-025 were added or revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry fifty-eight of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Touch release latency and the I2C watchdog reset are closed on the operator's pass; the next deferred work remains saving cartridge memory to the SD card, which needs a plan and approval first. Remaining open work is holding off espfs compaction while a game runs, the clock ladder edge parked by the operator, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items; sound is not output, and frames are not synchronised to the panel's tearing-effect line on GPIO 6.
+
+#### Files Modified:
+
+- Cargo.lock
+- Cargo.toml
+- README.md
+- THIRD_PARTY.md
+- kernel/src/drivers/touch.rs
+- vendor/esp-hal/
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

@@ -70,6 +70,13 @@ vendored Wi-Fi/BLE blobs are distributed by Espressif under `MIT OR Apache-2.0`.
 The blobs themselves are prebuilt binaries linked into the image and are not
 modified by this project.
 
+`esp-hal` 0.23.1 has a locally patched copy at `vendor/esp-hal` (MIT OR
+Apache-2.0, see the crate's `Cargo.toml`), selected with `[patch.crates-io]`.
+Its only change bounds the blocking I2C RX- and TX-FIFO waits in
+`src/i2c/master/mod.rs` at 10 ms and resets the peripheral on expiry; upstream
+loops forever when a slave acknowledges its address and then supplies no bytes,
+which froze the board with interrupts masked until the RTC watchdog fired.
+
 ## smoltcp
 
 The TCP/IP stack is `smoltcp`, dual-licensed `0BSD` / `MIT` / `Apache-2.0` at the

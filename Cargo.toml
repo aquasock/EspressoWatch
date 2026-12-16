@@ -33,3 +33,4 @@ overflow-checks = false
 [patch.crates-io]
 vt100 = { path = "vendor/vt100" }
 xtensa-lx-rt = { path = "vendor/xtensa-lx-rt" }
+esp-hal = { path = "vendor/esp-hal" }

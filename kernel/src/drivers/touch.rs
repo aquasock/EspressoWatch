@@ -334,7 +334,10 @@ pub fn service() {
 
     let idle_block = b.iter().all(|&v| v == 0xFF);
     let fingers = b[5] & 0x7F;
-    let valid = !idle_block && b[0] != ACK_BYTE && b[6] == ACK_BYTE;
+    // 0xAB is the acknowledged-read marker and 0x00 means the part handed
+    // nothing over; neither carries a finger count even if b[6] happens to
+    // still hold 0xAB, so neither may keep a down gesture alive.
+    let valid = !idle_block && b[0] != ACK_BYTE && b[0] != 0x00 && b[6] == ACK_BYTE;
     let contact = valid && fingers >= 1 && fingers <= MAX_FINGERS;
     let press = contact && b[0] == EVENT_DOWN;
 
@@ -394,35 +397,21 @@ pub fn service() {
     }
 }
 
-/// Releases a press whose reports have stopped, without touching the bus.
-///
-/// The controller never sends a release event and NACKs reads with nothing to
-/// report, so when INT is quiet there is nothing to read; the release is timed
-/// from the last press report. Skipping the NACK read also keeps the I2C driver
-/// quiet between reports while a finger is held.
-fn release_if_stale() {
-    let now = crate::arch::xtensa::timer::uptime_ms();
-    let mut st = STATE.lock();
-    if st.tap.is_down() && now.wrapping_sub(st.last_ms) >= RELEASE_MS {
-        st.tap.release();
-        st.releases = st.releases.saturating_add(1);
-    }
-}
-
 /// Poll task. A falling edge on INT wakes it immediately through the GPIO
-/// interrupt; the 20 ms/50 ms timeout is the polling fallback TinyDesk also
-/// keeps. INT still gates the bus read: the controller NACKs when it has
-/// nothing to hand over, and repeated idle reads are what wedged esp-hal's
+/// interrupt. While a finger is down the task also reads on its 20 ms timeout:
+/// the controller has no release event and reports a lifted finger only as an
+/// all-0xFF idle block on the next read, so waiting for INT or a stale timeout
+/// holds a press 100-160 ms too long (TinyDesk's Zelda overworld overshoot).
+/// At rest reads stay gated on INT, because repeated idle NACKs wedge esp-hal's
 /// blocking I2C driver.
 pub fn task(_arg: usize) {
     loop {
         let seen = crate::scheduler::event_generation(crate::scheduler::EVENT_TOUCH);
         let irq = IRQ_PENDING.swap(false, Ordering::AcqRel);
         let asserted = crate::drivers::gpio::read(INT_PIN).map(|v| !v).unwrap_or(false);
-        if irq || asserted {
+        let down = STATE.lock().tap.is_down();
+        if irq || asserted || down {
             service();
-        } else if STATE.lock().tap.is_down() {
-            release_if_stale();
         }
         // Accepted presses are dispatched immediately so a margin button does
         // not wait for the panel task's next poll, and the haptic click lands
