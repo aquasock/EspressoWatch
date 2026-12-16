@@ -25,6 +25,41 @@ const BLE_HCI_STATUS: u32 = 17;
 const BLE_FORGET: u32 = 18;
 const BLE_ADVERTISE_SYNC_DIAG: u32 = 0xD1A6; // DIAGNÓSTICO temporal (experimento de pila)
 
+#[repr(C)]
+struct BleTextReq {
+    buf: usize,
+    len: usize,
+}
+
+/// Fetches a variable-length status block through the ioctl's user buffer.
+///
+/// The kernel still prints to the serial console when the argument is zero;
+/// naming a buffer makes the command work on SSH and the panel too, where the
+/// serial console is not the session the user is reading.
+fn show_text(fd: i32, cmd: u32, what: &str) -> i32 {
+    let mut buf = [0u8; 4096];
+    let req = BleTextReq {
+        buf: buf.as_mut_ptr() as usize,
+        len: buf.len(),
+    };
+    let rc = ioctl(fd, cmd, &req as *const BleTextReq as usize);
+    if rc < 0 {
+        println!("ble {}: failed ({})", what, rc);
+        return 1;
+    }
+    let total = rc as usize;
+    let n = total.min(buf.len());
+    if n > 0 {
+        if let Ok(s) = core::str::from_utf8(&buf[..n]) {
+            print!("{}", s);
+        }
+    }
+    if total > buf.len() {
+        println!("ble {}: output truncated ({} > {} bytes)", what, total, buf.len());
+    }
+    0
+}
+
 /// ble(1): `ble status` (lee `/dev/ble0`, D-3) o `ble advertise` (ioctl → anuncia como
 /// 'EspressoOS'). Las acciones por ioctl, el estado por read.
 #[no_mangle]
@@ -225,14 +260,8 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             if rc < 0 { println!("ble unwatch: failed ({})", rc); 1 }
             else { println!("BLE: watch stopped"); 0 }
         }
-        "att" => {
-            ioctl(fd, BLE_ATT_STATUS, 0);
-            0
-        }
-        "hci" => {
-            ioctl(fd, BLE_HCI_STATUS, 0);
-            0
-        }
+        "att" => show_text(fd, BLE_ATT_STATUS, "att"),
+        "hci" => show_text(fd, BLE_HCI_STATUS, "hci"),
         "forget" => {
             // Queued, not done: the erase runs in the net task, so the console
             // line from `[ble] forget:` is what reports whether it worked. The
@@ -248,10 +277,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
                 0
             }
         }
-        "panel" => {
-            ioctl(fd, BLE_PANEL_STATUS, 0);
-            0
-        }
+        "panel" => show_text(fd, BLE_PANEL_STATUS, "panel"),
         "keys" => {
             // Drain and print whatever has been decoded, then stop.
             let mut n = 0;
@@ -271,10 +297,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             }
             0
         }
-        "seen" => {
-            ioctl(fd, BLE_SEEN, 0);
-            0
-        }
+        "seen" => show_text(fd, BLE_SEEN, "seen"),
         "pending" => {
             let rc = ioctl(fd, BLE_HCI_PENDING, 0);
             println!("hci pending: {}", if rc > 0 { "yes" } else { "no" });

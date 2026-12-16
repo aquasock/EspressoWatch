@@ -208,6 +208,37 @@ pub const BLE_FORGET: u32 = 18;
 #[cfg(feature = "diag-ble-sync")]
 pub const BLE_ADVERTISE_SYNC_DIAG: u32 = 0xD1A6;
 
+#[repr(C)]
+struct BleTextReq {
+    buf: usize,
+    len: usize,
+}
+
+/// Hands a rendered status block to the ioctl caller.
+///
+/// An ioctl returns one word, so variable-length text cannot come back in the
+/// return value. The caller passes a `BleTextReq` naming a user buffer; a zero
+/// argument keeps the old console-print behavior for callers that only have the
+/// serial console. The return value is the full text length, so a buffer that
+/// was too small is detectable rather than silently cutting the text.
+fn emit_text(arg: usize, text: alloc::string::String) -> KResult<usize> {
+    let total = text.len();
+    if arg == 0 {
+        esp_println::print!("{}", text);
+        return Ok(total);
+    }
+    crate::syscall::handler::validate_user(arg, core::mem::size_of::<BleTextReq>())?;
+    let req = unsafe { &*(arg as *const BleTextReq) };
+    if req.len > 0 {
+        crate::syscall::handler::validate_user(req.buf, req.len)?;
+        let n = core::cmp::min(total, req.len);
+        unsafe {
+            core::ptr::copy_nonoverlapping(text.as_ptr(), req.buf as *mut u8, n);
+        }
+    }
+    Ok(total)
+}
+
 struct BleDevice;
 
 impl crate::vfs::devfs::Device for BleDevice {
@@ -254,18 +285,9 @@ impl crate::vfs::devfs::Device for BleDevice {
             BLE_HCI_PENDING => Ok(crate::drivers::ble_hci::hci_data_pending() as usize),
             BLE_HCI_DRAIN => Ok(crate::drivers::ble_hci::drain_all()),
             BLE_SCAN_STEP => Ok(crate::drivers::ble_hci::step_number()),
-            BLE_ATT_STATUS => {
-                esp_println::print!("{}", crate::drivers::att::render());
-                Ok(0)
-            }
-            BLE_PANEL_STATUS => {
-                esp_println::print!("{}", crate::drivers::panelterm::render());
-                Ok(0)
-            }
-            BLE_HCI_STATUS => {
-                esp_println::print!("{}", crate::drivers::ble_hci::render());
-                Ok(0)
-            }
+            BLE_ATT_STATUS => emit_text(arg, crate::drivers::att::render()),
+            BLE_PANEL_STATUS => emit_text(arg, crate::drivers::panelterm::render()),
+            BLE_HCI_STATUS => emit_text(arg, crate::drivers::ble_hci::render()),
             BLE_FORGET => {
                 crate::drivers::ble_hci::request_forget();
                 Ok(0)
@@ -300,12 +322,7 @@ impl crate::vfs::devfs::Device for BleDevice {
                 crate::drivers::ble_hci::watch_stop()?;
                 Ok(0)
             }
-            BLE_SEEN => {
-                // Rendered to the console rather than returned through ioctl:
-                // it is a list, and the ioctl ABI returns one word.
-                esp_println::print!("{}", crate::drivers::ble_hci::render_seen());
-                Ok(0)
-            }
+            BLE_SEEN => emit_text(arg, crate::drivers::ble_hci::render_seen()),
             BLE_CONNECT_INDEX => {
                 // Index into the seen list, not a packed address: six bytes do
                 // not fit the usize an ioctl returns on a 32-bit target.

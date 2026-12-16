@@ -961,3 +961,35 @@ Timezone display in the status strip is closed on the operator's pass. Remaining
 - User Test: PASS
 
 ---
+
+## 30 COMMIT Unreleased 2026-12-15T18:43:39-07:00
+
+#### Coming From:
+
+Unreleased 1d82ab8
+
+#### Purpose:
+
+Make the BLE diagnostic counters readable over SSH and the panel instead of printing them only to the serial console.
+
+#### Outcome:
+
+`kernel/src/drivers/ble.rs` now passes a `BleTextReq { buf, len }` request to the `BLE_ATT_STATUS` (14), `BLE_PANEL_STATUS` (16), `BLE_HCI_STATUS` (17) and `BLE_SEEN` (10) ioctls, validates the request and buffer against the caller's user region, copies the rendered text into that buffer, and returns the full text length so truncation is detectable; a zero argument still prints to the serial console as before so existing callers keep working. `userland/apps/src/bin/ble.rs` gained `show_text`, which passes a 4096-byte user buffer and prints the returned text for `ble att`, `ble hci`, `ble panel` and `ble seen`, and reports truncation if a block ever exceeds the buffer. On this watch all four commands were run over SSH and returned their full output, including the panel screen block, without the serial console. The host suite passed 661 of 661 tests with one existing skip, the release build passed, and the image (2,928,656 bytes, sha256 `2f67769ab337fd65fa2918e8ae6d9a722ac0fc3d20c7875b878dac09d3ef6bbe`) was flashed at `0x20000` with its hash verified; the operator reported `looks good. pass`. README was updated for the ioctl buffer behavior and the `ble` command, and DEV-010 was revised for the user-buffer path. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry thirty with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The console-only BLE counters item is closed on the operator's pass. Remaining open work is the clock ladder edge parked by the operator, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/ble.rs
+- userland/apps/src/bin/ble.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
