@@ -1413,3 +1413,37 @@ Continue toward 60 fps with the core as the dominant cost at about 22 ms/frame a
 - User Test: PASS
 
 ---
+
+## 43 COMMIT Unreleased 2026-12-15T22:43:27-07:00
+
+#### Coming From:
+
+Unreleased d9eb6f8
+
+#### Purpose:
+
+Close the host-side performance gap between the Rust gnuboy port and C gnuboy and land the parts that transfer to the watch.
+
+#### Outcome:
+
+The host benchmark (`vendor/gnuboy/examples/host_bench.rs`) now times a clean run without hashing inside the loop and runs the frame hash in a separate `verify` pass that prints the same sum and hash pair as the C reference harness, using the watch build's LTO and single-codegen-unit profile; over 900 Zelda DX frames both still report sum=44277473 hash=d38289627f8c4bc6. On the host at 1500 frames draw fell from 89.7 to 79.4 us/frame (-11.5 percent) against 82.5 for C at -O2, so the Rust core is now about 3.8 percent faster on full frames, and nodraw fell from 64.1 to 53.6 us/frame against 52.1 for C. The watch-visible gains come from `lib.rs` and `cpu.rs` moving the eight 8-bit registers into an `r8` array in operand-encoding order so indexed access is a plain load instead of two match jump tables, and from `hw.rs` adding `read_io`/`write_io` fast paths for the 0xFF00 page so LDH bypasses the page map and region switch, with `hw_write` splitting its register switch into `hw_write_reg`. Two experiments were measured and discarded: packing registers into 16-bit pairs was about 2 percent slower, and an inline fast path for `lcd_emulate` was about 3 percent slower. The release build passed with `gbc` compacted to 35,520 bytes, `.text` 31,187 bytes of the 32 KB slot, image 2,807,552 bytes, sha256 `a94b7c9c3ba80bab88cf5e511245a5e5dcb0fe9cfb4a3c1830065f2e7f6629f9`, flashed at `0x20000`; the host suite passed 661 of 661 tests with one skip. On the watch, 120 Zelda DX frames reported 2.37 to 2.42 s emulation, 0.95 to 1.02 s present and 9.5 to 13.3 ms touch in 3.39 to 3.41 s total, i.e. 19.8 to 20.2 ms emulation and 7.9 to 8.5 ms present per frame, about 28.4 ms per frame and 35 fps end to end against the prior 30.4 ms. The operator tested the build on the watch and reported `pass`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry forty-three with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Continue toward 60 fps with emulation at about 20 ms/frame and present at about 8 ms: profile the remaining interpreter and PPU cost on the watch, check the PPU scanline renderer since rendering accounts for most of the draw/nodraw difference, and look at present's 3.4 ms above the 4.6 ms QSPI wire time. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- vendor/gnuboy/examples/host_bench.rs
+- vendor/gnuboy/src/cpu.rs
+- vendor/gnuboy/src/hw.rs
+- vendor/gnuboy/src/lib.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

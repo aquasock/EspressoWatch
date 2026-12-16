@@ -403,6 +403,22 @@ impl Gnuboy {
     }
 
     pub(crate) fn hw_write(&mut self, a: u16, b: u8) {
+        // The high I/O page is the common unmapped write; route it before the
+        // region switch so LDH writes skip the memory-map dispatch.
+        if a >= 0xFF00 {
+            if a >= 0xFF80 {
+                if a <= 0xFFFE {
+                    self.ioregs[(a & 0xFF) as usize] = b;
+                } else {
+                    self.hw_write_reg(a, b);
+                }
+            } else if a >= 0xFF10 && a <= 0xFF3F {
+                self.sound_write((a & 0xFF) as u8, b);
+            } else {
+                self.hw_write_reg(a, b);
+            }
+            return;
+        }
         match a & 0xE000 {
             0x0000 | 0x2000 | 0x4000 | 0x6000 => self.mbc_write(a, b),
             0x8000 => {
@@ -436,22 +452,22 @@ impl Gnuboy {
                 self.wram[idx] = b;
             }
             _ => {
-                // 0xE000..0xFFFF
+                // 0xE000..0xFEFF (the 0xFF00 page is handled above)
                 if a < 0xFE00 {
                     let bank = ((a >> 12) & 1) as usize;
                     let idx = bank * 0x1000 + (a as usize & 0x0FFF);
                     self.wram[idx] = b;
-                } else if (a & 0xFF00) == 0xFE00 {
-                    if a < 0xFEA0 {
-                        self.oam[(a & 0xFF) as usize] = b;
-                    }
-                } else if a >= 0xFF10 && a <= 0xFF3F {
-                    self.sound_write((a & 0xFF) as u8, b);
-                } else if a >= 0xFF80 && a <= 0xFFFE {
-                    self.ioregs[(a & 0xFF) as usize] = b;
-                } else {
-                    let r = (a & 0xFF) as usize;
-                    match r {
+                } else if (a & 0xFF00) == 0xFE00 && a < 0xFEA0 {
+                    self.oam[(a & 0xFF) as usize] = b;
+                }
+            }
+        }
+    }
+
+    fn hw_write_reg(&mut self, a: u16, b: u8) {
+        {
+            let r = (a & 0xFF) as usize;
+            match r {
                         RI_P1 => {
                             self.ioregs[r] = b;
                             self.pad_refresh();
@@ -553,10 +569,40 @@ impl Gnuboy {
                     }
                 }
             }
+
+    /// Reads an I/O register by its low byte without going through the page
+    /// map or the region switch; the LDH instructions always address 0xFF00+.
+    #[inline(always)]
+    pub(crate) fn read_io(&mut self, reg: u8) -> u8 {
+        if reg >= 0x10 && reg <= 0x3F {
+            self.sound_emulate();
+        }
+        self.ioregs[reg as usize]
+    }
+
+    /// Writes an I/O register by its low byte, keeping the register side
+    /// effects of `hw_write` while bypassing the page map.
+    #[inline(always)]
+    pub(crate) fn write_io(&mut self, reg: u8, b: u8) {
+        if reg >= 0x10 && reg <= 0x3F {
+            self.sound_write(reg, b);
+        } else if reg >= 0x80 && reg < 0xFF {
+            self.ioregs[reg as usize] = b;
+        } else {
+            self.hw_write_reg(0xFF00 | reg as u16, b);
         }
     }
 
     pub(crate) fn hw_read(&mut self, a: u16) -> u8 {
+        // The high I/O page is the common unmapped read (LDH instructions); it
+        // is all ioregs except the sound-register side effect, so handle it
+        // before the region switch.
+        if a >= 0xFF00 {
+            if a >= 0xFF10 && a <= 0xFF3F {
+                self.sound_emulate();
+            }
+            return self.ioregs[(a & 0xFF) as usize];
+        }
         match a & 0xE000 {
             0x0000 | 0x2000 => self.rom[(a & 0x3FFF) as usize],
             0x4000 | 0x6000 => {
@@ -599,10 +645,7 @@ impl Gnuboy {
                         0xFF
                     };
                 }
-                if a >= 0xFF10 && a <= 0xFF3F {
-                    self.sound_emulate();
-                }
-                self.ioregs[(a & 0xFF) as usize]
+                0xFF
             }
         }
     }

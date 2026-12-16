@@ -46,18 +46,11 @@ impl Gnuboy {
 
         self.cpu.pc = 0x0100;
         self.cpu.sp = 0xFFFE;
-        if self.is_cgb() {
-            self.cpu.a = 0x11;
-        } else {
-            self.cpu.a = 0x01;
-        }
-        self.cpu.f = 0xB0;
-        self.cpu.b = 0x00;
-        self.cpu.c = 0x13;
-        self.cpu.d = 0x00;
-        self.cpu.e = 0xD8;
-        self.cpu.h = 0x01;
-        self.cpu.l = 0x4D;
+        self.cpu.r8 = [
+            0x00, 0x13, 0x00, 0xD8, 0x01, 0x4D, 0x00,
+            if self.is_cgb() { 0x11 } else { 0x01 },
+        ];
+        self.cpu.set_f(0xB0);
     }
 
     #[inline(always)]
@@ -84,42 +77,28 @@ impl Gnuboy {
 
     #[inline(always)]
     fn get_r8(&mut self, idx: u8) -> u8 {
-        match idx {
-            0 => self.cpu.b,
-            1 => self.cpu.c,
-            2 => self.cpu.d,
-            3 => self.cpu.e,
-            4 => self.cpu.h,
-            5 => self.cpu.l,
-            6 => {
-                let hl = self.cpu.hl();
-                self.readb(hl)
-            }
-            _ => self.cpu.a,
+        if idx == 6 {
+            let hl = self.cpu.hl();
+            self.readb(hl)
+        } else {
+            self.cpu.r8[idx as usize]
         }
     }
 
     #[inline(always)]
     fn set_r8(&mut self, idx: u8, v: u8) {
-        match idx {
-            0 => self.cpu.b = v,
-            1 => self.cpu.c = v,
-            2 => self.cpu.d = v,
-            3 => self.cpu.e = v,
-            4 => self.cpu.h = v,
-            5 => self.cpu.l = v,
-            6 => {
-                let hl = self.cpu.hl();
-                self.writeb(hl, v);
-            }
-            _ => self.cpu.a = v,
+        if idx == 6 {
+            let hl = self.cpu.hl();
+            self.writeb(hl, v);
+        } else {
+            self.cpu.r8[idx as usize] = v;
         }
     }
 
     #[inline(always)]
     fn alu(&mut self, kind: u8, n: u8) {
-        let a = self.cpu.a;
-        let f = self.cpu.f;
+        let a = self.cpu.a();
+        let f = self.cpu.f();
         match kind {
             0 | 1 => {
                 // ADD / ADC
@@ -127,10 +106,10 @@ impl Gnuboy {
                 let sum = a as u16 + n as u16 + carry;
                 let lo = sum as u8;
                 let hb = (sum >> 8) as u8;
-                self.cpu.a = lo;
-                self.cpu.f = zflag(lo)
+                self.cpu.set_a(lo);
+                self.cpu.set_f(zflag(lo)
                     | (FH & ((a ^ n ^ lo) << 1))
-                    | ((hb << 4) & FC);
+                    | ((hb << 4) & FC));
             }
             2 | 3 | 7 => {
                 // SUB / SBC / CP
@@ -139,25 +118,25 @@ impl Gnuboy {
                 let lo = acc as u8;
                 let hb = (acc >> 8) as u8;
                 let neg = (hb as i8).wrapping_neg() as u8;
-                self.cpu.f = FN
+                self.cpu.set_f(FN
                     | zflag(lo)
                     | (FH & ((a ^ n ^ lo) << 1))
-                    | neg.wrapping_shl(4);
+                    | neg.wrapping_shl(4));
                 if kind == 2 {
-                    self.cpu.a = lo;
+                    self.cpu.set_a(lo);
                 }
             }
             4 => {
-                self.cpu.a &= n;
-                self.cpu.f = zflag(self.cpu.a) | FH;
+                self.cpu.set_a(self.cpu.a() & (n));
+                self.cpu.set_f(zflag(self.cpu.a()) | FH);
             }
             5 => {
-                self.cpu.a ^= n;
-                self.cpu.f = zflag(self.cpu.a);
+                self.cpu.set_a(self.cpu.a() ^ (n));
+                self.cpu.set_f(zflag(self.cpu.a()));
             }
             6 => {
-                self.cpu.a |= n;
-                self.cpu.f = zflag(self.cpu.a);
+                self.cpu.set_a(self.cpu.a() | (n));
+                self.cpu.set_f(zflag(self.cpu.a()));
             }
             _ => {}
         }
@@ -206,7 +185,7 @@ impl Gnuboy {
         let hl = self.cpu.hl();
         let mut val = if is_hl { self.readb(hl) } else { self.get_r8(idx) };
         let which = op >> 3;
-        let mut f = self.cpu.f;
+        let mut f = self.cpu.f();
 
         match which {
             0x00 => {
@@ -257,7 +236,7 @@ impl Gnuboy {
             0x08..=0x0F => {
                 let bit = which & 7;
                 f = (f & FC) | zflag(val & (1 << bit)) | FH;
-                self.cpu.f = f;
+                self.cpu.set_f(f);
                 return 2 | is_hl as i32;
             }
             0x10..=0x17 => {
@@ -276,7 +255,7 @@ impl Gnuboy {
             4
         } else {
             self.set_r8(idx, val);
-            self.cpu.f = f;
+            self.cpu.set_f(f);
             2
         }
     }
@@ -369,45 +348,49 @@ impl Gnuboy {
 
                     // LD (BC/DE),A and LD A,(BC/DE)
                     0x02 => {
-                        let a = self.cpu.a;
+                        let a = self.cpu.a();
                         let bc = self.cpu.bc();
                         self.writeb(bc, a);
                     }
                     0x0A => {
                         let bc = self.cpu.bc();
-                        self.cpu.a = self.readb(bc);
+                        let v = self.readb(bc);
+                        self.cpu.set_a(v);
                     }
                     0x12 => {
-                        let a = self.cpu.a;
+                        let a = self.cpu.a();
                         let de = self.cpu.de();
                         self.writeb(de, a);
                     }
                     0x1A => {
                         let de = self.cpu.de();
-                        self.cpu.a = self.readb(de);
+                        let v = self.readb(de);
+                        self.cpu.set_a(v);
                     }
 
                     // LDI/LDD
                     0x22 => {
                         let hl = self.cpu.hl();
-                        let a = self.cpu.a;
+                        let a = self.cpu.a();
                         self.writeb(hl, a);
                         self.cpu.set_hl(hl.wrapping_add(1));
                     }
                     0x2A => {
                         let hl = self.cpu.hl();
-                        self.cpu.a = self.readb(hl);
+                        let v = self.readb(hl);
+                        self.cpu.set_a(v);
                         self.cpu.set_hl(hl.wrapping_add(1));
                     }
                     0x32 => {
                         let hl = self.cpu.hl();
-                        let a = self.cpu.a;
+                        let a = self.cpu.a();
                         self.writeb(hl, a);
                         self.cpu.set_hl(hl.wrapping_sub(1));
                     }
                     0x3A => {
                         let hl = self.cpu.hl();
-                        self.cpu.a = self.readb(hl);
+                        let v = self.readb(hl);
+                        self.cpu.set_a(v);
                         self.cpu.set_hl(hl.wrapping_sub(1));
                     }
 
@@ -421,33 +404,36 @@ impl Gnuboy {
                     0xEA => {
                         let addr = self.readw(self.cpu.pc);
                         self.cpu.pc = self.cpu.pc.wrapping_add(2);
-                        let a = self.cpu.a;
+                        let a = self.cpu.a();
                         self.writeb(addr, a);
                     }
                     0xFA => {
                         let addr = self.readw(self.cpu.pc);
                         self.cpu.pc = self.cpu.pc.wrapping_add(2);
-                        self.cpu.a = self.readb(addr);
+                        let v = self.readb(addr);
+                        self.cpu.set_a(v);
                     }
 
                     // LDH
                     0xE0 => {
-                        let n = self.fetch() as u16;
-                        let a = self.cpu.a;
-                        self.writeb(0xFF00 + n, a);
+                        let n = self.fetch();
+                        let a = self.cpu.a();
+                        self.write_io(n, a);
                     }
                     0xE2 => {
-                        let c = self.cpu.c as u16;
-                        let a = self.cpu.a;
-                        self.writeb(0xFF00 + c, a);
+                        let c = self.cpu.c();
+                        let a = self.cpu.a();
+                        self.write_io(c, a);
                     }
                     0xF0 => {
-                        let n = self.fetch() as u16;
-                        self.cpu.a = self.readb(0xFF00 + n);
+                        let n = self.fetch();
+                        let v = self.read_io(n);
+                        self.cpu.set_a(v);
                     }
                     0xF2 => {
-                        let c = self.cpu.c as u16;
-                        self.cpu.a = self.readb(0xFF00 + c);
+                        let c = self.cpu.c();
+                        let v = self.read_io(c);
+                        self.cpu.set_a(v);
                     }
 
                     // LD HL,SP+imm
@@ -455,14 +441,14 @@ impl Gnuboy {
                         let b = self.fetch();
                         let sp = self.cpu.sp;
                         let temp = sp as i32 + (b as i8) as i32;
-                        let mut f = self.cpu.f & !(FZ | FN | FH | FC);
+                        let mut f = self.cpu.f() & !(FZ | FN | FH | FC);
                         if ((sp ^ b as u16 ^ temp as u16) & 0x10) != 0 {
                             f |= FH;
                         }
                         if (sp & 0xff) + (b as u16) > 0xff {
                             f |= FC;
                         }
-                        self.cpu.f = f;
+                        self.cpu.set_f(f);
                         self.cpu.set_hl(temp as u16);
                     }
                     0xF9 => {
@@ -548,14 +534,14 @@ impl Gnuboy {
                             _ => self.cpu.sp,
                         };
                         let temp = hl as u32 + n as u32;
-                        let mut f = self.cpu.f & FZ;
+                        let mut f = self.cpu.f() & FZ;
                         if (0xFFFFu32 - n as u32) < hl as u32 {
                             f |= FC;
                         }
                         if (hl & 0xFFF) + (n & 0xFFF) > 0xFFF {
                             f |= FH;
                         }
-                        self.cpu.f = f;
+                        self.cpu.set_f(f);
                         self.cpu.set_hl(temp as u16);
                     }
 
@@ -563,17 +549,17 @@ impl Gnuboy {
                     0x04 | 0x0C | 0x14 | 0x1C | 0x24 | 0x2C | 0x3C => {
                         let idx = (op >> 3) & 7;
                         let v = self.get_r8(idx).wrapping_add(1);
-                        self.cpu.f = (self.cpu.f & 0x1F)
+                        self.cpu.set_f((self.cpu.f() & 0x1F)
                             | zflag(v)
-                            | if (v & 0x0F) == 0 { FH } else { 0 };
+                            | if (v & 0x0F) == 0 { FH } else { 0 });
                         self.set_r8(idx, v);
                     }
                     0x34 => {
                         let hl = self.cpu.hl();
                         let v = self.readb(hl).wrapping_add(1);
-                        self.cpu.f = (self.cpu.f & 0x1F)
+                        self.cpu.set_f((self.cpu.f() & 0x1F)
                             | zflag(v)
-                            | if (v & 0x0F) == 0 { FH } else { 0 };
+                            | if (v & 0x0F) == 0 { FH } else { 0 });
                         self.writeb(hl, v);
                     }
 
@@ -581,19 +567,19 @@ impl Gnuboy {
                     0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x3D => {
                         let idx = (op >> 3) & 7;
                         let v = self.get_r8(idx).wrapping_sub(1);
-                        self.cpu.f = (self.cpu.f & 0x1F)
+                        self.cpu.set_f((self.cpu.f() & 0x1F)
                             | FN
                             | zflag(v)
-                            | if (v & 0x0F) == 0x0F { FH } else { 0 };
+                            | if (v & 0x0F) == 0x0F { FH } else { 0 });
                         self.set_r8(idx, v);
                     }
                     0x35 => {
                         let hl = self.cpu.hl();
                         let v = self.readb(hl).wrapping_sub(1);
-                        self.cpu.f = (self.cpu.f & 0x1F)
+                        self.cpu.set_f((self.cpu.f() & 0x1F)
                             | FN
                             | zflag(v)
-                            | if (v & 0x0F) == 0x0F { FH } else { 0 };
+                            | if (v & 0x0F) == 0x0F { FH } else { 0 });
                         self.writeb(hl, v);
                     }
 
@@ -631,36 +617,36 @@ impl Gnuboy {
 
                     // Rotates on A
                     0x07 => {
-                        let a = self.cpu.a;
+                        let a = self.cpu.a();
                         let v = (a >> 7) | a.wrapping_shl(1);
-                        self.cpu.a = v;
-                        self.cpu.f = (v & 1) << 4;
+                        self.cpu.set_a(v);
+                        self.cpu.set_f((v & 1) << 4);
                     }
                     0x0F => {
-                        let a = self.cpu.a;
+                        let a = self.cpu.a();
                         let v = a.wrapping_shl(7) | (a >> 1);
-                        self.cpu.a = v;
-                        self.cpu.f = (v & 0x80) >> 3;
+                        self.cpu.set_a(v);
+                        self.cpu.set_f((v & 0x80) >> 3);
                     }
                     0x17 => {
-                        let a = self.cpu.a;
+                        let a = self.cpu.a();
                         let b = (a & 0x80) >> 3;
-                        let v = a.wrapping_shl(1) | ((self.cpu.f & FC) >> 4);
-                        self.cpu.a = v;
-                        self.cpu.f = b;
+                        let v = a.wrapping_shl(1) | ((self.cpu.f() & FC) >> 4);
+                        self.cpu.set_a(v);
+                        self.cpu.set_f(b);
                     }
                     0x1F => {
-                        let a = self.cpu.a;
+                        let a = self.cpu.a();
                         let b = (a & 0x01) << 4;
-                        let v = (a >> 1) | ((self.cpu.f & FC) << 3);
-                        self.cpu.a = v;
-                        self.cpu.f = b;
+                        let v = (a >> 1) | ((self.cpu.f() & FC) << 3);
+                        self.cpu.set_a(v);
+                        self.cpu.set_f(b);
                     }
 
                     0x27 => {
                         // DAA
-                        let mut temp = self.cpu.a as i32;
-                        let mut f = self.cpu.f;
+                        let mut temp = self.cpu.a() as i32;
+                        let mut f = self.cpu.f();
                         if (f & FN) != 0 {
                             if (f & FH) != 0 {
                                 temp = (temp - 6) & 0xff;
@@ -676,7 +662,7 @@ impl Gnuboy {
                                 temp += 0x60;
                             }
                         }
-                        self.cpu.a = temp as u8;
+                        self.cpu.set_a(temp as u8);
                         f &= !(FH | FZ);
                         if (temp & 0x100) != 0 {
                             f |= FC;
@@ -684,18 +670,18 @@ impl Gnuboy {
                         if (temp & 0xff) == 0 {
                             f |= FZ;
                         }
-                        self.cpu.f = f;
+                        self.cpu.set_f(f);
                     }
 
                     0x2F => {
-                        self.cpu.a = !self.cpu.a;
-                        self.cpu.f |= FH | FN;
+                        self.cpu.set_a(!self.cpu.a());
+                        self.cpu.set_f(self.cpu.f() | (FH | FN));
                     }
                     0x37 => {
-                        self.cpu.f = (self.cpu.f & FZ) | FC;
+                        self.cpu.set_f((self.cpu.f() & FZ) | FC);
                     }
                     0x3F => {
-                        self.cpu.f = (self.cpu.f & (FZ | FC)) ^ FC;
+                        self.cpu.set_f((self.cpu.f() & (FZ | FC)) ^ FC);
                     }
 
                     0x18 => {
@@ -704,10 +690,10 @@ impl Gnuboy {
                     }
                     0x20 | 0x28 | 0x30 | 0x38 => {
                         let cond = match op {
-                            0x20 => (self.cpu.f & FZ) == 0,
-                            0x28 => (self.cpu.f & FZ) != 0,
-                            0x30 => (self.cpu.f & FC) == 0,
-                            _ => (self.cpu.f & FC) != 0,
+                            0x20 => (self.cpu.f() & FZ) == 0,
+                            0x28 => (self.cpu.f() & FZ) != 0,
+                            0x30 => (self.cpu.f() & FC) == 0,
+                            _ => (self.cpu.f() & FC) != 0,
                         };
                         if cond {
                             let off = self.fetch() as i8 as i32;
@@ -724,10 +710,10 @@ impl Gnuboy {
                     }
                     0xC2 | 0xCA | 0xD2 | 0xDA => {
                         let cond = match op {
-                            0xC2 => (self.cpu.f & FZ) == 0,
-                            0xCA => (self.cpu.f & FZ) != 0,
-                            0xD2 => (self.cpu.f & FC) == 0,
-                            _ => (self.cpu.f & FC) != 0,
+                            0xC2 => (self.cpu.f() & FZ) == 0,
+                            0xCA => (self.cpu.f() & FZ) != 0,
+                            0xD2 => (self.cpu.f() & FC) == 0,
+                            _ => (self.cpu.f() & FC) != 0,
                         };
                         if cond {
                             let addr = self.readw(self.cpu.pc);
@@ -748,10 +734,10 @@ impl Gnuboy {
                     }
                     0xC0 | 0xC8 | 0xD0 | 0xD8 => {
                         let cond = match op {
-                            0xC0 => (self.cpu.f & FZ) == 0,
-                            0xC8 => (self.cpu.f & FZ) != 0,
-                            0xD0 => (self.cpu.f & FC) == 0,
-                            _ => (self.cpu.f & FC) != 0,
+                            0xC0 => (self.cpu.f() & FZ) == 0,
+                            0xC8 => (self.cpu.f() & FZ) != 0,
+                            0xD0 => (self.cpu.f() & FC) == 0,
+                            _ => (self.cpu.f() & FC) != 0,
                         };
                         if cond {
                             let pc = self.pop();
@@ -775,10 +761,10 @@ impl Gnuboy {
                     }
                     0xC4 | 0xCC | 0xD4 | 0xDC => {
                         let cond = match op {
-                            0xC4 => (self.cpu.f & FZ) == 0,
-                            0xCC => (self.cpu.f & FZ) != 0,
-                            0xD4 => (self.cpu.f & FC) == 0,
-                            _ => (self.cpu.f & FC) != 0,
+                            0xC4 => (self.cpu.f() & FZ) == 0,
+                            0xCC => (self.cpu.f() & FZ) != 0,
+                            0xD4 => (self.cpu.f() & FC) == 0,
+                            _ => (self.cpu.f() & FC) != 0,
                         };
                         if cond {
                             let pc = self.cpu.pc;
@@ -805,7 +791,7 @@ impl Gnuboy {
                             2 => self.cpu.set_hl(v),
                             _ => {
                                 self.cpu.set_af(v);
-                                self.cpu.f &= 0xF0;
+                                self.cpu.set_f(self.cpu.f() & (0xF0));
                             }
                         }
                     }
@@ -823,14 +809,14 @@ impl Gnuboy {
                         let b = self.fetch();
                         let sp = self.cpu.sp;
                         let temp = sp as i32 + (b as i8) as i32;
-                        let mut f = self.cpu.f & !(FZ | FN | FH | FC);
+                        let mut f = self.cpu.f() & !(FZ | FN | FH | FC);
                         if ((sp ^ b as u16 ^ temp as u16) & 0x10) != 0 {
                             f |= FH;
                         }
                         if (sp & 0xff) + (b as u16) > 0xff {
                             f |= FC;
                         }
-                        self.cpu.f = f;
+                        self.cpu.set_f(f);
                         self.cpu.sp = temp as u16;
                     }
 

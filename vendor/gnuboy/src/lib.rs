@@ -126,18 +126,17 @@ pub enum VideoFormat {
 }
 
 /// CPU registers and counters.
+///
+/// The eight 8-bit registers live in `r8` in the Game Boy's operand encoding
+/// order (`B, C, D, E, H, L, (HL), A`) so indexed register access is a plain
+/// array load instead of a match over jump tables. The flag byte stays in
+/// `f`; the 16-bit pairs are assembled by the accessors below.
 #[derive(Clone, Copy)]
 pub(crate) struct Cpu {
     pub pc: u16,
     pub sp: u16,
-    pub a: u8,
+    pub r8: [u8; 8],
     pub f: u8,
-    pub b: u8,
-    pub c: u8,
-    pub d: u8,
-    pub e: u8,
-    pub h: u8,
-    pub l: u8,
     pub timer: i32,
     pub div: i32,
     pub ime: bool,
@@ -148,41 +147,53 @@ pub(crate) struct Cpu {
 
 impl Cpu {
     #[inline(always)]
-    pub(crate) fn bc(&self) -> u16 {
-        ((self.b as u16) << 8) | self.c as u16
-    }
+    pub(crate) fn a(&self) -> u8 { self.r8[7] }
     #[inline(always)]
-    pub(crate) fn de(&self) -> u16 {
-        ((self.d as u16) << 8) | self.e as u16
-    }
+    pub(crate) fn f(&self) -> u8 { self.f }
     #[inline(always)]
-    pub(crate) fn hl(&self) -> u16 {
-        ((self.h as u16) << 8) | self.l as u16
-    }
+    pub(crate) fn b(&self) -> u8 { self.r8[0] }
     #[inline(always)]
-    pub(crate) fn af(&self) -> u16 {
-        ((self.a as u16) << 8) | self.f as u16
-    }
+    pub(crate) fn c(&self) -> u8 { self.r8[1] }
     #[inline(always)]
-    pub(crate) fn set_bc(&mut self, v: u16) {
-        self.b = (v >> 8) as u8;
-        self.c = v as u8;
-    }
+    pub(crate) fn d(&self) -> u8 { self.r8[2] }
     #[inline(always)]
-    pub(crate) fn set_de(&mut self, v: u16) {
-        self.d = (v >> 8) as u8;
-        self.e = v as u8;
-    }
+    pub(crate) fn e(&self) -> u8 { self.r8[3] }
     #[inline(always)]
-    pub(crate) fn set_hl(&mut self, v: u16) {
-        self.h = (v >> 8) as u8;
-        self.l = v as u8;
-    }
+    pub(crate) fn h(&self) -> u8 { self.r8[4] }
     #[inline(always)]
-    pub(crate) fn set_af(&mut self, v: u16) {
-        self.a = (v >> 8) as u8;
-        self.f = v as u8;
-    }
+    pub(crate) fn l(&self) -> u8 { self.r8[5] }
+    #[inline(always)]
+    pub(crate) fn set_a(&mut self, v: u8) { self.r8[7] = v; }
+    #[inline(always)]
+    pub(crate) fn set_f(&mut self, v: u8) { self.f = v; }
+    #[inline(always)]
+    pub(crate) fn set_b(&mut self, v: u8) { self.r8[0] = v; }
+    #[inline(always)]
+    pub(crate) fn set_c(&mut self, v: u8) { self.r8[1] = v; }
+    #[inline(always)]
+    pub(crate) fn set_d(&mut self, v: u8) { self.r8[2] = v; }
+    #[inline(always)]
+    pub(crate) fn set_e(&mut self, v: u8) { self.r8[3] = v; }
+    #[inline(always)]
+    pub(crate) fn set_h(&mut self, v: u8) { self.r8[4] = v; }
+    #[inline(always)]
+    pub(crate) fn set_l(&mut self, v: u8) { self.r8[5] = v; }
+    #[inline(always)]
+    pub(crate) fn bc(&self) -> u16 { ((self.r8[0] as u16) << 8) | self.r8[1] as u16 }
+    #[inline(always)]
+    pub(crate) fn de(&self) -> u16 { ((self.r8[2] as u16) << 8) | self.r8[3] as u16 }
+    #[inline(always)]
+    pub(crate) fn hl(&self) -> u16 { ((self.r8[4] as u16) << 8) | self.r8[5] as u16 }
+    #[inline(always)]
+    pub(crate) fn af(&self) -> u16 { ((self.r8[7] as u16) << 8) | self.f as u16 }
+    #[inline(always)]
+    pub(crate) fn set_bc(&mut self, v: u16) { self.r8[0] = (v >> 8) as u8; self.r8[1] = v as u8; }
+    #[inline(always)]
+    pub(crate) fn set_de(&mut self, v: u16) { self.r8[2] = (v >> 8) as u8; self.r8[3] = v as u8; }
+    #[inline(always)]
+    pub(crate) fn set_hl(&mut self, v: u16) { self.r8[4] = (v >> 8) as u8; self.r8[5] = v as u8; }
+    #[inline(always)]
+    pub(crate) fn set_af(&mut self, v: u16) { self.r8[7] = (v >> 8) as u8; self.f = v as u8; }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -289,14 +300,8 @@ impl Gnuboy {
             cpu: Cpu {
                 pc: 0,
                 sp: 0,
-                a: 0,
+                r8: [0; 8],
                 f: 0,
-                b: 0,
-                c: 0,
-                d: 0,
-                e: 0,
-                h: 0,
-                l: 0,
                 timer: 0,
                 div: 0,
                 ime: false,
