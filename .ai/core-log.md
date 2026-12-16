@@ -885,3 +885,40 @@ Touch responsiveness and panel console latency are closed on the operator's pass
 - User Test: PASS
 
 ---
+
+## 28 COMMIT Unreleased 2026-12-15T17:07:39-07:00
+
+#### Coming From:
+
+Unreleased 7da4056
+
+#### Purpose:
+
+Add the top status strip above the panel framebuffer, duplicating TinyDesk's date, clock and battery strip as closely as the 7x10 Lumen font allows.
+
+#### Outcome:
+
+TinyDesk's `ports/twatchultra/main/statusbar.c` was used as the reference: rows 1..43 above the framebuffer, white on black, date at scale 1, clock at scale 2 centred at the visible-band centre x=200, and the battery label at scale 1, with all fields baseline-aligned and one scale-2 character cell between them. For EspressoWatch the pure formatting and layout moved into `kernel/src/drivers/status_strip_core.rs` (Howard Hinnant civil-date math, DD-MM date without year, 24-hour HH:MM clock, TinyDesk's --/-- and --:-- placeholders when unset, static `100%` battery label, and the Lumen 7x10 layout), and `kernel/src/drivers/status_strip.rs` composes glyphs through `font::glyph` into one rectangle pushed with `co5300::push_rect_ctrl` at boot after `margins::paint`, with a 1 Hz `statusbar` task that repaints only when the displayed minute or clock-set state changes. `/proc/statusbar` was added for the fields, bounds, pushes and failures. On this watch the strip occupies x 116..277 and y 12..32, with `[lcd] top status strip painted`, `task 'statusbar' created`, and `/proc/statusbar` reading `statusbar_date: 16-12`, `statusbar_time: 00:05`, `statusbar_battery: 100%`, `statusbar_clock_set: true`, pushes 1 and fails 0; the operator tested the glass and reported `works perfect. pass`. The host suite passed 659 of 659 tests with one existing skip, including the new `tools/tests/status_strip_tests.py` and `tools/tests/status_strip_host/main.rs` cases for placeholders, known time, leap day and midnight, month rollover, centring, baseline and chamfer clearance; the release build passed; and the image (2,925,888 bytes, sha256 `4caa10c91be9e0472e1530728cddd941bd27faf532fdf931242e134f5691bbb5`) was flashed at `0x20000` with its hash verified. README was updated for the strip, test count and task list; reference record DEV-015 was added with routing and quick-index entries, and DEV-011's note was revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry twenty-eight with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The top status strip is closed on the operator's pass; it currently formats UTC wall time and applying `/etc/timezone` remains a small optional follow-up. Remaining open work is the clock ladder edge parked by the operator, the console-only BLE counters, the 15 s BLE scan pacing, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/status_strip.rs
+- kernel/src/drivers/status_strip_core.rs
+- kernel/src/fs/procfs.rs
+- kernel/src/main.rs
+- tools/tests/status_strip_host/main.rs
+- tools/tests/status_strip_tests.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

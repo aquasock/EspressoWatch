@@ -97,6 +97,9 @@ impl Inode for ProcFsRoot {
         if name == "panel" {
             return Ok(Arc::new(ProcFsFile::Panel));
         }
+        if name == "statusbar" {
+            return Ok(Arc::new(ProcFsFile::StatusBar));
+        }
         if name == "devices" {
             return Ok(Arc::new(ProcFsFile::Devices));
         }
@@ -434,16 +437,24 @@ impl Inode for ProcFsRoot {
                 meta: None,
             }));
         }
+        if index == 33 {
+            return Ok(Some(DirEntry {
+                name: "statusbar".to_string(),
+                kind: InodeKind::File,
+                ino: 33,
+                meta: None,
+            }));
+        }
 
         let pids: Vec<u32> = {
             let pt = crate::scheduler::process::PROCESS_TABLE.lock();
             pt.table.keys().copied().collect()
         };
 
-        if index < 33 {
+        if index < 34 {
             return Ok(None);
         }
-        let pid_idx = index - 33;
+        let pid_idx = index - 34;
         if pid_idx < pids.len() {
             let pid = pids[pid_idx];
             return Ok(Some(DirEntry {
@@ -919,6 +930,7 @@ enum ProcFsFile {
     Mounts,
     Watchdog,
     Panel,
+    StatusBar,
     Devices,
     Interrupts,
     Partitions,
@@ -1013,6 +1025,7 @@ RES: {:10}          0   context switches performed\n\
                 )
             }
             ProcFsFile::Panel => crate::drivers::panelterm::render(),
+            ProcFsFile::StatusBar => crate::drivers::status_strip::render(),
             ProcFsFile::Partitions => {
                 alloc::format!(
                     "major minor  #blocks  name\n\

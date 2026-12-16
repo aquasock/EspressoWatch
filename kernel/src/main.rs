@@ -534,6 +534,11 @@ fn main() -> ! {
                             Ok(()) => println!("[lcd] margin buttons painted"),
                             Err(e) => println!("[lcd] margin paint failed: {:?}", e),
                         }
+                        if drivers::status_strip::paint() {
+                            println!("[lcd] top status strip painted");
+                        } else {
+                            println!("[lcd] top status strip not painted");
+                        }
                     }
                     Err(e) => println!("[lcd] init failed: {:?}", e),
                 }
@@ -720,6 +725,20 @@ fn main() -> ! {
         ) {
             Ok(_) => println!("[kernel] task 'touch' created"),
             Err(e) => println!("[kernel] warning: could not create touch: {:?}", e),
+        }
+    }
+
+    if drivers::co5300::is_ready() {
+        match scheduler::spawn(
+            "statusbar",
+            drivers::status_strip::task,
+            0,
+            layout::DEFAULT_STACK_SIZE,
+            PRIO_DEFAULT,
+            false,
+        ) {
+            Ok(tid) => println!("[kernel] task 'statusbar' created (tid={})", tid),
+            Err(e) => println!("[kernel] warning: could not create statusbar: {:?}", e),
         }
     }
 
