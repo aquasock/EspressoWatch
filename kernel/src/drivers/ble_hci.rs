@@ -140,13 +140,12 @@ pub fn start_scan() -> KResult<()> {
             // response, which only an active scan asks for. Under passive scanning
             // `name_matches` therefore never matched, the ten attempts of the boot
             // window all came back empty, and the watch dropped to its
-            // fifteen-second pacing: that is the minute-long delay between boot and
-            // the first keystroke reaching the console. The link was never the
-            // problem.
+            // paced scan: that is the minute-long delay between boot and the first
+            // keystroke reaching the console. The link was never the problem.
             //
             // This is the scan kind, not the cadence. The interval and window below
             // are unchanged, so the duty cycle -- and with it the airtime argument
-            // in `WATCH_RETRY_MS` -- is exactly as it was. Active only asks the
+            // in `WATCH_SCAN_MS` and `WATCH_GAP_MS` -- is exactly as it was. Active only asks the
             // advertiser to send its scan response during the window already open.
             // It is applied to every scan rather than just the boot window, because
             // a passive retry would fail for the same reason a passive boot scan
@@ -375,8 +374,8 @@ pub fn poll() -> usize {
     // `WatchWait`, and the end-of-window arm below only runs from `Scanning`, so
     // the disable was never written and `SCANNING` stayed true for the rest of
     // the boot. The controller then scanned continuously -- every bit of that
-    // airtime taken from the Wi-Fi station, which is precisely what the 15 s
-    // pacing exists to prevent -- and `ble status` reported `scanning: yes`
+    // airtime taken from the Wi-Fi station, which is precisely what the paced
+    // scan exists to prevent -- and `ble status` reported `scanning: yes`
     // while the state machine sat in `WatchWait`. Measured on 2026-12-13: after
     // a `ble disconnect` the flag stayed set across two status reads nine
     // seconds apart. The connector is held here, so the disable is written and
@@ -1208,7 +1207,8 @@ static NAME_HITS: AtomicU32 = AtomicU32::new(0);
 /// for a watch that is working.
 static MATCH_HITS: AtomicU32 = AtomicU32::new(0);
 
-/// How long one watch attempt scans, and how long it then stays off the air.
+/// How long one watch attempt scans, how long it then stays off the air, and
+/// the full cycle between scan starts.
 ///
 /// These are airtime figures, not politeness. Wi-Fi and BLE share this chip's
 /// antenna, so every microsecond spent scanning is a microsecond the station is
@@ -1216,14 +1216,31 @@ static MATCH_HITS: AtomicU32 = AtomicU32::new(0);
 /// ended (nothing expired it), the board dropped 50 to 75 percent of the frames
 /// sent to it and answered ICMP in 28 to 272 ms, and a Reticulum client could
 /// only establish one link in six, because a lost LINKREQUEST is retried by
-/// nobody (core-log entry 79). One second of scanning every fifteen is roughly
-/// seven percent of the radio and still catches a keyboard advertising every
-/// 100 ms; the keyboard is then connected, which is the point of the watch.
-const WATCH_SCAN_MS: u32 = 1_000;
-const WATCH_RETRY_MS: u32 = 15_000;
+/// nobody (core-log entry 79). The budget that fixed that was one second of
+/// scanning every sixteen, about six percent of the radio, but it put the gap in
+/// the wrong place: a keyboard dropped at the wrong moment waited up to sixteen
+/// seconds to be seen again.
+///
+/// The same budget divided into shorter, more frequent windows cuts that worst
+/// case without costing the Wi-Fi station any extra airtime. Three hundred
+/// milliseconds every five seconds is six percent of the radio, slightly under
+/// the old duty cycle, and still catches a keyboard advertising every 100 ms
+/// (two or three adverts plus the active scan response fit inside one window).
+/// A dropped keyboard is therefore rediscovered within about five seconds
+/// instead of sixteen.
+const WATCH_SCAN_MS: u32 = 300;
+const WATCH_GAP_MS: u32 = 4_700;
+const WATCH_PERIOD_MS: u32 = WATCH_SCAN_MS + WATCH_GAP_MS;
 
-/// The retry interval in whole seconds, for reporting.
-pub const WATCH_RETRY_SECS: u32 = WATCH_RETRY_MS / 1000;
+/// The full scan cycle in whole seconds, for reporting.
+pub const WATCH_RETRY_SECS: u32 = WATCH_PERIOD_MS / 1000;
+
+// The airtime budget is the reason this pacing exists; a future edit that
+// stretches the window without stretching the gap would be visible here.
+const _: () = assert!(
+    WATCH_SCAN_MS * 100 <= WATCH_PERIOD_MS * 7,
+    "watch scan duty cycle must stay at or below 7 percent of the radio"
+);
 
 /// Deadline of the dedicated boot window, in `now_ms` terms. Zero means none.
 ///
@@ -1235,9 +1252,8 @@ pub const WATCH_RETRY_SECS: u32 = WATCH_RETRY_MS / 1000;
 /// At boot it is not. The radio is idle until the net task starts the station, so
 /// a scan during that window costs nothing at all. This is the whole point of the
 /// window: spend the free airtime looking for the keyboard once, continuously,
-/// instead of rationing it into one second in sixteen and making the operator
-/// wait up to a quarter of a minute for a keyboard that was advertising the
-/// entire time.
+/// instead of rationing it into short windows and making the operator wait a
+/// cycle for a keyboard that was advertising the entire time.
 static BOOT_WINDOW_UNTIL_MS: AtomicU32 = AtomicU32::new(0);
 
 /// How long the caller should wait before the next scan attempt.
@@ -1250,7 +1266,7 @@ fn retry_gap(now: u32) -> u32 {
     if until != 0 && now < until {
         0
     } else {
-        WATCH_RETRY_MS
+        WATCH_GAP_MS
     }
 }
 
@@ -1556,7 +1572,7 @@ pub fn disconnect() -> KResult<()> {
 ///
 /// Matching is a case-insensitive substring, so "K06" finds
 /// "K06 BLE Keyboard" without the caller spelling the whole name. The first
-/// attempt begins immediately; later attempts are paced by `WATCH_RETRY_MS`.
+/// attempt begins immediately; later attempts are paced by the scan cycle.
 pub fn watch_start(name: &str) -> KResult<()> {
     let b = name.as_bytes();
     let n = core::cmp::min(b.len(), 20);
@@ -1639,10 +1655,10 @@ fn begin_watch_attempt(now: u32) {
     *TARGET.lock() = None;
     if start_scan().is_ok() {
         WATCH_SCANS.fetch_add(1, Ordering::Relaxed);
-        // The scan window itself is one second, which is the right duty cycle
-        // while Wi-Fi is sharing the radio. During the boot window that cadence
-        // would still waste nine tenths of the free airtime, so the attempt is
-        // allowed to run to its natural end and restart immediately after.
+        // The scan window is WATCH_SCAN_MS, which with WATCH_GAP_MS keeps the
+        // duty cycle inside the airtime budget while Wi-Fi shares the radio.
+        // During the boot window the gap is zero, so an attempt that ends
+        // restarts immediately and the free airtime is spent scanning.
         NEXT_ATTEMPT_MS.store(now.saturating_add(WATCH_SCAN_MS), Ordering::Release);
     } else {
         NEXT_ATTEMPT_MS.store(now.saturating_add(retry_gap(now)), Ordering::Release);

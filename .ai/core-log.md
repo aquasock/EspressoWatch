@@ -993,3 +993,34 @@ The console-only BLE counters item is closed on the operator's pass. Remaining o
 - User Test: PASS
 
 ---
+
+## 31 COMMIT Unreleased 2026-12-15T18:50:58-07:00
+
+#### Coming From:
+
+Unreleased 4bc2872
+
+#### Purpose:
+
+Shorten the keyboard reconnect delay by splitting the BLE watch scan airtime budget into more frequent windows.
+
+#### Outcome:
+
+`kernel/src/drivers/ble_hci.rs` now uses `WATCH_SCAN_MS = 300` and `WATCH_GAP_MS = 4_700` for the post-boot keyboard watch, replacing the 1 s scan in every 16 s. The duty cycle stays at 6 percent (slightly below the previous budget) and a compile-time assertion caps it at 7 percent, so Wi-Fi airtime is unchanged, while a dropped keyboard is caught within about 5 s instead of up to 16 s. Comments and `WATCH_RETRY_SECS` now report the full 5 s cycle, the boot window still uses a zero gap, and README's known-limits bullet was updated. On the watch the boot log read `[ble] no keyboard after 10008 ms (33 scans); Wi-Fi starts, watch falls back to every 5s`, `ble_watch_scans` advanced from 39 to 43 over 20 s (one scan per 5 s cycle), and 8 pings during the paced scans had 0 percent loss and 22 ms average RTT. The operator turned the keyboard on and reported it synced much faster and passed. The host suite passed 661 of 661 tests with one existing skip, the release build passed, and the image (2,928,656 bytes, sha256 `b7d900d3a453bbe9f35847690af40026d1fdf4f32e9e280fd984496dfa9287cc`) was flashed at `0x20000` with its hash verified. DEV-010 was revised for the pacing and measurement. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry thirty-one with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+BLE scan pacing is closed on the operator's pass. Remaining open work is the clock ladder edge parked by the operator, the `wifi forget` console path, an explicit reset check that the `ERAL` allow-list record persists, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/ble_hci.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
