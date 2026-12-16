@@ -14,51 +14,67 @@ struct Vs {
     pri: i32,
 }
 
+/// Reads the two bit-plane bytes for `row` of `tile` from `vram` and returns
+/// them together with the tile's horizontal-flip bit.
 #[inline(always)]
-unsafe fn patpix(vram: *const u8, tile: i32, x: i32, pix: *mut u8) {
+unsafe fn tile_row(vram: *const u8, tile: i32, row: i32) -> (u8, u8, bool) {
     let off = (((tile & 0x3FF) << 4)
         | if tile & (1 << 11) != 0 {
-            (7 - x) << 1
+            (7 - row) << 1
         } else {
-            x << 1
+            row << 1
         }) as usize;
-    let v0 = *vram.add(off);
-    let v1 = *vram.add(off + 1);
-    if tile & (1 << 10) != 0 {
-        for k in 0..8 {
-            *pix.add(k) = ((v0 >> k) & 1) | (((v1 >> k) & 1) << 1);
-        }
-    } else {
-        for k in 0..8 {
-            *pix.add(7 - k) = ((v0 >> k) & 1) | (((v1 >> k) & 1) << 1);
-        }
-    }
+    (
+        *vram.add(off),
+        *vram.add(off + 1),
+        tile & (1 << 10) != 0,
+    )
 }
 
+/// Decodes `count` pixels starting at column `start` of an 8-pixel tile row
+/// into `dest`, OR-ing `attr` into each pixel. Replaces gnuboy's `patpix` plus
+/// a separate blend pass: there is no temporary 8-byte buffer and no second
+/// loop over the pixels.
 #[inline(always)]
-unsafe fn copy_bytes(dest: *mut u8, src: *const u8, n: i32) {
-    let mut i = 0i32;
-    while i < n {
-        *dest.offset(i as isize) = *src.offset(i as isize);
-        i += 1;
+unsafe fn decode_tile(
+    vram: *const u8,
+    tile: i32,
+    row: i32,
+    attr: u8,
+    dest: *mut u8,
+    start: i32,
+    count: i32,
+) {
+    let (v0, v1, xflip) = tile_row(vram, tile, row);
+    let mut k = 0i32;
+    while k < count {
+        let p = start + k;
+        let bit = if xflip { p } else { 7 - p };
+        *dest.offset(k as isize) =
+            (((v0 >> bit) & 1) | (((v1 >> bit) & 1) << 1)) | attr;
+        k += 1;
     }
 }
 
 #[inline(always)]
 unsafe fn fill_bytes(dest: *mut u8, val: u8, n: i32) {
-    let mut i = 0i32;
-    while i < n {
-        *dest.offset(i as isize) = val;
-        i += 1;
+    let mut p = dest;
+    let mut rem = n;
+    while rem > 0 && (p as usize) & 3 != 0 {
+        *p = val;
+        p = p.add(1);
+        rem -= 1;
     }
-}
-
-#[inline(always)]
-unsafe fn blend_bytes(dest: *mut u8, src: *const u8, b: u8, n: i32) {
-    let mut i = 0i32;
-    while i < n {
-        *dest.offset(i as isize) = *src.offset(i as isize) | b;
-        i += 1;
+    let word = (val as u32) * 0x0101_0101;
+    while rem >= 4 {
+        *(p as *mut u32) = word;
+        p = p.add(4);
+        rem -= 4;
+    }
+    while rem > 0 {
+        *p = val;
+        p = p.add(1);
+        rem -= 1;
     }
 }
 
@@ -193,22 +209,18 @@ unsafe fn bg_scan(
     let mut cnt = wx;
     let mut tile = bg;
     let mut dest = buf;
-    let mut pix = MaybeUninit::<[u8; 8]>::uninit();
-    let pix_ptr = pix.as_mut_ptr() as *mut u8;
 
     let t = *tile;
     tile = tile.add(1);
-    patpix(vram, t, v, pix_ptr);
     let n = 8 - u;
-    copy_bytes(dest, pix_ptr.offset(u as isize), n);
+    decode_tile(vram, t, v, 0, dest, u, n);
     dest = dest.offset(n as isize);
     cnt -= n;
 
     while cnt >= 0 {
         let t = *tile;
         tile = tile.add(1);
-        patpix(vram, t, v, pix_ptr);
-        copy_bytes(dest, pix_ptr, 8);
+        decode_tile(vram, t, v, 0, dest, 0, 8);
         dest = dest.offset(8);
         cnt -= 8;
     }
@@ -218,14 +230,11 @@ unsafe fn wnd_scan(vram: *const u8, buf: *mut u8, wx: i32, wv: i32, wnd: *const 
     let mut cnt = 160 - wx;
     let mut tile = wnd;
     let mut dest = buf.offset(wx as isize);
-    let mut pix = MaybeUninit::<[u8; 8]>::uninit();
-    let pix_ptr = pix.as_mut_ptr() as *mut u8;
 
     while cnt >= 0 {
         let t = *tile;
         tile = tile.add(1);
-        patpix(vram, t, wv, pix_ptr);
-        copy_bytes(dest, pix_ptr, 8);
+        decode_tile(vram, t, wv, 0, dest, 0, 8);
         dest = dest.offset(8);
         cnt -= 8;
     }
@@ -326,15 +335,12 @@ unsafe fn bg_scan_color(
     let mut cnt = wx;
     let mut tile = bg;
     let mut dest = buf;
-    let mut pix = MaybeUninit::<[u8; 8]>::uninit();
-    let pix_ptr = pix.as_mut_ptr() as *mut u8;
 
     let t = *tile;
     let attr = *tile.add(1) as u8;
     tile = tile.add(2);
-    patpix(vram, t, v, pix_ptr);
     let n = 8 - u;
-    blend_bytes(dest, pix_ptr.offset(u as isize), attr, n);
+    decode_tile(vram, t, v, attr, dest, u, n);
     dest = dest.offset(n as isize);
     cnt -= n;
 
@@ -342,8 +348,7 @@ unsafe fn bg_scan_color(
         let t = *tile;
         let attr = *tile.add(1) as u8;
         tile = tile.add(2);
-        patpix(vram, t, v, pix_ptr);
-        blend_bytes(dest, pix_ptr, attr, 8);
+        decode_tile(vram, t, v, attr, dest, 0, 8);
         dest = dest.offset(8);
         cnt -= 8;
     }
@@ -362,15 +367,12 @@ unsafe fn wnd_scan_color(
     let mut cnt = 160 - wx;
     let mut tile = wnd;
     let mut dest = buf.offset(wx as isize);
-    let mut pix = MaybeUninit::<[u8; 8]>::uninit();
-    let pix_ptr = pix.as_mut_ptr() as *mut u8;
 
     while cnt >= 0 {
         let t = *tile;
         let attr = *tile.add(1) as u8;
         tile = tile.add(2);
-        patpix(vram, t, wv, pix_ptr);
-        blend_bytes(dest, pix_ptr, attr, 8);
+        decode_tile(vram, t, wv, attr, dest, 0, 8);
         dest = dest.offset(8);
         cnt -= 8;
     }
@@ -468,16 +470,10 @@ unsafe fn spr_scan(
     buf: *mut u8,
     pri: *const u8,
 ) {
-    let mut bgdup_store = MaybeUninit::<[u8; 160]>::uninit();
+    let mut bgdup_store = MaybeUninit::<[u32; 40]>::uninit();
     let bgdup = bgdup_store.as_mut_ptr() as *mut u8;
-    let mut i = 0usize;
-    while i < 160 {
-        *bgdup.add(i) = *buf.add(i);
-        i += 1;
-    }
+    core::ptr::copy_nonoverlapping(buf, bgdup, 160);
 
-    let mut pix = MaybeUninit::<[u8; 8]>::uninit();
-    let pix_ptr = pix.as_mut_ptr() as *mut u8;
     let mut remaining = ns;
     let mut idx = ns as isize - 1;
     while remaining > 0 {
@@ -490,7 +486,7 @@ unsafe fn spr_scan(
             continue;
         }
 
-        patpix(vram, vs.pat, vs.v, pix_ptr);
+        let (v0, v1, xflip) = tile_row(vram, vs.pat, vs.v);
 
         let count = if x < 0 {
             8 + x
@@ -500,15 +496,17 @@ unsafe fn spr_scan(
             8
         };
         let (dest, src_off, base_off) = if x < 0 {
-            (buf, (-x) as usize, 0i32)
+            (buf, (-x), 0i32)
         } else {
-            (buf.offset(x as isize), 0usize, x)
+            (buf.offset(x as isize), 0i32, x)
         };
 
         let mut k = count;
         while k > 0 {
             k -= 1;
-            let b = *pix_ptr.add(src_off + k as usize);
+            let p = src_off + k;
+            let bit = if xflip { p } else { 7 - p };
+            let b = ((v0 >> bit) & 1) | (((v1 >> bit) & 1) << 1);
             let off = (base_off + k) as usize;
             if vs.pri != 0 {
                 if b != 0 && (*bgdup.add(off) & 3) == 0 {
@@ -545,7 +543,7 @@ impl Gnuboy {
             self.oam = [0; 256];
             self.pal = [0; 128];
         }
-        self.lcd_buf = [0; 320];
+        self.lcd_buf = LcdBuf([0; 320]);
         self.lcd_wx = 0;
         self.lcd_wy = self.ioregs[RI_WY] as i32;
         self.pal_dirty = true;
@@ -671,8 +669,8 @@ impl Gnuboy {
         let vram0 = vram;
         let vram1 = unsafe { vram.add(0x2000) };
         let oam = self.oam.as_ptr();
-        let buf = unsafe { self.lcd_buf.as_mut_ptr().add(LCD_PAD) };
-        let mut pri_store = MaybeUninit::<[u8; 0x100 + 64]>::uninit();
+        let buf = unsafe { self.lcd_buf.0.as_mut_ptr().add(LCD_PAD) };
+        let mut pri_store = MaybeUninit::<[u32; 80]>::uninit();
         let pri = unsafe { (pri_store.as_mut_ptr() as *mut u8).add(32) };
         let mut wnd_store = MaybeUninit::<[i32; 64]>::uninit();
         let wnd_ptr = wnd_store.as_mut_ptr() as *mut i32;

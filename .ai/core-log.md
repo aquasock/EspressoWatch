@@ -1447,3 +1447,36 @@ Continue toward 60 fps with emulation at about 20 ms/frame and present at about 
 - User Test: PASS
 
 ---
+
+## 44 COMMIT Unreleased 2026-12-15T22:57:46-07:00
+
+#### Coming From:
+
+Unreleased 597d68a
+
+#### Purpose:
+
+Cut scanline rendering cost in the gnuboy PPU and stage overhead in the scaled present path so the emulator moves closer to 60 fps.
+
+#### Outcome:
+
+`vendor/gnuboy/src/lcd.rs` now fuses tile decoding with the attribute blend: `patpix` plus its temporary 8-byte buffer and the separate blend/copy pass are replaced by a single `decode_tile` that writes decoded pixels with the attribute directly, `fill_bytes` uses aligned 32-bit stores where possible, `spr_scan` decodes sprites in place and copies the 160-byte background row with `copy_nonoverlapping`, and the scanline and priority buffers are 4-byte aligned (`LcdBuf` in `vendor/gnuboy/src/lib.rs` and a `[u32; 80]` priority buffer) so Xtensa emits word stores. `kernel/src/drivers/co5300.rs` rewrites the `present_scaled` expansion loop to write both vertically doubled rows in one pass instead of writing the first and reading it back for the second, and drops the volatile accessors there. `vendor/gnuboy/src/lib.rs` also drops five CPU register accessors that became unused in entry 43. On the host, Zelda DX at 1500 frames fell from 89.6 to 77.1 us/frame draw (-14.0 percent) against 82.9 for C at -O2, now about 6.6 percent faster than C, and nodraw fell from 64.2 to 53.3 us/frame against 52.3 for C; the frame hash still matches C over 900 frames (`sum=44277473 hash=d38289627f8c4bc6`). Two variants were measured and discarded: making `decode_tile` out of line shrank `.text` by 1.7 KB but slowed the watch by 1.3 ms/frame, and an inline fast path for `lcd_emulate` was already rejected in entry 43. The release build passed with `gbc` compacted to 36,380 bytes and `.text` 32,047 of the 32 KB slot, image 2,808,208 bytes, sha256 `bc70a311378908ded2a093dd0f695437c975fb7342fc7ac537cc7d3dfea04977`, flashed at `0x20000`; the host suite passed 661 of 661 tests with one skip. On the watch, 120 Zelda DX frames reported 2.38 and 2.34 s emulation, 0.80 and 0.78 s present and about 10 ms touch in 3.29 and 3.23 s total, i.e. 19.5 to 19.8 ms emulation, 6.5 to 6.7 ms present and 0.1 ms touch per frame, about 27 ms per frame and 36.5 to 37.2 fps against the prior 28.4 ms. A temporary `nodraw` flag measured emulation without PPU rendering at 14.6 ms/frame, showing rendering is about 5.2 ms and the interpreter and hardware path is the larger remaining cost; the flag was reverted. The operator tested the build on the watch and reported `pass`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry forty-four with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Continue toward 60 fps with the interpreter and hardware path at about 14.6 ms/frame and rendering at about 5.2 ms: profile the CPU interpreter and hardware advance on the watch and the host, looking at the remaining per-opcode dispatch cost and the `readb`/`writeb` fast paths, and keep the 721-byte `.text` headroom in mind when adding code. Present is at 6.5 ms against a 4.6 ms QSPI wire time, so chunking and staging overhead still leaves about 2 ms. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/co5300.rs
+- vendor/gnuboy/src/lcd.rs
+- vendor/gnuboy/src/lib.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

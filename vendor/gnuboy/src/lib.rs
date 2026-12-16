@@ -125,6 +125,12 @@ pub enum VideoFormat {
     Rgb565Be,
 }
 
+/// The scanline pixel buffer plus its leading padding. `repr(align(4))` keeps
+/// the visible row word-aligned so the PPU can copy and fill it in 32-bit
+/// chunks on Xtensa, where unaligned stores are lowered to byte stores.
+#[repr(align(4))]
+pub(crate) struct LcdBuf(pub(crate) [u8; 320]);
+
 /// CPU registers and counters.
 ///
 /// The eight 8-bit registers live in `r8` in the Game Boy's operand encoding
@@ -151,33 +157,11 @@ impl Cpu {
     #[inline(always)]
     pub(crate) fn f(&self) -> u8 { self.f }
     #[inline(always)]
-    pub(crate) fn b(&self) -> u8 { self.r8[0] }
-    #[inline(always)]
     pub(crate) fn c(&self) -> u8 { self.r8[1] }
-    #[inline(always)]
-    pub(crate) fn d(&self) -> u8 { self.r8[2] }
-    #[inline(always)]
-    pub(crate) fn e(&self) -> u8 { self.r8[3] }
-    #[inline(always)]
-    pub(crate) fn h(&self) -> u8 { self.r8[4] }
-    #[inline(always)]
-    pub(crate) fn l(&self) -> u8 { self.r8[5] }
     #[inline(always)]
     pub(crate) fn set_a(&mut self, v: u8) { self.r8[7] = v; }
     #[inline(always)]
     pub(crate) fn set_f(&mut self, v: u8) { self.f = v; }
-    #[inline(always)]
-    pub(crate) fn set_b(&mut self, v: u8) { self.r8[0] = v; }
-    #[inline(always)]
-    pub(crate) fn set_c(&mut self, v: u8) { self.r8[1] = v; }
-    #[inline(always)]
-    pub(crate) fn set_d(&mut self, v: u8) { self.r8[2] = v; }
-    #[inline(always)]
-    pub(crate) fn set_e(&mut self, v: u8) { self.r8[3] = v; }
-    #[inline(always)]
-    pub(crate) fn set_h(&mut self, v: u8) { self.r8[4] = v; }
-    #[inline(always)]
-    pub(crate) fn set_l(&mut self, v: u8) { self.r8[5] = v; }
     #[inline(always)]
     pub(crate) fn bc(&self) -> u16 { ((self.r8[0] as u16) << 8) | self.r8[1] as u16 }
     #[inline(always)]
@@ -282,7 +266,7 @@ pub struct Gnuboy {
     pub(crate) frame: Vec<u16>,
 
     // Padded so a negative WX (the window can start at -7) stays in bounds.
-    pub(crate) lcd_buf: [u8; 320],
+    pub(crate) lcd_buf: LcdBuf,
     pub(crate) lcd_wx: i32,
     pub(crate) lcd_wy: i32,
     pub(crate) pal_dirty: bool,
@@ -331,7 +315,7 @@ impl Gnuboy {
             colorize: GB_PALETTE_CGB,
             palette: [0; 64],
             frame: vec![0u16; GB_WIDTH * GB_HEIGHT],
-            lcd_buf: [0; 320],
+            lcd_buf: LcdBuf([0; 320]),
             lcd_wx: 0,
             lcd_wy: 0,
             pal_dirty: true,

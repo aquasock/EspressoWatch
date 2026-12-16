@@ -587,32 +587,30 @@ pub fn present_scaled(
                         let pairs = sw / 2;
                         let mut i = 0usize;
                         while i < pairs {
-                            let pair = core::ptr::read_volatile(s32.add(i));
+                            let pair = core::ptr::read(s32.add(i));
                             let p0 = (pair & 0xFFFF) as u32;
                             let p1 = (pair >> 16) as u32;
                             let w0 = p0 | (p0 << 16);
                             let w1 = p1 | (p1 << 16);
-                            core::ptr::write_volatile(d0w.add(i * 2), w0);
-                            core::ptr::write_volatile(d0w.add(i * 2 + 1), w1);
+                            // Both vertically doubled rows are written in the
+                            // same pass; the previous form wrote the first row
+                            // and then read it back to copy into the second.
+                            core::ptr::write(d0w.add(i * 2), w0);
+                            core::ptr::write(d0w.add(i * 2 + 1), w1);
+                            core::ptr::write(d1w.add(i * 2), w0);
+                            core::ptr::write(d1w.add(i * 2 + 1), w1);
                             i += 1;
-                        }
-                        let words = row_bytes / 4;
-                        let mut j = 0usize;
-                        while j < words {
-                            let v = core::ptr::read_volatile(d0w.add(j));
-                            core::ptr::write_volatile(d1w.add(j), v);
-                            j += 1;
                         }
                     } else {
                         let d0h = d0 as *mut u16;
                         let d1h = d1 as *mut u16;
                         let mut i = 0usize;
                         while i < sw {
-                            let p = core::ptr::read_volatile(s.add(i));
-                            core::ptr::write_volatile(d0h.add(i * 2), p);
-                            core::ptr::write_volatile(d0h.add(i * 2 + 1), p);
-                            core::ptr::write_volatile(d1h.add(i * 2), p);
-                            core::ptr::write_volatile(d1h.add(i * 2 + 1), p);
+                            let p = core::ptr::read(s.add(i));
+                            core::ptr::write(d0h.add(i * 2), p);
+                            core::ptr::write(d0h.add(i * 2 + 1), p);
+                            core::ptr::write(d1h.add(i * 2), p);
+                            core::ptr::write(d1h.add(i * 2 + 1), p);
                             i += 1;
                         }
                     }
