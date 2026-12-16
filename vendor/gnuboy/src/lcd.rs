@@ -734,13 +734,19 @@ impl Gnuboy {
         }
     }
 
-    #[inline(never)]
+    /// Advances the scanline counter. The common case -- the next LCD event is
+    /// still several CPU batches away -- decrements and returns inline; only an
+    /// expired counter pays the call into the slow state machine.
+    #[inline(always)]
     pub(crate) fn lcd_emulate(&mut self, cycles: i32) {
         self.lcd_cycles -= cycles;
-        if self.lcd_cycles > 0 {
-            return;
+        if self.lcd_cycles <= 0 {
+            self.lcd_emulate_slow();
         }
+    }
 
+    #[inline(never)]
+    fn lcd_emulate_slow(&mut self) {
         if self.ioregs[RI_LCDC] & 0x80 == 0 {
             match self.ioregs[RI_STAT] & 3 {
                 0 | 1 => {

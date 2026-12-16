@@ -1480,3 +1480,37 @@ Continue toward 60 fps with the interpreter and hardware path at about 14.6 ms/f
 - User Test: PASS
 
 ---
+
+## 45 COMMIT Unreleased 2026-12-15T23:24:23-07:00
+
+#### Coming From:
+
+Unreleased fe47801
+
+#### Purpose:
+
+Profile the Xtensa interpreter path and restructure the emulator state for the watch's load/store addressing and LCD fast path.
+
+#### Outcome:
+
+Host instrumentation showed Zelda DX spends about 79 percent of executed instructions in a three-opcode polling loop (`LDH A,(LY)`, `AND A`, `JR Z`), runs the hardware advance batch every 3.6 instructions (3,921 times per frame), and calls `lcd_emulate` about 89 percent of the time only to decrement a counter and return. Disassembly of the Xtensa `gbc` image showed the hot `Cpu` and `Gnuboy` fields sat beyond Xtensa's short load/store immediate ranges, so the interpreter materialized and spilled field pointers, and `readb`/`writeb` reloaded the page-map base from the stack. `vendor/gnuboy/src/lib.rs` now declares `Cpu` and `Gnuboy` `#[repr(C)]` with the hot fields first (`rmap` at offset 0, then CPU, `ioregs`, `wmap`, APU, scalars and vectors, with `oam` and `lcd_buf` last) and `Cpu` caches `ioregs[RI_IE]` in an `ie` byte that `cpu.rs` and `hw.rs` keep in sync and read in the interrupt check. `vendor/gnuboy/src/lcd.rs` makes `lcd_emulate` an inline fast path that decrements `lcd_cycles` and returns, calling the out-of-line `lcd_emulate_slow` only when the counter expires. Two experiments were measured and reverted: merging the ALU and conditional-branch match arms widened the code and ran about 5 percent slower on the host, and moving `wmap` or `ioregs` between positions gave no further gain. On the host, 1500-frame Zelda DX draw fell from 78.0 to 76.0 us/frame and nodraw from 53.2 to 52.7, with the frame hash still matching C over 900 frames (`sum=44277473 hash=d38289627f8c4bc6`). The release build passed with `gbc` compacted to 34,388 bytes and `.text` 30,055 bytes of the 32 KB slot, image 2,806,288 bytes, sha256 `5da97718d8477cc2d4d316db7e673af306a15db72840a0f99b6ce1290e5a59d3`, flashed at `0x20000`; the host suite passed 661 of 661 tests with one skip. On the watch, 10 Zelda DX runs of 120 frames gave an emulation median of 2.27 s against 2.42 s before, i.e. about 18.9 ms versus 20.1 ms per frame, present about 6.6 ms and total about 3.17 s versus 3.28 s (~26.4 ms and 38 fps), with runs varying between about 17 and 20 ms emulation and best runs at 16.9 to 17.1 ms. The operator tested the build on the watch and reported `pass`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry forty-five with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Answer the operator's question on core splitting: the default build has `default = ["syscall-trap"]` and does not enable the `smp` feature, so only the ProCpu runs and every task including `gbc` shares one core while the AppCpu is never started; evaluate enabling `smp` with `gbc` pinned to the second core and moving present or blit there, keeping API-019's cache write-back constraint (the other-core case is not covered) in mind, and continue interpreter and present optimisation toward 60 fps since emulation alone is still about 18.9 ms per frame. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items.
+
+#### Files Modified:
+
+- README.md
+- vendor/gnuboy/src/cpu.rs
+- vendor/gnuboy/src/hw.rs
+- vendor/gnuboy/src/lcd.rs
+- vendor/gnuboy/src/lib.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

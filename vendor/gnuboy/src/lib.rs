@@ -135,20 +135,24 @@ pub(crate) struct LcdBuf(pub(crate) [u8; 320]);
 ///
 /// The eight 8-bit registers live in `r8` in the Game Boy's operand encoding
 /// order (`B, C, D, E, H, L, (HL), A`) so indexed register access is a plain
-/// array load instead of a match over jump tables. The flag byte stays in
-/// `f`; the 16-bit pairs are assembled by the accessors below.
+/// array load instead of a match over jump tables. The struct is `repr(C)` and
+/// ordered so every field sits inside Xtensa's short byte-offset range from
+/// the emulator base. `ie` mirrors `ioregs[RI_IE]` so the per-instruction
+/// interrupt check does not reach past that range into the I/O array.
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Cpu {
-    pub pc: u16,
-    pub sp: u16,
     pub r8: [u8; 8],
     pub f: u8,
-    pub timer: i32,
-    pub div: i32,
+    pub ie: u8,
     pub ime: bool,
     pub ima: bool,
     pub halted: bool,
     pub double_speed: bool,
+    pub pc: u16,
+    pub sp: u16,
+    pub timer: i32,
+    pub div: i32,
 }
 
 impl Cpu {
@@ -235,45 +239,49 @@ impl Cart {
 }
 
 /// The Game Boy / Game Boy Color emulator.
+///
+/// `repr(C)` with the hot fields first: the page maps, CPU, I/O registers and
+/// APU sit within the Xtensa load/store immediate ranges from the struct base,
+/// so the interpreter's memory accessors can address them directly instead of
+/// recomputing or spilling field pointers. `oam` and the scanline buffer are
+/// touched through pointers once per line and sit at the end.
+#[repr(C)]
 pub struct Gnuboy {
+    pub(crate) rmap: [*const u8; 16],
     pub(crate) cpu: Cpu,
-    pub(crate) cart: Cart,
+    pub(crate) ioregs: [u8; 256],
+    pub(crate) wmap: [*mut u8; 16],
+    pub(crate) snd: sound::Sound,
+
+    pub(crate) lcd_cycles: i32,
+    pub(crate) lcd_wx: i32,
+    pub(crate) lcd_wy: i32,
+    pub(crate) serial: i32,
+    pub(crate) hdma: i32,
+    pub(crate) frames: u32,
+    pub(crate) colorize: i32,
+    pub(crate) samplerate: i32,
+    pub(crate) window_offset: i32,
+
+    pub(crate) ilines: u8,
+    pub(crate) pad: u8,
+    pub(crate) hwtype: u8,
+    pub(crate) vid_enabled: bool,
+    pub(crate) vid_format: VideoFormat,
+    pub(crate) pal_dirty: bool,
 
     pub(crate) rom: Vec<u8>,
     pub(crate) ram: Vec<u8>,
     pub(crate) wram: Vec<u8>,
     pub(crate) vram: Vec<u8>,
-
-    pub(crate) ioregs: [u8; 256],
-    pub(crate) oam: [u8; 256],
-    pub(crate) pal: [u8; 128],
-
-    pub(crate) rmap: [*const u8; 16],
-    pub(crate) wmap: [*mut u8; 16],
-
-    pub(crate) lcd_cycles: i32,
-    pub(crate) ilines: u8,
-    pub(crate) pad: u8,
-    pub(crate) serial: i32,
-    pub(crate) hdma: i32,
-    pub(crate) hwtype: u8,
-    pub(crate) frames: u32,
-
-    pub(crate) vid_enabled: bool,
-    pub(crate) vid_format: VideoFormat,
-    pub(crate) colorize: i32,
-    pub(crate) palette: [u16; 64],
     pub(crate) frame: Vec<u16>,
 
+    pub(crate) cart: Cart,
+    pub(crate) palette: [u16; 64],
+    pub(crate) pal: [u8; 128],
+    pub(crate) oam: [u8; 256],
     // Padded so a negative WX (the window can start at -7) stays in bounds.
     pub(crate) lcd_buf: LcdBuf,
-    pub(crate) lcd_wx: i32,
-    pub(crate) lcd_wy: i32,
-    pub(crate) pal_dirty: bool,
-
-    pub(crate) snd: sound::Sound,
-    pub(crate) samplerate: i32,
-    pub(crate) window_offset: i32,
 }
 
 impl Gnuboy {
@@ -286,6 +294,7 @@ impl Gnuboy {
                 sp: 0,
                 r8: [0; 8],
                 f: 0,
+                ie: 0,
                 timer: 0,
                 div: 0,
                 ime: false,

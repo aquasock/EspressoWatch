@@ -59,7 +59,7 @@ impl Gnuboy {
         } else if (self.ilines & i) == 0 {
             self.ilines |= i;
             self.ioregs[RI_IF] |= i;
-            if (self.ioregs[RI_IE] & i) != 0 {
+            if (self.cpu.ie & i) != 0 {
                 self.cpu.halted = false;
             }
         }
@@ -228,6 +228,7 @@ impl Gnuboy {
         self.pad = 0;
 
         self.ioregs = [0; 256];
+        self.cpu.ie = 0;
         self.ioregs[RI_P1] = 0xFF;
         self.ioregs[RI_LCDC] = 0x91;
         self.ioregs[RI_BGP] = 0xFC;
@@ -510,7 +511,11 @@ impl Gnuboy {
                             self.ioregs[r] = b;
                             self.hw_updatemap();
                         }
-                        RI_IE => self.ioregs[r] = b & 0x1F,
+                        RI_IE => {
+                            let v = b & 0x1F;
+                            self.ioregs[r] = v;
+                            self.cpu.ie = v;
+                        }
                         _ => {
                             if !self.is_cgb() {
                                 return;

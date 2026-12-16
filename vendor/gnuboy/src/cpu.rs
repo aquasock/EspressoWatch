@@ -280,7 +280,7 @@ impl Gnuboy {
             }
 
             if execute && self.cpu.ime {
-                let temp = self.ioregs[RI_IF] & self.ioregs[RI_IE];
+                let temp = self.ioregs[RI_IF] & self.cpu.ie;
                 if temp != 0 {
                     let (ibit, n) = if temp & IF_VBLANK != 0 {
                         (IF_VBLANK, 0u16)
