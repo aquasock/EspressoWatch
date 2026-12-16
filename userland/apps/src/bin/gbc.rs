@@ -276,6 +276,41 @@ const FRAME_CYCLES: u32 = (70_224u64 * CYCLES_PER_US as u64 * 1_000_000 / 4_194_
 /// Further behind than this, the schedule restarts instead of catching up.
 const RESYNC_US: i32 = 100_000;
 
+fn pad_hit(x: i32, y: i32) -> u8 {
+    // A and B touch discs: 111 px diameter (radius 55), nearest centre wins
+    // where the two discs overlap. Same geometry as the drawn circles.
+    let mut best: Option<(i32, u8)> = None;
+    for (cx, cy, bit) in [(350, 378, PAD_A), (290, 460, PAD_B)] {
+        let dx = x - cx;
+        let dy = y - cy;
+        let d2 = dx * dx + dy * dy;
+        if d2 <= 55 * 55 && best.map_or(true, |(bd, _)| d2 < bd) {
+            best = Some((d2, bit));
+        }
+    }
+    if let Some((_, bit)) = best {
+        return bit;
+    }
+
+    // D-pad touch disc: 94 px radius around panel (118, 417), split into four
+    // quadrants around an 8 px dead centre.
+    let dx = x - 118;
+    let dy = y - 417;
+    let d2 = dx * dx + dy * dy;
+    if d2 > 94 * 94 || d2 < 8 * 8 {
+        return 0;
+    }
+    let (adx, ady) = (dx.abs(), dy.abs());
+    let vertical = if ady > adx { true } else if adx > ady { false } else { true };
+    if vertical {
+        if dy < 0 { PAD_UP } else { PAD_DOWN }
+    } else if dx < 0 {
+        PAD_LEFT
+    } else {
+        PAD_RIGHT
+    }
+}
+
 fn poll_touch(fd: i32) -> u8 {
     if fd < 0 {
         return 0;
@@ -290,37 +325,16 @@ fn poll_touch(fd: i32) -> u8 {
     }
     let x = ((v >> 10) & 0x3FF) as i32;
     let y = (v & 0x3FF) as i32;
-    let mut bits = 0u8;
-
-    // The framebuffer sits at panel (45,45) inside the 410x502 glass, and the
-    // 320x288 game image is top-aligned in the 320x400 framebuffer, so it spans
-    // panel rows 45..332. D-pad: left third of the game image, four triangular
-    // quadrants around the centre, with a 20-pixel dead zone.
-    if x >= 45 && x <= 145 && y >= 45 && y <= 332 {
-        let dx = x - 95;
-        let dy = y - 189;
-        if dx * dx + dy * dy > 20 * 20 {
-            bits |= if dx.abs() > dy.abs() {
-                if dx < 0 { PAD_LEFT } else { PAD_RIGHT }
-            } else {
-                if dy < 0 { PAD_UP } else { PAD_DOWN }
-            };
-        }
+    let bits = pad_hit(x, y);
+    if bits != 0 {
+        return bits;
     }
-
-    // A/B: right third of the game image, split vertically: B on the left half,
-    // A on the right half.
-    if x >= 250 && x <= 364 && y >= 45 && y <= 332 {
-        bits |= if x >= 307 { PAD_A } else { PAD_B };
-    }
-
-    // Select/Start: the strip under the game image (framebuffer rows 288..399,
-    // panel rows 333..444), which the game itself does not occupy.
+    // Select/Start fallback for the part of the old strip not covered by the
+    // drawn Game Boy controls.
     if x >= 45 && x <= 364 && y >= 333 && y <= 444 {
-        bits |= if x < 205 { PAD_SELECT } else { PAD_START };
+        return if x < 205 { PAD_SELECT } else { PAD_START };
     }
-
-    bits
+    0
 }
 
 fn load_file(path: &str) -> Result<Vec<u8>, ()> {

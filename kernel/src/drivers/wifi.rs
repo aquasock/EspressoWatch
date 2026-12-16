@@ -159,6 +159,7 @@ pub fn enter_emu_mode() -> KResult<()> {
     EMU_MODE.store(true, Ordering::Release);
     if !was {
         let _ = crate::drivers::margins::hide_for_emu();
+        let _ = crate::drivers::gamepad::paint();
     }
     Ok(())
 }
@@ -171,6 +172,7 @@ pub fn leave_emu_mode() -> KResult<()> {
         EMU_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
         let _ = crate::drivers::margins::paint();
+        crate::drivers::panelterm::request_redraw();
     }
     Ok(())
 }
@@ -182,6 +184,7 @@ pub fn emu_process_exit(pid: u32) {
         EMU_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
         let _ = crate::drivers::margins::paint();
+        crate::drivers::panelterm::request_redraw();
     }
 }
 pub fn current_ip() -> Option<[u8; 4]> {

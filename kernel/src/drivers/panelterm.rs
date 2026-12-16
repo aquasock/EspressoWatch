@@ -292,6 +292,14 @@ fn panel_task(arg: usize) {
 }
 
 
+/// Requests a full panel redraw, e.g. after emulator mode repainted the glass
+/// behind the console's back.
+pub fn request_redraw() {
+    DIRTY.store(true, Ordering::Release);
+    scheduler::wake_event(scheduler::EVENT_PANEL);
+    scheduler::set_need_resched();
+}
+
 /// Delivers one accepted margin-button press to the panel console.
 ///
 /// Called from the touch poll task as soon as a fresh press is decoded, so the

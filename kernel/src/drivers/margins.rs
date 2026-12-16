@@ -373,7 +373,7 @@ pub fn button_key(button: MarginButton) -> Option<&'static [u8]> {
 }
 
 /// Composes one rectangle in a PSRAM buffer and streams it to the panel.
-fn paint_rect(
+pub(crate) fn paint_rect(
     ctrl_x: u16,
     y: u16,
     w: u16,

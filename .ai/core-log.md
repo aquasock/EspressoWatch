@@ -1856,3 +1856,43 @@ The emulator-time margin hiding is closed on the operator's pass; the next defer
 - User Test: PASS
 
 ---
+
+## 55 COMMIT Unreleased 2026-12-16T14:23:54-07:00
+
+#### Coming From:
+
+Unreleased aef50e5
+
+#### Purpose:
+
+Draw TinyDesk's Game Boy d-pad and A/B control graphics on the lower glass in the same position and size, using Lumen glyphs, while `gbc` runs, and match its touch geometry.
+
+#### Outcome:
+
+`kernel/src/drivers/gamepad_geom.rs` holds the pure geometry and pixel colours translated from TinyDesk's `ports/twatchultra/main/gb.c` and `gamepad.c` into visible-glass panel coordinates: an upright 148-pixel cross at x 44..191, y 343..490 with 5-pixel rounded tips and sharp inner corners, a 2-pixel violet `0x58CB` outline over a dark grey `0x10A2` face, arrow ink and the A/B letters from the Lumen font tables at 3x in bright green `0x07E0`, and two 74-pixel circles with A centred at (350, 378) and B at (290, 460). Its `hit_test` reproduces TinyDesk's touch geometry: 111-pixel A/B discs with the nearest centre winning where they overlap, and a 94-pixel d-pad disc around (118, 417) split into quadrants with an 8-pixel dead centre. `kernel/src/drivers/gamepad.rs` paints the cluster with one black sacrificial row and column through `margins::paint_rect`; `wifi::enter_emu_mode` calls it after `margins::hide_for_emu`, and `leave_emu_mode` and `emu_process_exit` repaint the margins and now call the new `panelterm::request_redraw` so the console repaints. `userland/apps/src/bin/gbc.rs` replaces the old image-overlay pad mapping with the drawing's hit geometry, keeping Select/Start on the part of the old strip the drawn cluster does not cover. `tools/tests/gbc_pad_host/` and `tools/tests/gbc_pad_tests.py` check the painted bounds, colours, rounded tips and hit regions. The host suite passed 680 of 680 tests with one skip, the release build passed, and the deployed image at `0x20000` is 2,815,504 bytes with sha256 `208e9f40886bcf271eca73376bedae79321d2bf6cce840c461bcb6252b4c6100`; esptool verified the hash, the serial console booted to the userland shell, and a 60-frame `gbc /mnt/sd/zelda_dx.gbc 60` run reported 60 submitted, 60 shown, 0 failed and 0 dropped. No new full flash backup was taken this cycle, by the operator's direction not to take one before every build; the latest remains `backups/espressowatch-2026-12-16T1403.bin` from entry 54. The operator tested the build on the watch and reported `work good. pass`. README's test count and `gbc` description were updated, and reference record DEV-018 plus revisions to DEV-011 were added. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry fifty-five of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The Game Boy control graphics are closed on the operator's pass; the next deferred work remains saving cartridge memory to the SD card, which needs a plan and approval first. Remaining open work is holding off espfs compaction while a game runs, the clock ladder edge parked by the operator, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items; sound is not output, and frames are not synchronised to the panel's tearing-effect line on GPIO 6.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/gamepad.rs
+- kernel/src/drivers/gamepad_geom.rs
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/panelterm.rs
+- kernel/src/drivers/wifi.rs
+- tools/tests/gbc_pad_host/drivers.rs
+- tools/tests/gbc_pad_host/main.rs
+- tools/tests/gbc_pad_tests.py
+- userland/apps/src/bin/gbc.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
