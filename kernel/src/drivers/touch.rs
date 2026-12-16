@@ -38,6 +38,7 @@ use esp_println::println;
 
 use crate::arch::xtensa::sync::Mutex;
 use crate::drivers::margins_geom::{MarginButton, TapTracker};
+use crate::drivers::touch_report::{self, ACK_BYTE, REPORT_LEN};
 use crate::prelude::*;
 
 pub const ADDR: u8 = 0x1A;
@@ -53,10 +54,6 @@ const REG_FWVERSION: u16 = 0xD208;
 const REG_PROBE_MODE: u16 = 0x0002;
 
 const REPORT_ADDR: u16 = 0xD000;
-const REPORT_LEN: usize = 15;
-const EVENT_DOWN: u8 = 0x06;
-const ACK_BYTE: u8 = 0xAB;
-const MAX_FINGERS: u8 = 2;
 
 const CHECKCODE_MASK: u32 = 0xFFFF_0000;
 const CHECKCODE_ID: u32 = 0xCACA_0000;
@@ -80,6 +77,16 @@ static IRQ_COUNT: AtomicU32 = AtomicU32::new(0);
 pub const TOUCH_IOC_STATUS: u32 = 0x4901;
 pub const TOUCH_IOC_CLEAR: u32 = 0x4902;
 pub const TOUCH_IOC_LAST: u32 = 0x4903;
+pub const TOUCH_IOC_POINTS: u32 = 0x4904;
+
+/// Current touch points for `TOUCH_IOC_POINTS`, in panel coordinates.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TouchPoints {
+    pub count: u32,
+    pub x: [i32; 2],
+    pub y: [i32; 2],
+}
 
 struct TouchState {
     ready: bool,
@@ -94,8 +101,11 @@ struct TouchState {
     presses: u32,
     releases: u32,
     tap: TapTracker,
+    count: u8,
     x: i32,
     y: i32,
+    x1: i32,
+    y1: i32,
     last_ms: u64,
     last_block: [u8; REPORT_LEN],
     last_error: bool,
@@ -119,8 +129,11 @@ impl TouchState {
             presses: 0,
             releases: 0,
             tap: TapTracker::new(),
+            count: 0,
             x: -1,
             y: -1,
+            x1: -1,
+            y1: -1,
             last_ms: 0,
             last_block: [0; REPORT_LEN],
             last_error: false,
@@ -323,8 +336,9 @@ pub fn service() {
     let mut haptic_press = false;
     st.last_error = !got;
     if !got {
-        if st.tap.is_down() && now.wrapping_sub(st.last_ms) >= RELEASE_MS {
+        if st.count > 0 && now.wrapping_sub(st.last_ms) >= RELEASE_MS {
             st.tap.release();
+            st.count = 0;
             st.releases = st.releases.saturating_add(1);
         }
         return;
@@ -332,62 +346,59 @@ pub fn service() {
     st.reads = st.reads.saturating_add(1);
     st.last_block = b;
 
-    let idle_block = b.iter().all(|&v| v == 0xFF);
-    let fingers = b[5] & 0x7F;
-    // 0xAB is the acknowledged-read marker and 0x00 means the part handed
-    // nothing over; neither carries a finger count even if b[6] happens to
-    // still hold 0xAB, so neither may keep a down gesture alive.
-    let valid = !idle_block && b[0] != ACK_BYTE && b[0] != 0x00 && b[6] == ACK_BYTE;
-    let contact = valid && fingers >= 1 && fingers <= MAX_FINGERS;
-    let press = contact && b[0] == EVENT_DOWN;
-
-    if press {
-        // A new down arriving after a quiet gap is a new gesture even if the
-        // release check has not run yet; otherwise the press would be dropped
-        // into the previous hold.
-        if st.tap.is_down() && now.wrapping_sub(st.last_ms) >= RELEASE_MS {
-            st.tap.release();
-            st.releases = st.releases.saturating_add(1);
+    let r = touch_report::decode(&b);
+    if r.contact {
+        let prev_n = st.count;
+        let first_down = prev_n == 0;
+        let hit = if first_down {
+            st.tap.press(r.x[0], r.y[0])
+        } else {
+            None
+        };
+        st.x = r.x[0];
+        st.y = r.y[0];
+        if r.count >= 2 {
+            st.x1 = r.x[1];
+            st.y1 = r.y[1];
         }
-        let x = ((b[1] as i32) << 4) | ((b[3] >> 4) as i32);
-        let y = ((b[2] as i32) << 4) | ((b[3] & 0x0F) as i32);
-        let was_down = st.tap.is_down();
-        let hit = st.tap.press(x, y);
-        let emu = crate::drivers::wifi::emu_mode();
-        let emu_margin =
-            emu && crate::drivers::margins_geom::emu_right_button(x, y).is_some();
-        if !was_down
-            && emu
-            && (crate::drivers::gamepad_geom::hit_test(x, y).is_some() || emu_margin)
-        {
-            haptic_press = true;
-        }
-        st.x = x;
-        st.y = y;
+        st.count = r.count;
         st.last_ms = now;
         st.reports = st.reports.saturating_add(1);
-        if !was_down {
+        if first_down {
             st.presses = st.presses.saturating_add(1);
         }
-        if let Some(button) = hit {
-            if button.is_actionable()
-                && !(emu
-                    && (crate::drivers::margins_geom::hidden_in_emu(button) || emu_margin))
-            {
-                st.queue_button(button);
+
+        let emu = crate::drivers::wifi::emu_mode();
+        if first_down {
+            if let Some(button) = hit {
+                let emu_margin = emu
+                    && crate::drivers::margins_geom::emu_right_button(r.x[0], r.y[0]).is_some();
+                if button.is_actionable()
+                    && !(emu
+                        && (crate::drivers::margins_geom::hidden_in_emu(button) || emu_margin))
+                {
+                    st.queue_button(button);
+                }
             }
         }
-    } else if st.tap.is_down() {
-        if idle_block || (valid && fingers == 0) {
+        // A finger arriving while another is already down is a new control
+        // press; the frame stays multi-touch so a second finger can land on A
+        // or B while the d-pad is held.
+        if emu && r.count > prev_n {
+            for i in 0..r.count as usize {
+                let x = r.x[i];
+                let y = r.y[i];
+                if crate::drivers::gamepad_geom::hit_test(x, y).is_some()
+                    || crate::drivers::margins_geom::emu_right_button(x, y).is_some()
+                {
+                    haptic_press = true;
+                }
+            }
+        }
+    } else if st.count > 0 {
+        if r.idle || (r.valid && r.fingers == 0) || now.wrapping_sub(st.last_ms) >= RELEASE_MS {
             st.tap.release();
-            st.releases = st.releases.saturating_add(1);
-        } else if contact {
-            // Any report that still counts a finger is evidence the gesture is
-            // held, even when its event byte is not a fresh down. Keep the
-            // gesture alive so held reports cannot be mistaken for new taps.
-            st.last_ms = now;
-        } else if now.wrapping_sub(st.last_ms) >= RELEASE_MS {
-            st.tap.release();
+            st.count = 0;
             st.releases = st.releases.saturating_add(1);
         }
     }
@@ -409,7 +420,7 @@ pub fn task(_arg: usize) {
         let seen = crate::scheduler::event_generation(crate::scheduler::EVENT_TOUCH);
         let irq = IRQ_PENDING.swap(false, Ordering::AcqRel);
         let asserted = crate::drivers::gpio::read(INT_PIN).map(|v| !v).unwrap_or(false);
-        let down = STATE.lock().tap.is_down();
+        let down = STATE.lock().count > 0;
         if irq || asserted || down {
             service();
         }
@@ -419,7 +430,7 @@ pub fn task(_arg: usize) {
         while let Some(button) = take_button() {
             crate::drivers::panelterm::margin_button_pressed(button);
         }
-        let down = STATE.lock().tap.is_down();
+        let down = STATE.lock().count > 0;
         let _ = crate::scheduler::wait_event_timeout(
             crate::scheduler::EVENT_TOUCH,
             seen,
@@ -435,7 +446,7 @@ pub fn last_point() -> Option<(bool, i32, i32)> {
     if st.x < 0 || st.y < 0 {
         None
     } else {
-        Some((st.tap.is_down(), st.x, st.y))
+        Some((st.count > 0, st.x, st.y))
     }
 }
 
@@ -454,7 +465,7 @@ fn status_text() -> String {
         hex.push_str(&alloc::format!("{:02x}", byte));
     }
     alloc::format!(
-        "touch_addr: {:#04x}\ntouch_ready: {}\ntouch_chip: {:#06x}\ntouch_fw: {:#010x}\ntouch_checkcode: {:#010x}\ntouch_res: {}x{}\ntouch_mode: {:#04x}\ntouch_irqs: {}\ntouch_reads: {}\ntouch_reports: {}\ntouch_presses: {}\ntouch_releases: {}\ntouch_down: {}\ntouch_x: {}\ntouch_y: {}\ntouch_last_ms: {}\ntouch_last_error: {}\ntouch_last_block: {}\n",
+        "touch_addr: {:#04x}\ntouch_ready: {}\ntouch_chip: {:#06x}\ntouch_fw: {:#010x}\ntouch_checkcode: {:#010x}\ntouch_res: {}x{}\ntouch_mode: {:#04x}\ntouch_irqs: {}\ntouch_reads: {}\ntouch_reports: {}\ntouch_presses: {}\ntouch_releases: {}\ntouch_down: {}\ntouch_count: {}\ntouch_x: {}\ntouch_y: {}\ntouch_last_ms: {}\ntouch_last_error: {}\ntouch_last_block: {}\n",
         ADDR,
         st.ready,
         st.chip_type,
@@ -468,7 +479,8 @@ fn status_text() -> String {
         st.reports,
         st.presses,
         st.releases,
-        st.tap.is_down(),
+        st.count > 0,
+        st.count,
         st.x,
         st.y,
         st.last_ms,
@@ -513,7 +525,6 @@ impl crate::vfs::devfs::Device for TouchDevice {
     }
 
     fn ioctl(&self, cmd: u32, arg: usize) -> KResult<usize> {
-        let _ = arg;
         match cmd {
             TOUCH_IOC_STATUS => Ok(status_text().len()),
             TOUCH_IOC_CLEAR => {
@@ -527,6 +538,23 @@ impl crate::vfs::devfs::Device for TouchDevice {
                     | ((y as usize) & 0x3FF)),
                 None => Ok(usize::MAX),
             },
+            TOUCH_IOC_POINTS => {
+                crate::syscall::handler::validate_user(
+                    arg,
+                    core::mem::size_of::<TouchPoints>(),
+                )?;
+                let st = STATE.lock();
+                let tp = TouchPoints {
+                    count: st.count as u32,
+                    x: [st.x, st.x1],
+                    y: [st.y, st.y1],
+                };
+                drop(st);
+                unsafe {
+                    core::ptr::write_volatile(arg as *mut TouchPoints, tp);
+                }
+                Ok(0)
+            }
             _ => Err(KError::NotSupported),
         }
     }

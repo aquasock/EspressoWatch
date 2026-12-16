@@ -1999,3 +1999,42 @@ Touch release latency and the I2C watchdog reset are closed on the operator's pa
 - User Test: PASS
 
 ---
+
+## 59 COMMIT Unreleased 2026-12-16T15:50:58-07:00
+
+#### Coming From:
+
+Unreleased d684cf2
+
+#### Purpose:
+
+Handle the CST9217's two touch points properly so a held d-pad direction can be combined with A or B without sticking.
+
+#### Outcome:
+
+`kernel/src/drivers/touch_report.rs` now holds the pure 15-byte report decoder: point 0 from bytes 1..3 with validity marker byte 6, a second point from bytes 8..10 when the finger count is two and byte 7 is not 0xFF and byte 12 is 0xAB, idle blocks as fifteen 0xFF bytes, no-data 0x00/0xAB blocks rejected, and the 0x16 survivor-promotion block treated as contact at the promoted point's coordinates. `kernel/src/drivers/touch.rs` tracks up to two active points in `TouchState`, updates them on every contact report, releases to zero on the idle block or the 100 ms timeout, exposes the count and both points through the new `TOUCH_IOC_POINTS` ioctl (0x4904), and fires a haptic tap when a second finger lands on a drawn Game Boy control while another is held. `userland/apps/src/bin/gbc.rs` reads `TOUCH_IOC_POINTS` once per frame and ORs `pad_hit` across both active points, so d-pad plus A or B, A plus B and Select/Start chords combine instead of leaving the old primary point stuck after a lift. `tools/tests/touch_report_host/main.rs` and `tools/tests/touch_report_tests.py` add idle, single-point, two-finger, promotion and rejection cases, and `tools/tests/gbc_pad_host/main.rs` adds a multitouch case combining d-pad up with A and checking the 0x16 promotion. The host suite passed 687 of 687 tests with one skip across 20 harnesses, the release build passed, and the deployed image at `0x20000` is 2,816,064 bytes with sha256 `cc980c40e4b3ed103052ddd1fa77b980c92c90c518770e41f2e397ab5d3c0208`; esptool reported `Hash of data verified.` and the serial console booted to the userland shell. No full flash backup was taken this cycle, following the operator's direction not to take one before every build; the latest remains `backups/espressowatch-2026-12-16T1403.bin`. The operator tested the combined d-pad and A/B chord on the watch and reported `works great. pass`. README's touch and `gbc` descriptions and test count were updated, and reference record DEV-014 was revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry fifty-nine of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The multi-touch touch handling is closed on the operator's pass; the next deferred work remains saving cartridge memory to the SD card, which needs a plan and approval first. Remaining open work is holding off espfs compaction while a game runs, the clock ladder edge parked by the operator, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items; sound is not output, and frames are not synchronised to the panel's tearing-effect line on GPIO 6.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/drivers/touch_report.rs
+- tools/tests/gbc_pad_host/drivers.rs
+- tools/tests/gbc_pad_host/main.rs
+- tools/tests/gbc_pad_tests.py
+- tools/tests/touch_report_host/main.rs
+- tools/tests/touch_report_tests.py
+- userland/apps/src/bin/gbc.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

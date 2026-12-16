@@ -51,6 +51,9 @@ class TestGbcPad(unittest.TestCase):
     def test_hit(self):
         self.run_case("hit")
 
+    def test_multitouch(self):
+        self.run_case("multitouch")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

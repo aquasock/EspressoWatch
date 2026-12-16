@@ -121,7 +121,15 @@ impl Fb {
     }
 }
 
-const TOUCH_IOC_LAST: u32 = 0x4903;
+const TOUCH_IOC_POINTS: u32 = 0x4904;
+
+/// Mirror of the kernel's `touch::TouchPoints`.
+#[repr(C)]
+struct TouchPoints {
+    count: u32,
+    x: [i32; 2],
+    y: [i32; 2],
+}
 
 const PAD_RIGHT: u8 = 0x01;
 const PAD_LEFT: u8 = 0x02;
@@ -326,17 +334,19 @@ fn poll_touch(fd: i32) -> u8 {
     if fd < 0 {
         return 0;
     }
-    let v = ioctl(fd, TOUCH_IOC_LAST, 0);
-    if v < 0 {
+    let mut tp = TouchPoints { count: 0, x: [0; 2], y: [0; 2] };
+    let rc = ioctl(fd, TOUCH_IOC_POINTS, &mut tp as *mut TouchPoints as usize);
+    if rc < 0 {
         return 0;
     }
-    let v = v as usize;
-    if (v >> 20) & 1 == 0 {
-        return 0;
+    let n = if tp.count > 2 { 2 } else { tp.count as usize };
+    let mut bits = 0u8;
+    let mut i = 0usize;
+    while i < n {
+        bits |= pad_hit(tp.x[i], tp.y[i]);
+        i += 1;
     }
-    let x = ((v >> 10) & 0x3FF) as i32;
-    let y = (v & 0x3FF) as i32;
-    pad_hit(x, y)
+    bits
 }
 
 fn load_file(path: &str) -> Result<Vec<u8>, ()> {

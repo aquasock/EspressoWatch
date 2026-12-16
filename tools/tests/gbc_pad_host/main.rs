@@ -55,11 +55,49 @@ fn case_hit() {
     assert_eq!(hit_test(118, 250), None, "outside the disc");
 }
 
+fn case_multitouch() {
+    // A two-finger report carrying d-pad up and A maps to both controls at once.
+    let mut b = [0u8; drivers::touch_report::REPORT_LEN];
+    let set0 = |b: &mut [u8; 15], x: i32, y: i32, ev: u8| {
+        b[0] = ev;
+        b[1] = (x >> 4) as u8;
+        b[2] = (y >> 4) as u8;
+        b[3] = (((x & 0xF) as u8) << 4) | ((y & 0xF) as u8);
+        b[6] = drivers::touch_report::ACK_BYTE;
+    };
+    let set1 = |b: &mut [u8; 15], x: i32, y: i32, ev: u8| {
+        b[7] = ev;
+        b[8] = (x >> 4) as u8;
+        b[9] = (y >> 4) as u8;
+        b[10] = (((x & 0xF) as u8) << 4) | ((y & 0xF) as u8);
+        b[12] = drivers::touch_report::ACK_BYTE;
+    };
+    set0(&mut b, 118, 350, 0x06);
+    set1(&mut b, 350, 378, 0x06);
+    b[5] = 2;
+    let r = drivers::touch_report::decode(&b);
+    assert_eq!(r.count, 2);
+    assert_eq!(hit_test(r.x[0], r.y[0]), Some(PadButton::Up));
+    assert_eq!(hit_test(r.x[1], r.y[1]), Some(PadButton::A));
+
+    // Lifting the d-pad finger promotes A into point 0 with event 0x16:
+    // the survivor stays decoded as A rather than as the old position.
+    let mut b = [0u8; 15];
+    set0(&mut b, 350, 378, 0x16);
+    b[5] = 1;
+    b[7] = 0xFF;
+    let r = drivers::touch_report::decode(&b);
+    assert!(r.contact);
+    assert_eq!(r.count, 1);
+    assert_eq!(hit_test(r.x[0], r.y[0]), Some(PadButton::A));
+}
+
 fn main() {
     let name = std::env::args().nth(1).expect("case name");
     match name.as_str() {
         "pixels" => case_pixels(),
         "hit" => case_hit(),
+        "multitouch" => case_multitouch(),
         other => panic!("unknown case {other}"),
     }
 }

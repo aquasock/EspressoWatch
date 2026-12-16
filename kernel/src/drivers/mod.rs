@@ -46,6 +46,7 @@ pub mod timezone;
 pub mod timezone_core;
 pub mod st7789;
 pub mod touch;
+pub mod touch_report;
 pub mod ssh;
 pub mod uart;
 pub mod watchdog;

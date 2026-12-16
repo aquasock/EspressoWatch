@@ -11,3 +11,5 @@ pub mod font_symbol;
 pub mod font;
 #[path = "../../../kernel/src/drivers/gamepad_geom.rs"]
 pub mod gamepad_geom;
+#[path = "../../../kernel/src/drivers/touch_report.rs"]
+pub mod touch_report;
