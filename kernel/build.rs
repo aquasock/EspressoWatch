@@ -42,7 +42,7 @@ const APPS: &[&str] = &[
     "pstree", "pidof", "killall", "pmap", "pwdx",
     "findmnt", "mountpoint", "lsblk", "lslocks", "uuidgen", "ss",
     "gzip", "awk",
-    "sdprobe", "sdread", "button", "lcd", "led", "haptic", "touchpad", "tui", "tuidemo",
+    "sdprobe", "sdread", "button", "lcd", "led", "haptic", "touchpad",
 ];
 
 // Every binary links at the same address and the loader relocates it into whatever
@@ -60,7 +60,7 @@ const LINK_TEXT: u32 = 0x4380_0000; // == psram_exec::slot_text_exec(0)
 // base depends on how many flash pages the image maps. The loader biases data by
 // slot_data(slot) - LINK_DATA, which is why a fixed origin is still correct here.
 const LINK_DATA: u32 = 0x3c17_0000;
-const SLOT_SIZE: u32 = 64 * 1024; // == psram_exec::SLOT_SIZE
+const SLOT_SIZE: u32 = 32 * 1024; // == psram_exec::SLOT_SIZE
 
 // ---------------------------------------------------------------------------
 // Fixup extraction

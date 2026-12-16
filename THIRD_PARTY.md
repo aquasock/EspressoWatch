@@ -75,23 +75,6 @@ modified by this project.
 The TCP/IP stack is `smoltcp`, dual-licensed `0BSD` / `MIT` / `Apache-2.0` at the
 maintainer's option. `0BSD` and `MIT` are GPL-compatible.
 
-## Terminal UI
-
-`userland` links `ratatui-core` 0.1.2 and `ratatui-widgets` 0.3.2 (MIT,
-https://github.com/ratatui/ratatui) for the `tui` demo's terminal model and
-widgets. With default features off they are `#![no_std]` with `alloc`. Their
-transitive dependencies as resolved in `userland/Cargo.lock` are:
-`allocator-api2`, `bitflags`, `castaway`, `cfg-if`, `compact_str`, `darling`,
-`darling_core`, `darling_macro`, `either`, `equivalent`, `foldhash`, `hashbrown`,
-`heck`, `ident_case`, `indoc`, `instability`, `itertools`, `itoa`, `kasuari`,
-`line-clipping`, `lru`, `proc-macro2`, `quote`, `rustversion`, `ryu`,
-`static_assertions`, `strsim`, `strum`, `strum_macros`, `syn`, `thiserror`,
-`thiserror-impl`, `unicode-ident`, `unicode-segmentation`, `unicode-truncate`,
-`unicode-width` -- all dual MIT OR Apache-2.0 unless noted (ratatui-core,
-ratatui-widgets, compact_str, kasuari, lru, strum, unicode-truncate and
-unicode-width are MIT). The widget crate fits the 64 KB userland slots when the
-demo avoids `Layout`, `Gauge`, `Vec`/multi-line text and UI-side `format!`.
-
 ## Terminal emulator
 
 `vt100` 0.18.1 and its dependencies (`vte` 0.15, `itoa`, `unicode-width`,

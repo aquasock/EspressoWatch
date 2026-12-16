@@ -82,10 +82,10 @@ EspressoOS boots on a physical T-Watch Ultra, acquires an IP address over Wi-Fi,
 
 Everything below was exercised on the watch itself, not carried over from the board this port came from.
 
-- **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **659 host unit tests passing** across 16 harnesses (`python3 tools/tests/run_all.py`).
-- **Boot**: kernel initialisation, 128 KB SRAM heap plus 4194304 bytes (4 MB) of QUAD PSRAM added, and the full VFS mounted — espfs on `/`, ramfs on `/tmp`, `/run` and `/mnt`, procfs, sysfs, devfs and littlefs on `/mnt/lfs`.
+- **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **661 host unit tests passing** across 16 harnesses (`python3 tools/tests/run_all.py`).
+- **Boot**: kernel initialisation, 128 KB SRAM heap plus 6291456 bytes (6 MB) of QUAD PSRAM added, and the full VFS mounted — espfs on `/`, ramfs on `/tmp`, `/run` and `/mnt`, procfs, sysfs, devfs and littlefs on `/mnt/lfs`.
 - **PSRAM Execution**: the instruction-bus window at `0x43800000` maps the reserved region and the boot selftest reports `code EXECUTED from PSRAM returned 42`; userland ELFs then load and run from that pool.
-- **Userland**: **226 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
+- **Userland**: **224 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
 - **Shells**: an interactive userland shell on the serial console and over SSH. Verified: `uname -a` reports `EspressoOS esp32s3 0.2.0-dev`, `ls /` lists the twelve root directories, and command output round-trips.
 - **Wi-Fi + TCP/IP**: `wifi scan` returns visible access points, `wifi connect` associates and DHCP assigns an address, and `netstat -l` then shows listeners.
 - **SSH-2.0 Server**: `SSH-2.0-EspressoOS_0.1` with curve25519-sha256, ssh-ed25519 and chacha20-poly1305@openssh.com. The Ed25519 host key is generated from the hardware TRNG on first boot and persisted to NVS. Public-key login from a host is verified against `/etc/authorized_keys`.
@@ -143,7 +143,7 @@ Module tree declared in `kernel/src/main.rs`: `arch`, `coredump`, `drivers`, `fs
 Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
 
 1. **HAL Init**: `esp_hal::init` at max clock frequency (`CpuClock::max()`) with `quad-psram` selected, which is the mode this board's PSRAM is wired for; the octal feature does not find the part here.
-2. **PSRAM Carve-up**: 4 MB reserved at the PSRAM base for the userland executable slot pool (`psram_exec::set_data_base`). Remaining ~4 MB added to kernel heap (`mm::heap::add_psram`).
+2. **PSRAM Carve-up**: 2 MB reserved at the PSRAM base for the userland executable slot pool (`psram_exec::set_data_base`). Remaining ~6 MB added to kernel heap (`mm::heap::add_psram`).
 3. **PSRAM-Exec Verification**: Instruction mapping (`map_instruction`) and `selftest()` execution, copying a `movi a2, 42 / ret` template into a slot, syncing caches, and asserting return value 42.
 4. **Core Driver Init**: Power management (`power`), UART (`uart`), interrupts (`arch::xtensa::interrupts::init`).
 5. **VFS Mounts**:
@@ -151,7 +151,7 @@ Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
    - Mount root `/` from NOR flash (`EspFs::mount()`). Falls back to `ramfs` if EspFs is unformatted or corrupt.
    - Mount `/tmp` (ramfs, `0o1777`), `/run` (ramfs), `/proc` (procfs), `/sys` (sysfs), `/mnt` (ramfs), and `/mnt/lfs` (`LittleFs` on NOR flash).
 6. **PID 0 File Descriptor Table**: Seed `/dev/console` for standard streams (fd 0, 1, 2).
-7. **Userland Deployment**: `install_userland()` inspects all 226 compacted embedded binaries, deploys or updates `/bin/*` on EspFs, and creates canonical `/bin` symlinks (`[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`).
+7. **Userland Deployment**: `install_userland()` inspects all 224 compacted embedded binaries, deploys or updates `/bin/*` on EspFs, and creates canonical `/bin` symlinks (`[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`).
 8. **System Files & CoreDump Setup**: `coredump::init()` scans `0x00FF_0000` for persisted `ECDP` fault records, and `init_etc_files()` seeds `/etc/rc`, canonical LFS 13.1 configuration files (`/etc/nsswitch.conf`, `/etc/locale.conf`, `/etc/inputrc`, `/etc/services.conf`, `/etc/adjtime`, `/etc/timezone`, `/etc/protocols`, `/etc/services`, `/etc/tmpfiles.d/tmp.conf`), declarative `.service` units under `/etc/services.d/`, and FHS symlinks (`/var/run -> /run`, `/var/lock -> /run/lock`, `/etc/mtab -> /proc/self/mounts`). If `/etc/passwd` exists, the kernel logs a warning noting custom SSH credentials are active.
 9. **I2C and SPI Init**: Initialize `I2C0` and `SPI2`.
 10. **Scheduler & Supervisor Bring-up**: Task creation:
@@ -170,17 +170,17 @@ Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
 
 Memory layout defined in `kernel/src/prelude.rs` (`layout`).
 
-- **Kernel Heap** (`kernel/src/mm/heap.rs`): Uses `esp_alloc::HEAP` combining 128 KB internal SRAM and ~4 MB external PSRAM. Heap stats are exposed via `/bin/free` and `/proc/meminfo`.
-- **PSRAM Executable Slot Pool** (`kernel/src/mm/psram_exec.rs`): Reserved 4 MB region split into:
-  - 2 MB text region (mapped on the instruction bus at `0x43800000`; `0x42800000` collides with the data cache's own PSRAM entries).
-  - 2 MB data region, directly above the text half in physical PSRAM.
-  - Assigned as 32 independent slots of 64 KB each (64 KB ITEXT + 64 KB UDATA per slot). Managed via lock-free atomic bitmasks (`AtomicU32`).
+- **Kernel Heap** (`kernel/src/mm/heap.rs`): Uses `esp_alloc::HEAP` combining 128 KB internal SRAM and ~6 MB external PSRAM. Heap stats are exposed via `/bin/free` and `/proc/meminfo`.
+- **PSRAM Executable Slot Pool** (`kernel/src/mm/psram_exec.rs`): Reserved 2 MB region split into:
+  - 1 MB text region (mapped on the instruction bus at `0x43800000`; `0x42800000` collides with the data cache's own PSRAM entries).
+  - 1 MB data region, directly above the text half in physical PSRAM.
+  - Assigned as 32 independent slots of 32 KB each (32 KB ITEXT + 32 KB UDATA per slot). Managed via lock-free atomic bitmasks (`AtomicU32`).
   - Code is written through data alias and executed through instruction bus alias, maintaining cache coherence via `Cache_WriteBack_All` and `Cache_Invalidate_ICache_All`.
 - **Memory Model & Architecture (NOMMU)**:
   - Operates on a single flat physical address space without MMU virtual paging.
   - Task stacks are dynamically allocated from the kernel heap and monitored for stack overflow via the hardware `ASSIST_DEBUG` peripheral (`core_0_sp_min` and `core_0_sp_max` registers).
   - Task stacks are painted with `0xDEADBEEF` at creation; `stack_high_water()` monitors peak stack usage, requiring at least a 25% free margin.
-  - **PSRAM-Exec Slot Isolation**: 32 independent slots of 64 KB in PSRAM enforce execution boundaries for userland ELF binaries.
+  - **PSRAM-Exec Slot Isolation**: 32 independent slots of 32 KB in PSRAM enforce execution boundaries for userland ELF binaries.
   - **Syscall Pointer Validation**: The `validate_user(ptr, len)` routine validates every pointer crossing the syscall boundary, guaranteeing user processes can only read and write within their designated stack range or their process PSRAM data slot.
 - **Hardware PMS (Experimental)** (`kernel/src/mm/mpu.rs`):
   - Optional feature gated under `--features pms` for experimenting with Permission Management System / World Controller privilege separation.
@@ -474,7 +474,7 @@ export RUSTC="$HOME/esp-rust/esp-os/bin/rustc"
 cargo build --release
 ```
 
-`kernel/build.rs` compiles all 226 userland binaries, extracts relocation fixup tables, compacts non-loadable ELF metadata (`compact_elf`), and embeds them into the kernel image. It shells out to `cargo` for each binary, which is why the `esp` toolchain's cargo must come first on `PATH` — the rustup shim resolves instead and the nested build fails with a missing `rust-src` manifest that reads as a dependency problem.
+`kernel/build.rs` compiles all 224 userland binaries, extracts relocation fixup tables, compacts non-loadable ELF metadata (`compact_elf`), and embeds them into the kernel image. It shells out to `cargo` for each binary, which is why the `esp` toolchain's cargo must come first on `PATH` — the rustup shim resolves instead and the nested build fails with a missing `rust-src` manifest that reads as a dependency problem.
 
 Then save an image and write it. The board's console is USB Serial/JTAG and esptool reaches it directly:
 
@@ -508,7 +508,7 @@ The following feature flags are available in `kernel/Cargo.toml`:
 #### Compiling with Custom Profiles:
 
 ```bash
-# Standard Production Build (Single-core ProCpu determinism, baseline memory protection, 226 ELFs):
+# Standard Production Build (Single-core ProCpu determinism, baseline memory protection, 224 ELFs):
 cargo run --release
 
 # Dual-Core SMP Multiprocessing:
@@ -534,7 +534,7 @@ cargo run --release --features "smp pms"
 ========================================
 [kernel] flash: 16 MB usable
 [kernel] / mounted on flash (espfs)
-[kernel] userland: 226 binaries installed/updated in EspFs
+[kernel] userland: 224 binaries installed/updated in EspFs
 [net] connecting to SSID '...'
 [net] associated with AP; negotiating DHCP...
 [net] IP = 192.168.2.146
@@ -548,7 +548,7 @@ esp32s3:~$
 
 ## 5. Complete Command Reference
 
-The system includes **226 userland binaries** in `/bin` (plus 6 canonical symlinks: `[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`) alongside shell built-in commands.
+The system includes **224 userland binaries** in `/bin` (plus 6 canonical symlinks: `[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`) alongside shell built-in commands.
 
 ### Userland Binaries (`/bin/*`)
 
@@ -762,22 +762,20 @@ The system includes **226 userland binaries** in `/bin` (plus 6 canonical symlin
 208. **`ss`**: Dump active TCP and UDP socket endpoints and states (`ss [-t] [-u] [-l] [-a] [-n]`).
 209. **`gzip`**: RFC 1952 GZIP + RFC 1951 DEFLATE LZ77 compressor and decompressor (`gunzip`, `zcat` symlinks supported) (`gzip [-d] [-c] [-k] [-f] [FILE...]`).
 210. **`awk`**: Pattern scanning and field processing language supporting `-F`, `-v`, `BEGIN`/`END`, regex/relational guards, `$0..$NF`/`NR`/`NF`, arithmetic accumulators, and `print` (`awk [-F SEP] [-v VAR=VAL] 'PROGRAM' [FILE...]`).
-211. **`tui`**: Full-screen terminal UI demo built on `ratatui-core` and `ratatui-widgets` (Block and Paragraph widgets over manually computed rectangles; the activity bar is drawn cell-by-cell with block glyphs) with a custom ANSI backend over `libc::write`; switches to the alternate screen, takes raw input, selects with j/k or arrows, ticks an activity bar and exits on q (`tui`). Runs on the panel, over SSH and over rnsh.
-212. **`tuidemo`**: Widget and attribute showcase built on `ratatui-core` and `ratatui-widgets`: bordered `Block`/`Paragraph` panels, bold/dim/italic/underline/inverse/blink text, 16/256/RGB colour swatches, box and block glyphs, wide characters and an animated block-glyph bar; switches to the alternate screen, takes raw input and exits on q (`tuidemo`). Runs on the panel, over SSH and over rnsh.
-213. **`sdread`**: Diagnostic file reader that prints each read byte count and stops at the first error with its offset (`sdread FILE`).
-214. **`sdbench`**: Hashed microSD/FAT32 read-throughput benchmark (`sdbench PATH [CHUNK]`), reporting elapsed time and a data hash so early or repeated reads cannot inflate the number.
-215. **`netmon`**: Diagnostic sampler that prints `/proc/net/diag` at a fixed interval (`netmon`), used to see whether the net task is still advancing during a stall.
-216. **`rns`**: Reticulum node status and manual announce tool (`rns status|announce|allow ...`), printing identity and destination hashes separately.
-217. **`fbdraw`**: Reference client for the shared framebuffer using `embedded-graphics` primitives and text, then presenting the frame (`fbdraw`).
-218. **`fbanim`**: Framebuffer animation benchmark drawing a moving 32x32 block into the mapped PSRAM frame and presenting only its 32-row band (`fbanim [FRAMES]`, default 120).
-219. **`ptytest`**: End-to-end pseudoterminal probe covering line editing, `isatty`, and raw-mode behaviour through `/dev/ptmx` (`ptytest`).
-220. **`clock`**: Prints the current clock time in a box drawn with the panel font's block and box glyphs (`clock`).
-221. **`sdprobe`**: Userland microSD SPI bring-up probe speaking CMD0/CMD8/ACMD41 over `/dev/spi0` and `/dev/gpio` without the kernel driver or filesystem (`sdprobe`).
-222. **`button`**: Reads the onboard BOOT button through `/dev/btn0`, reporting the driver's press count and state (`button`).
-223. **`lcd`**: Panel bring-up utility for the `/dev/lcd0` node (`lcd info|...`); on this board the CO5300 drive lives behind the framebuffer path.
-224. **`led`**: Sets the WS2812B bead through `/dev/rgb0` (`led <RRGGBB>|status`); not initialised on this board because GPIO 38 is the panel's QSPI data lane.
-225. **`haptic`**: Drives the DRV2605 haptic amplifier through `/dev/haptic0` (`haptic tap|play N|stop|status`).
-226. **`touchpad`**: Queries the CST9220 touch controller through `/dev/touch0` (`touchpad status|clear|last`), reporting chip info, counters and the last decoded point.
+211. **`sdread`**: Diagnostic file reader that prints each read byte count and stops at the first error with its offset (`sdread FILE`).
+212. **`sdbench`**: Hashed microSD/FAT32 read-throughput benchmark (`sdbench PATH [CHUNK]`), reporting elapsed time and a data hash so early or repeated reads cannot inflate the number.
+213. **`netmon`**: Diagnostic sampler that prints `/proc/net/diag` at a fixed interval (`netmon`), used to see whether the net task is still advancing during a stall.
+214. **`rns`**: Reticulum node status and manual announce tool (`rns status|announce|allow ...`), printing identity and destination hashes separately.
+215. **`fbdraw`**: Reference client for the shared framebuffer using `embedded-graphics` primitives and text, then presenting the frame (`fbdraw`).
+216. **`fbanim`**: Framebuffer animation benchmark drawing a moving 32x32 block into the mapped PSRAM frame and presenting only its 32-row band (`fbanim [FRAMES]`, default 120).
+217. **`ptytest`**: End-to-end pseudoterminal probe covering line editing, `isatty`, and raw-mode behaviour through `/dev/ptmx` (`ptytest`).
+218. **`clock`**: Prints the current clock time in a box drawn with the panel font's block and box glyphs (`clock`).
+219. **`sdprobe`**: Userland microSD SPI bring-up probe speaking CMD0/CMD8/ACMD41 over `/dev/spi0` and `/dev/gpio` without the kernel driver or filesystem (`sdprobe`).
+220. **`button`**: Reads the onboard BOOT button through `/dev/btn0`, reporting the driver's press count and state (`button`).
+221. **`lcd`**: Panel bring-up utility for the `/dev/lcd0` node (`lcd info|...`); on this board the CO5300 drive lives behind the framebuffer path.
+222. **`led`**: Sets the WS2812B bead through `/dev/rgb0` (`led <RRGGBB>|status`); not initialised on this board because GPIO 38 is the panel's QSPI data lane.
+223. **`haptic`**: Drives the DRV2605 haptic amplifier through `/dev/haptic0` (`haptic tap|play N|stop|status`).
+224. **`touchpad`**: Queries the CST9220 touch controller through `/dev/touch0` (`touchpad status|clear|last`), reporting chip info, counters and the last decoded point.
 
 ---
 
@@ -837,7 +835,7 @@ EspressoOS/
 │   └── config.toml          # Xtensa target config and espflash runner setup
 ├── bootloader/              # Second-stage bootloader skeleton (future phase)
 ├── kernel/                  # EspressoOS Kernel crate
-│   ├── build.rs             # Build script: compiles & compacts 226 userland ELFs + ESPF fixup tables
+│   ├── build.rs             # Build script: compiles & compacts 224 userland ELFs + ESPF fixup tables
 │   ├── src/
 │   │   ├── arch/xtensa/     # Context switch, ISR vectors, and SYSTIMER driver
 │   │   ├── drivers/         # Drivers: gpio, uart, i2c, spi, crypto, flash, settings, power, ble (ble_hci, att, smp), wifi, ssh
@@ -856,7 +854,7 @@ EspressoOS/
 │   └── Cargo.toml
 ├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), and tests/ (659 host unit tests)
 ├── userland/                # no_std userland workspace (executes from PSRAM)
-│   ├── apps/src/bin/        # Source code for 226 userland binaries (/bin/*)
+│   ├── apps/src/bin/        # Source code for 224 userland binaries (/bin/*)
 │   ├── libc/                # Userland base library: _start, syscall wrappers, allocator
 │   └── Cargo.toml
 ├── Cargo.lock               # Cargo workspace lockfile
@@ -894,11 +892,11 @@ Flash layout defined in `kernel/src/prelude.rs` and `partitions.csv`:
 ### SRAM and PSRAM Memory Layout
 - **Internal SRAM (512 KB)**: 128 KB allocated to internal kernel heap; remainder used for system stack and vendor Wi-Fi/Bluetooth buffers.
 - **External QUAD PSRAM (8 MB)**:
-  - ~4 MB dedicated to dynamic kernel heap.
-  - 4 MB reserved for userland execution pool (`psram_exec`):
-    - Executable text mapping on instruction bus: `0x43800000` (2 MB).
-    - Data mapping directly above the text half (2 MB).
-    - 32 slots of 64 KB.
+  - ~6 MB dedicated to dynamic kernel heap.
+  - 2 MB reserved for userland execution pool (`psram_exec`):
+    - Executable text mapping on instruction bus: `0x43800000` (1 MB).
+    - Data mapping directly above the text half (1 MB).
+    - 32 slots of 32 KB.
 
 ---
 

@@ -1118,3 +1118,44 @@ The faster full-frame display path is closed on the operator's pass. Remaining o
 - User Test: PASS
 
 ---
+
+## 35 COMMIT Unreleased 2026-12-15T20:06:46-07:00
+
+#### Coming From:
+
+Unreleased fb240bb
+
+#### Purpose:
+
+Drop the ratatui TUI framework and its demo binaries and return the userland PSRAM execution pool to 2 MB with 32 KB slots so the reclaimed 2 MB returns to the kernel heap.
+
+#### Outcome:
+
+`kernel/src/mm/psram_exec.rs` and `kernel/build.rs` were returned to `USER_REGION_SIZE = 0x20_0000` and `SLOT_SIZE = 32 * 1024`, keeping 32 slots of 32 KB (1 MB text, 1 MB data) and giving the kernel PSRAM heap about 6 MB; `kernel/src/main.rs` logs `32 x 32 KB PSRAM-Exec slots`. `userland/apps/src/bin/tui.rs` and `tuidemo.rs` were deleted, `ratatui-core` and `ratatui-widgets` were removed from `userland/apps/Cargo.toml`, `userland/Cargo.lock` dropped their 354 lines of transitive dependencies, and both binaries were removed from the build `APPS` list, leaving 224 binaries. `THIRD_PARTY.md` lost its Terminal UI section, comments in `kernel/src/mm/user_heap.rs`, `kernel/src/syscall/table.rs` and `userland/libc/src/lib.rs` were updated, and README's memory layout, binary counts, test count and command reference were corrected. The release build passed with the image at 2,765,344 bytes, sha256 `1382f4b2031e6aaee9b897caab86c93cb3967d3fc1fac15885453813952845e2`, flashed at 0x20000 with its hash verified. On the watch `/proc/meminfo` reported MemTotal 6422528 bytes, MemUsed 768788, MemFree 5653740, SlotsTotal 32 and SlotsUsed 5; `pmap` showed 32K text and data ranges for `sh`; the stale `/bin/tui` and `/bin/tuidemo` files left in espfs by the old installs were removed and `sh`, `uname`, `ls`, `awk` and `pmap` worked over SSH. The operator tested the build and reported `works good. pass`. The host suite passed 661 of 661 tests with one existing skip. Reference record SOC-002 and its quick-index row were revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry thirty-five with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The 2 MB pool is restored and the ratatui framework is removed; a lighter replacement for interactive widgets can be chosen later. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- THIRD_PARTY.md
+- kernel/build.rs
+- kernel/src/main.rs
+- kernel/src/mm/psram_exec.rs
+- kernel/src/mm/user_heap.rs
+- kernel/src/syscall/table.rs
+- userland/Cargo.lock
+- userland/apps/Cargo.toml
+- userland/apps/src/bin/tui.rs
+- userland/apps/src/bin/tuidemo.rs
+- userland/libc/src/lib.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

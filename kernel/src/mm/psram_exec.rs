@@ -20,7 +20,7 @@ pub const MMU_PAGE_SIZE: u32 = 0x1_0000;
 /// returns 42 at 0x43800000, which is what establishes this as the cause.
 pub const USER_IBUS_BASE: u32 = 0x4380_0000;
 
-pub const USER_REGION_SIZE: u32 = 0x40_0000;
+pub const USER_REGION_SIZE: u32 = 0x20_0000;
 
 use crate::arch::xtensa::interrupts;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -108,35 +108,33 @@ pub fn ibus_addr(offset: u32) -> u32 {
 // ---------------------------------------------------------------------------
 // Slot pool
 //
-// The reserved 4 MB is split in half: the low 2 MB is the text image, reachable
+// The reserved 2 MB is split in half: the low 1 MB is the text image, reachable
 // for execution through the instruction-bus alias at USER_IBUS_BASE, and the high
-// 2 MB is the data image, addressed directly. A slot is one index into both
+// 1 MB is the data image, addressed directly. A slot is one index into both
 // halves at once.
 //
-// 64 KB per slot: the slot is split into a 64 KB text image and a 64 KB data
+// 32 KB per slot: the slot is split into a 32 KB text image and a 32 KB data
 // image, and the two halves must each be exactly half of USER_REGION_SIZE, so the
-// slot size has to divide the text region evenly on a 4096 boundary. With a 4 MB
-// region that allows 32 x 64 KB, which is what is armed here.
+// slot size has to divide the text region evenly on a 4096 boundary. With a 2 MB
+// region that allows 32 x 32 KB, which is what is armed here.
 //
 // The region was raised from 1 MB to 2 MB on 2026-12-10 for concurrency, after
 // measuring the alternative. At 1 MB the pool was 16 slots of 32 KB, which is the
 // only size that fits every binary: under the 32 x 16 KB layout the linker
 // overflows ITEXT by 55 bytes on sh, and sh is the one binary that would have to
-// be trimmed to reach it. It was raised to 4 MB (32 slots of 64 KB) on 2026-12-14
-// after the ratatui TUI ran out of slot: ratatui-widgets overflowed the 32 KB
-// ITEXT by 75 KB and UDATA by 1.9 KB, and even ratatui-core alone filled UDATA
-// to 97%. Doubling the slot keeps 32 slots of concurrency while giving each
-// binary 64 KB of text and 64 KB of data; the kernel PSRAM heap shrinks from
-// about 6 MB to about 4 MB, which the watch's ~700 KB working set has ample room
-// in. The MMU has room: the instruction-bus window is 32 MB of 64 KB pages and
-// this maps 64 of 512 entries at 0x43800000, entries 384..447, whose data-side
-// aliases begin at 0x3D800000 and end at 0x3DC00000 -- still past the end of the
-// 8 MB part, so nothing else claims them. SLOT_COUNT is bounded at 32 by
-// SLOTS_USED being one u32, so a wider pool needs a wider bitmap before it needs
-// more silicon.
+// be trimmed to reach it. It was briefly doubled to 4 MB (32 slots of 64 KB) on
+// 2026-12-14 for the ratatui TUI demos, and returned to 2 MB on 2026-12-15 when
+// ratatui was dropped from the tree; every remaining binary fits the 32 KB slot
+// and the reclaimed 2 MB goes back to the kernel PSRAM heap (about 6 MB total).
+// The MMU has room: the instruction-bus window is 32 MB of 64 KB pages and this
+// maps 32 of 512 entries at 0x43800000, entries 384..415, whose data-side
+// aliases begin at 0x3D800000 and end at 0x3DC00000 -- past the end of the 8 MB
+// part, so nothing else claims them. SLOT_COUNT is bounded at 32 by SLOTS_USED
+// being one u32, so a wider pool needs a wider bitmap before it needs more
+// silicon.
 //
-// The largest p_align any binary declares is 4096, which 65536 is a multiple of.
-// The bias a slot implies is i * 65536, so it is always a multiple of 4 -- which
+// The largest p_align any binary declares is 4096, which 32768 is a multiple of.
+// The bias a slot implies is i * 32768, so it is always a multiple of 4 -- which
 // L32R needs, because it addresses its literal pool as
 // (label - ((PC + 3) & !3)) >> 2 and a bias that is not word-aligned would shift
 // that rounding and break every literal load.
@@ -147,7 +145,7 @@ pub fn ibus_addr(offset: u32) -> u32 {
 // LLVM Xtensa backend refuses to emit it.
 // ---------------------------------------------------------------------------
 
-pub const SLOT_SIZE: u32 = 64 * 1024;
+pub const SLOT_SIZE: u32 = 32 * 1024;
 
 pub const SLOT_COUNT: u32 = 32;
 

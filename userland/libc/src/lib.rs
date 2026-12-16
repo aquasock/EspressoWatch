@@ -908,8 +908,7 @@ const HEAP_HDR: usize = core::mem::size_of::<HeapBlock>();
 /// the 32 KB data slot alongside the program's own statics, and could not grow.
 /// This one keeps only a pointer in the static and asks the kernel for memory as
 /// it needs it. Free blocks are reused and coalesced with a physically adjacent
-/// free successor, so per-frame allocations (ratatui's diff buffer) do not grow
-/// the heap every frame.
+/// free successor, so repeated allocations do not grow the heap.
 struct HeapAllocator {
     head: UnsafeCell<*mut HeapBlock>,
 }

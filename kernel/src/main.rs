@@ -53,7 +53,7 @@ const GNSS_PRIO: u8 = 24;
 /// Whether to run the PSRAM instruction-execution selftest at boot.
 ///
 /// Off because it faults on this board while PSRAM itself is healthy: the same
-/// pages serve 4 MB of heap and accept a copy, but a call through the
+/// pages serve the kernel heap and accept a copy, but a call through the
 /// instruction-bus alias dies at `USER_IBUS_BASE + 3` with `LoadProhibited`.
 /// Turn it on to reproduce that fault as a crash, not to boot.
 const RUN_PSRAM_EXEC_SELFTEST: bool = true;
@@ -125,8 +125,8 @@ fn main() -> ! {
             // The selftest copies a two-instruction probe into PSRAM and calls it
             // through the instruction-bus alias. On the T-Watch Ultra that call
             // faults with LoadProhibited at USER_IBUS_BASE + 3, while the same
-            // PSRAM is writable and readable through the data window and 4 MB of
-            // it is already serving as heap -- so the mapping is not proven to
+            // PSRAM is writable and readable through the data window and the heap
+            // above it is already serving as RAM -- so the mapping is not proven to
             // carry executable code here even though it carries data. Running it
             // is therefore opt-in: a fault inside the diagnostic would take the
             // whole kernel down before it can report anything, which is the one
@@ -307,7 +307,7 @@ fn main() -> ! {
     let _ = vfs::symlink("/run/lock", "/var/lock");
 
     klog::log_msg("EspressoOS 0.2.0-dev (xtensa-esp32s3-none-elf) kernel initialized");
-    klog::log_msg("Memory: 128 KB SRAM heap + 8 MB Quad PSRAM (32 x 64 KB PSRAM-Exec slots)");
+    klog::log_msg("Memory: 128 KB SRAM heap + 8 MB Quad PSRAM (32 x 32 KB PSRAM-Exec slots)");
     klog::log_msg("VFS: mounted devfs, espfs (/), littlefs (/mnt/lfs), ramfs (/tmp, /run, /mnt), procfs, sysfs");
     BOOT_VFS_MS.store(
         arch::xtensa::timer::uptime_ms() as u32,

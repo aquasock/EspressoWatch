@@ -1,8 +1,7 @@
 //! Per-process heap blocks allocated through the `Heap` syscall (51).
 //!
 //! Userland's image lives in a fixed 32 KB data slot, which is enough for code and
-//! static data but not for a heap: the `ratatui` terminal buffers alone are about
-//! 144 KB at 45x40. A process that needs memory calls the `Heap` syscall and gets a
+//! static data but not for a heap. A process that needs memory calls the `Heap` syscall and gets a
 //! zeroed block from the kernel's PSRAM heap; the block is directly addressable
 //! because there is no MMU, and is recorded here so `validate_user` accepts pointers
 //! into it and the reaper frees it when the process is gone.
@@ -21,8 +20,8 @@ use crate::prelude::*;
 /// the kernel heap's own chunks and covers every normal userland allocation.
 const HEAP_ALIGN: usize = 16;
 
-/// Largest single request. With 6 MB of PSRAM heap a TUI process needs around
-/// 200 KB; a megabyte cap per call stops a runaway allocator from eating the heap.
+/// Largest single request. With 6 MB of PSRAM heap a process can need hundreds
+/// of kilobytes; a megabyte cap per call stops a runaway allocator from eating the heap.
 const MAX_REQUEST: usize = 1024 * 1024;
 
 struct Chunk {
