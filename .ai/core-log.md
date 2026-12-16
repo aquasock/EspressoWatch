@@ -1056,3 +1056,33 @@ The `wifi forget` console path is closed on the operator's pass. Remaining open 
 - User Test: PASS
 
 ---
+
+## 33 COMMIT Unreleased 2026-12-15T19:04:43-07:00
+
+#### Coming From:
+
+Unreleased 37def22
+
+#### Purpose:
+
+Verify that the Reticulum ERAL allow-list record survives a watch reset and that its changes persist in both directions.
+
+#### Outcome:
+
+The check was run on the watch over SSH with no firmware change. Before the test `/proc/net/rns` read `allow_mode: list`, `allow_entries: 1` with the stored Sideband identity and `allow_refusals: 0`. Adding a temporary test identity with `rns allow` returned `rns: ok` and the report moved to `allow_entries: 2` with both entries shown. A reset returned `allow_mode: list`, `allow_entries: 2`, both entries intact. Removing the temporary identity with `rns disallow` returned `rns: ok`, the report returned to `allow_entries: 1` with the original entry intact, and a second reset kept `allow_mode: list`, `allow_entries: 1` with only the original entry. No firmware was built or deployed in this diagnostic-only cycle; the host suite was not rerun because no source changed. RNS-018's verification was revised with the persistence result and the explicit reset check is now closed. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry thirty-three with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, no Files Modified entries for the diagnostic work, and allowed Status values.
+
+#### Next Steps:
+
+The ERAL persistence check is closed. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
