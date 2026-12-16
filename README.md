@@ -82,7 +82,7 @@ EspressoOS boots on a physical T-Watch Ultra, acquires an IP address over Wi-Fi,
 
 Everything below was exercised on the watch itself, not carried over from the board this port came from.
 
-- **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **661 host unit tests passing** across 16 harnesses (`python3 tools/tests/run_all.py`).
+- **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **671 host unit tests passing** across 17 harnesses (`python3 tools/tests/run_all.py`).
 - **Boot**: kernel initialisation, 128 KB SRAM heap plus 6291456 bytes (6 MB) of QUAD PSRAM added, and the full VFS mounted — espfs on `/`, ramfs on `/tmp`, `/run` and `/mnt`, procfs, sysfs, devfs and littlefs on `/mnt/lfs`.
 - **PSRAM Execution**: the instruction-bus window at `0x43800000` maps the reserved region and the boot selftest reports `code EXECUTED from PSRAM returned 42`; userland ELFs then load and run from that pool.
 - **Userland**: **225 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
@@ -196,7 +196,7 @@ Memory layout defined in `kernel/src/prelude.rs` (`layout`).
   - Strategy: Priority-aware selection where the ready task with the highest priority is dispatched first, with Round-Robin fairness among tasks of identical priority.
   - Core Execution Model:
     - **Default (Single-Core ProCpu)**: The scheduler binds tasks to `Core 0` (ProCpu), ensuring deterministic, jitter-free timing for `esp-wifi` MAC/PHY interrupts and avoiding spinlock contention on memory-mapped peripheral registers.
-    - **Dual-Core SMP (`--features smp`)**: Boots both ProCpu and AppCpu, assigning per-core idle loops and distributing ready userland processes across both cores.
+    - **Dual-Core SMP (`smp`, on by default)**: Boots both ProCpu and AppCpu with per-core idle loops. Every task runs on ProCpu except one that asks for an internal-RAM stack, currently `gbc`, which is pinned to AppCpu. Each core holds the other in internal RAM while it uses flash or flushes the caches.
   - Preemption: SYSTIMER generates 100 Hz ticks (10 ms). Quantum is set to 5 ticks (50 ms).
   - Context Switch (Model B): ISR frame dispatcher modifies the saved register frame (`save_frame`) in-place, swapping current and next task frame pointers.
 - **Process Management** (`kernel/src/scheduler/process.rs`):
@@ -500,7 +500,7 @@ The following feature flags are available in `kernel/Cargo.toml`:
 | Feature Flag | Default State | Rationale & Architectural Description |
 | :--- | :--- | :--- |
 | `syscall-trap` | **Enabled** | Enables CPU trap handling for system calls via `syscall` instruction (EXCCAUSE=1). |
-| `smp` | *Disabled* | Enables dual-core execution on ProCpu and AppCpu. *Disabled by default* to guarantee deterministic, jitter-free real-time servicing of the Wi-Fi PHY/MAC interrupt handlers in `esp-wifi` and eliminate spinlock bus contention across shared memory-mapped peripheral registers. |
+| `smp` | **Enabled** | Enables dual-core execution on ProCpu and AppCpu. `gbc` runs on AppCpu and everything else on ProCpu. Emulation speed is the same as on one core so far, about 43 frames per second. Build with `--no-default-features --features syscall-trap` for a single-core kernel. |
 | `pms` | *Disabled* | Enables hardware Peripheral & Memory Protection Unit (PMS) monitor and World-1 sandboxing. *Disabled by default* because baseline software memory protection (32 PSRAM-Exec execution slots and stack canary guards) is always active, while strict hardware World-1 traps would restrict unbuffered zero-copy DMA access used by peripheral drivers. |
 | `diag-ble-sync` | *Disabled* | Diagnostic feature for synchronous BLE execution. |
 | `diag-32k-stack` | *Disabled* | Increases default task stack size to 32 KB for diagnostic testing. |
@@ -508,17 +508,14 @@ The following feature flags are available in `kernel/Cargo.toml`:
 #### Compiling with Custom Profiles:
 
 ```bash
-# Standard Production Build (Single-core ProCpu determinism, baseline memory protection, 225 ELFs):
+# Standard Production Build (dual-core, baseline memory protection, 225 ELFs):
 cargo run --release
 
-# Dual-Core SMP Multiprocessing:
-cargo run --release --features smp
+# Single-core build:
+cargo run --release --no-default-features --features syscall-trap
 
 # Hardware Memory Protection & World-1 Sandbox Enforcement:
 cargo run --release --features pms
-
-# Complete Subsystems Profile (Dual-core SMP + PMS Hardware Protection):
-cargo run --release --features "smp pms"
 ```
 
 ### 4.5 Expected serial output
@@ -853,7 +850,7 @@ EspressoOS/
 │   │   ├── prelude.rs       # Memory layout, system constants, and prelude imports
 │   │   └── session.rs       # Session channels (UART / SSH)
 │   └── Cargo.toml
-├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), and tests/ (659 host unit tests)
+├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), smp_stress.py (repeated shell-command stress test), and tests/ (671 host unit tests)
 ├── userland/                # no_std userland workspace (executes from PSRAM)
 │   ├── apps/src/bin/        # Source code for 225 userland binaries (/bin/*)
 │   ├── libc/                # Userland base library: _start, syscall wrappers, allocator

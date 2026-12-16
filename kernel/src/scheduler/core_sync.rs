@@ -37,17 +37,25 @@ mod imp {
         let stack: &'static mut Stack<APP_STACK_SIZE> =
             unsafe { &mut *core::ptr::addr_of_mut!(APP_CORE_STACK) };
 
+        crate::arch::xtensa::quiesce::init_this_core();
+        // Set before the start, not after: core 1 is held only when this is
+        // set, and it runs from flash from its first moment. A request made
+        // before core 1 can answer waits until it can.
+        SMP_RUNNING.store(true, Ordering::Release);
         match cpu_control.start_app_core(stack, app_core_main) {
             Ok(guard) => {
                 core::mem::forget(guard);
-                SMP_RUNNING.store(true, Ordering::Release);
                 println!("[smp] APP_CPU (core 1) started");
             }
-            Err(_) => println!("[smp] ERROR: failed to start the APP_CPU"),
+            Err(_) => {
+                SMP_RUNNING.store(false, Ordering::Release);
+                println!("[smp] ERROR: failed to start the APP_CPU");
+            }
         }
     }
 
     fn app_core_main() {
+        crate::arch::xtensa::quiesce::init_this_core();
         crate::arch::xtensa::timer::init_core1();
         crate::scheduler::run_secondary();
     }

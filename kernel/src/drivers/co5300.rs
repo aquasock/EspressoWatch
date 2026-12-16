@@ -571,6 +571,9 @@ pub fn present_scaled(
     let mut sy = 0usize;
     let mut first = true;
     while err.is_none() && sy < sh {
+        // BUS is held with interrupts masked for the whole frame. Answering here
+        // keeps the other core's flash access from waiting more than a chunk.
+        crate::arch::xtensa::quiesce::poll();
         let ns = core::cmp::min(src_rows_per_chunk, sh - sy);
         let nbytes = ns * scale * row_bytes;
 

@@ -8,6 +8,11 @@ pub(super) fn next_ready(sched: &mut Scheduler, core: usize) -> Option<Tid> {
     let mut highest_prio = 0u8;
 
     for (i, &tid) in sched.ready.iter().enumerate() {
+        // The other core is still on this task's stack; see `leaving`.
+        #[cfg(feature = "smp")]
+        if sched.leaving[1 - core] == Some(tid) {
+            continue;
+        }
         if let Some(t) = sched.tasks.get(&tid) {
             if t.affinity.is_none() || t.affinity == Some(core) {
                 if best_idx.is_none() || t.priority > highest_prio {

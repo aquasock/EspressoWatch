@@ -27,11 +27,16 @@ impl SpinLock {
     }
 
     pub fn lock(&self) {
+        // Answer the other core before and while waiting. Interrupts are masked
+        // here, so this is the only way it can be answered, and it may be
+        // holding the very lock this core is about to wait for.
+        super::quiesce::poll();
         while self
             .locked
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
+            super::quiesce::poll();
             core::hint::spin_loop();
         }
     }
@@ -122,7 +127,6 @@ impl<T: ?Sized> Mutex<T> {
     pub fn lock(&self) -> MutexGuard<'_, T> {
         let irq_state = interrupts::disable();
         let core = current_core_id();
-        let caller = core::panic::Location::caller();
         if self.owner.load(Ordering::Relaxed) == core {
             interrupts::restore(irq_state);
             let site = self.owner_site.load(Ordering::Relaxed);
@@ -143,63 +147,7 @@ impl<T: ?Sized> Mutex<T> {
                 }
             }
         }
-        let mut spins: u32 = 0;
-        loop {
-            if self.lock.try_lock() {
-                break;
-            }
-            spins = spins.saturating_add(1);
-            if spins == 30_000_000 {
-                let holder = self.owner.load(Ordering::Relaxed);
-                let site = self.owner_site.load(Ordering::Relaxed);
-                if site != 0 {
-                    let held = unsafe { &*(site as *const core::panic::Location<'static>) };
-                    crate::arch::xtensa::debug_exc::dbg_bytes(
-                        b"\n!!MLOCK waiter core=");
-                    crate::arch::xtensa::debug_exc::dbg_bytes(
-                        if core == 1 { b"0" } else { b"1" });
-                    crate::arch::xtensa::debug_exc::dbg_bytes(b" holder_core=");
-                    crate::arch::xtensa::debug_exc::dbg_bytes(
-                        if holder == 1 { b"0" } else if holder == 2 { b"1" } else { b"?" });
-                    crate::arch::xtensa::debug_exc::dbg_bytes(b" owner_site=");
-                    let line = held.line();
-                    let col = held.column();
-                    let mut b = [0u8; 32];
-                    let mut n = 0usize;
-                    let mut v = line;
-                    let mut tmp = [0u8; 10];
-                    let mut k = 0usize;
-                    if v == 0 { b[n] = b'0'; n += 1; }
-                    while v > 0 { tmp[k] = b'0' + (v % 10) as u8; v /= 10; k += 1; }
-                    while k > 0 { k -= 1; b[n] = tmp[k]; n += 1; }
-                    b[n] = b':'; n += 1;
-                    v = col;
-                    k = 0;
-                    if v == 0 { b[n] = b'0'; n += 1; }
-                    while v > 0 { tmp[k] = b'0' + (v % 10) as u8; v /= 10; k += 1; }
-                    while k > 0 { k -= 1; b[n] = tmp[k]; n += 1; }
-                    crate::arch::xtensa::debug_exc::dbg_bytes(&b[..n]);
-                    crate::arch::xtensa::debug_exc::dbg_bytes(b" waiter_site=");
-                    let wl = caller.line();
-                    let wc = caller.column();
-                    let mut n = 0usize;
-                    let mut v = wl;
-                    let mut k = 0usize;
-                    if v == 0 { b[n] = b'0'; n += 1; }
-                    while v > 0 { tmp[k] = b'0' + (v % 10) as u8; v /= 10; k += 1; }
-                    while k > 0 { k -= 1; b[n] = tmp[k]; n += 1; }
-                    b[n] = b':'; n += 1;
-                    v = wc;
-                    k = 0;
-                    if v == 0 { b[n] = b'0'; n += 1; }
-                    while v > 0 { tmp[k] = b'0' + (v % 10) as u8; v /= 10; k += 1; }
-                    while k > 0 { k -= 1; b[n] = tmp[k]; n += 1; }
-                    b[n] = b'\n'; n += 1;
-                    crate::arch::xtensa::debug_exc::dbg_bytes(&b[..n]);
-                }
-            }
-            core::hint::spin_loop();
-        }
+        self.lock.lock();
         self.owner.store(core, Ordering::Relaxed);
         self.owner_site.store(
             core::panic::Location::caller() as *const core::panic::Location<'static> as usize,

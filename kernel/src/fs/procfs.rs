@@ -1349,7 +1349,9 @@ type         : rng\n"
                      sched_repaired {}\n\
                      sched_foreign_ticks {}\n\
                      cache_syncs {}\n\
-                     cache_sync_max_us {}\n",
+                     cache_sync_max_us {}\n\
+                     core_holds {}\n\
+                     core_hold_wait_max_us {}\n",
                     busy,
                     idle,
                     busy,
@@ -1363,7 +1365,9 @@ type         : rng\n"
                     crate::scheduler::repaired_switches(),
                     crate::scheduler::foreign_ticks(),
                     crate::mm::psram_exec::sync_stats().0,
-                    crate::mm::psram_exec::sync_stats().1
+                    crate::mm::psram_exec::sync_stats().1,
+                    crate::arch::xtensa::quiesce::stats().0,
+                    crate::arch::xtensa::quiesce::stats().1
                 )
             }
             ProcFsFile::SysKernelHostname => {

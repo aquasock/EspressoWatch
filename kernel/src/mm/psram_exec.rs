@@ -23,6 +23,7 @@ pub const USER_IBUS_BASE: u32 = 0x4380_0000;
 pub const USER_REGION_SIZE: u32 = 0x20_0000;
 
 use crate::arch::xtensa::interrupts;
+use crate::arch::xtensa::quiesce::with_other_core_held;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 static DATA_BASE: AtomicU32 = AtomicU32::new(0);
@@ -331,14 +332,13 @@ pub fn sync_stats() -> (u32, u32) {
 /// boot, where programs are launched while the BLE controller is interrupting
 /// constantly. ESP-IDF documents the erratum, and the mask, in
 /// `esp_rom/patches/esp_rom_cache_writeback_esp32s3.S`; it also suspends the
-/// data cache's autoload around the flush, as here. The other-core case is
-/// covered by `dcache_writeback_all_frozen` below, which freezes DCache around
-/// the write-back so a task on the AppCpu waits instead of reading a line being
-/// written back.
+/// data cache's autoload around the flush, as here. The other core is
+/// held in internal RAM for the duration, so it can neither touch a line being
+/// written back nor fetch through the instruction cache while it is invalidated.
 #[inline(never)]
 #[link_section = ".rwtext"]
 pub fn sync_caches() {
-    sync_caches_inner(None);
+    with_other_core_held(|| sync_caches_inner(None));
 }
 
 /// Like [`sync_caches`], but drops only the instruction lines covering the
@@ -348,7 +348,7 @@ pub fn sync_caches() {
 #[inline(never)]
 #[link_section = ".rwtext"]
 pub fn sync_caches_text(text_exec: u32, text_size: u32) {
-    sync_caches_inner(Some((text_exec, text_size)));
+    with_other_core_held(|| sync_caches_inner(Some((text_exec, text_size))));
 }
 
 #[inline(never)]

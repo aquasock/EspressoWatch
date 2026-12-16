@@ -142,6 +142,9 @@ rules:
 | What must a hand-built initial task frame set in PS | `API-020` |
 | Why must the PID 1 supervisor not block in wait for /bin/init | `API-021` |
 | How does the panel console avoid polling for input and output | `API-022` |
+| What may the other core do while this one uses flash or flushes the caches | `API-023`, `API-019` |
+| Why not stop the other core with park_core | `API-023` |
+| When may an exited task's stack be freed on two cores | `API-024` |
 | Why does the whole board freeze during a bulk SSH transfer | `API-003`, `API-001` |
 | How does a frozen board recover without a human pressing reset | `API-004`, `API-001` |
 | Why does a lock report itself re-entered after an interrupt | `API-005`, `API-001`, `API-003` |
@@ -303,6 +306,8 @@ API-019: "The ESP32-S3 can return wrong data for a cache line the CPU touches wh
 API-020: "A hand-built initial task frame must set PS.EXCM, because the level-1 restore path writes PS before EPC1 and rfe; without it esp-wifi's interrupts can nest in that gap and overwrite EPC1, starting the new task at a BLE address"
 API-021: "PID 1's supervisor must not block in sys_wait for /bin/init, because PID 1 also adopts children whose parent exited and sys_wait(0) returns whichever child becomes a zombie; a blocking wait mistakes an adopted child's exit for init exiting, leaks that zombie's PSRAM slot and starts a second /bin/init alongside the live one"
 API-022: "The panel console is event-driven rather than tick-polled: SessionChannel::read blocks on the input ring for direct panel fds and push_input wakes the waiter, while session writes and decoded BLE keys wake the panel task through EVENT_PANEL so echo and redraw do not wait for a 10 ms poll"
+API-023: "No core may fetch or load through the caches during an SPI1 flash operation or a cache flush; on two cores the other one must first confirm it is spinning in internal RAM, because stopping it with the RTC stall bits (park_core) still ended in an IllegalInstruction at a correct instruction; quiesce::with_other_core_held does this, and a core waiting for a kernel lock answers it by polling"
+API-024: "preempt_switch runs on the outgoing task's stack until rfe, after the scheduler lock is released, so on two cores a task being switched away from must not be dispatched or have its stack freed by the other core until its own core has next entered the scheduler; Scheduler::leaving records it"
 ```
 
 ---
@@ -1576,7 +1581,7 @@ Records are grouped in the order of the topic catalog, and numbered within each 
   status: VERIFIED
   verified_date: 2026-12-15
   statement: "While a data-cache write-back triggered through EXTMEM_DCACHE_SYNC_CTRL_REG is in progress, an access to a line being written back can return wrong data. ESP-IDF documents two ways to hit it: the same core enters an interrupt handler that touches the line, or the other core touches it. Its workaround masks all interrupts and freezes the data cache, and its Cache_WriteBack_Addr wrapper suspends the cache's autoload around the operation. The ROM's Cache_WriteBack_All does none of this itself: it calls Cache_WriteBack_Items, which starts the write-back and polls for completion."
-  consequence: "Task stacks in this kernel are in PSRAM, so an interrupt taken during the flush saves its frame into lines being written back and may reload it corrupted. The ELF loader flushes on every program launch, and startup launches programs while the BLE controller is scanning, which is why the fault appeared as an intermittent crash or hang about four seconds into boot and was attributed to the BLE blob. psram_exec::sync_caches now masks to INTLEVEL 15 with interrupts::disable, suspends and resumes the data cache autoload, and restores the previous level. It is the only caller of the write-back, and tools/tests/cache_sync_tests.py fails if the mask is lost or another caller appears. The flush took at most 1,996 us in the readings taken, so interrupts are held off for about 2 ms per launch; /proc/stat reports cache_syncs and cache_sync_max_us. The other-core case is not covered: a build with the smp feature would also need the cache freeze."
+  consequence: "Task stacks in this kernel are in PSRAM, so an interrupt taken during the flush saves its frame into lines being written back and may reload it corrupted. The ELF loader flushes on every program launch, and startup launches programs while the BLE controller is scanning, which is why the fault appeared as an intermittent crash or hang about four seconds into boot and was attributed to the BLE blob. psram_exec::sync_caches now masks to INTLEVEL 15 with interrupts::disable, suspends and resumes the data cache autoload, and restores the previous level. It is the only caller of the write-back, and tools/tests/cache_sync_tests.py fails if the mask is lost or another caller appears. The flush took at most 1,996 us in the readings taken, so interrupts are held off for about 2 ms per launch; /proc/stat reports cache_syncs and cache_sync_max_us. The other-core case is covered by holding the other core in internal RAM for the whole flush (API-023)."
   sources:
     - "ESP-IDF components/esp_rom/patches/esp_rom_cache_writeback_esp32s3.S: the erratum description and cache_writeback_items_freeze"
     - "ESP-IDF components/esp_rom/patches/esp_rom_cache_esp32s2_esp32s3.c: Cache_WriteBack_Addr, interrupt mask and autoload suspend"
@@ -1630,6 +1635,35 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "kernel/src/drivers/att.rs: push_bytes EVENT_PANEL wake"
     - "Measurement on this watch 2026-12-15 (core-log entry 27)"
   verification: "On the watch after the change the panel shell showed as blocked on input in ps with panel_input_pending 0, the panel task waited on EVENT_PANEL instead of running on a tick, and the operator tested the touch buttons and panel console and reported `works perfect. pass`."
+
+- record_id: API-023
+  kind: EXTERNAL
+  topic_id: API
+  title: "The other core must confirm it is spinning in internal RAM before a flash operation or cache flush"
+  status: VERIFIED
+  verified_date: 2026-12-16
+  statement: "SPI0, which serves the instruction and data caches, shares its bus with SPI1, which performs flash reads, writes and erases. ESP-IDF requires every CPU to execute and access data only from internal RAM during an SPI1 operation, and its flash API has the other core poll in a busy loop until the operation completes. esp-storage 0.5.0 leaves this to the caller."
+  consequence: "kernel/src/arch/xtensa/quiesce.rs provides with_other_core_held(f): it masks interrupts, asks the other core to hold, waits for the answer, runs f and releases it. The other core answers from a level-1 software interrupt (Software2 for core 0, Software3 for core 1) or from poll(), which SpinLock::lock calls before and while waiting. Polling is required, because the requester usually holds a kernel Mutex and a core waiting for that Mutex has interrupts masked. The hold loop is in .rwtext and uses only registers. Three rules follow: every flash operation and both cache flushes go through it; f must not take a kernel Mutex, which the held core may own; and esp-hal's critical_section must not be held while calling it or while waiting for a kernel lock, because neither of those waits polls. Code that holds a lock for long with interrupts masked should call poll() itself, as co5300::present_scaled does per chunk. /proc/stat reports core_holds and core_hold_wait_max_us. tools/tests/flash_guard_tests.py holds the source to this shape."
+  sources:
+    - "ESP-IDF v5.3.1 docs/en/api-reference/peripherals/spi_flash/spi_flash_concurrency.rst: When the Caches Are Disabled"
+    - "kernel/src/arch/xtensa/quiesce.rs: with_other_core_held, poll, hold"
+    - "kernel/src/drivers/flash.rs, kernel/src/mm/psram_exec.rs: callers"
+    - "Measurement on this watch 2026-12-16 (core-log entry 50), tools/smp_stress.py"
+  verification: "Unguarded, a loop of `export A=1`, which appends to the shell history in flash, faulted after 49 and after 203 commands; in the second case both cores took an IllegalInstruction at the same valid PC. Stopping the other core with CpuControl::park_core around flash operations alone passed about 11,100 such commands, but program launches while gbc drew still failed after 11, 741, 2,441 and 3,041. JTAG on the 2,441 failure showed the first fault as an IllegalInstruction on core 1 at 0x420107c1 in co5300::dma_half_duplex, with the code there reading back identical to the image. That build also flushed the caches without holding the other core, so the measurements do not separate that from the arbitrary stop point as the cause. With the hold used for both, 10,000 launches with gbc drawing and 10,000 `export` commands completed with no fault. The longest wait for the other core read after boot was 109 us; it was not read under load."
+
+- record_id: API-024
+  kind: EXTERNAL
+  topic_id: API
+  title: "A task being switched away from still occupies its stack after the scheduler lock is released"
+  status: INFERRED
+  verified_date: 2026-12-16
+  statement: "xtensa-lx-rt's exception exit runs on the stack of the task that was interrupted: window spills and the return through the handler use it until .RestoreContext loads the next task's frame and executes rfe. On one core nothing else can run in that interval. On two cores the other core can take the scheduler lock as soon as it is released and dispatch that task, or reap it and free its stack, while it is still in use."
+  consequence: "Scheduler::leaving in kernel/src/scheduler/mod.rs records, per core, the task that core last switched away from. preempt_switch sets it on a switch and clears it when the same core next enters, by which time it is on another stack. reap_zombies_except does not free a task listed there, and policy::next_ready does not give it to the other core."
+  sources:
+    - "vendor/xtensa-lx-rt/src/exception/asm.rs: .RestoreContext and the interrupt return path"
+    - "kernel/src/scheduler/mod.rs: preempt_switch, leaving, reap_zombies_except"
+    - "kernel/src/scheduler/policy.rs: next_ready"
+  verification: "Inferred from the code path; no capture shows this race happening. The stress runs recorded in API-023 passed with the rule in place, but that does not isolate it."
 
 - record_id: DEV-007
   kind: DEVICE

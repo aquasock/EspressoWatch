@@ -111,10 +111,11 @@ change adds an SGR blink mode bit (5/6 set, 25 clear) and `Cell::blink()`.
 
 `xtensa-lx-rt` 0.18.0 provides the startup and exception entry for the Xtensa
 LX7. A locally patched copy lives at `vendor/xtensa-lx-rt` (MIT OR Apache-2.0,
-see the crate's `Cargo.toml`) and is selected with `[patch.crates-io]`; the
-only change makes the level-1 interrupt entry set `PS.INTLEVEL` to 15 instead
-of 1 so esp-wifi's level-2 and level-3 handlers cannot nest inside a kernel
-level-1 handler.
+see the crate's `Cargo.toml`) and is selected with `[patch.crates-io]`. It has
+two changes. The level-1 interrupt entry sets `PS.INTLEVEL` to 15 instead of 1,
+so esp-wifi's level-2 and level-3 handlers cannot nest inside a kernel level-1
+handler. The vector table's linker script places `DoubleExceptionVector` at
+offset 0x3c0, where the ESP32-S3 expects it.
 
 - `xtensa-lx-rt`: MIT OR Apache-2.0 (https://github.com/esp-rs/esp-hal)
 

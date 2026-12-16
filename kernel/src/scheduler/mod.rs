@@ -59,6 +59,17 @@ struct Scheduler {
 
     #[cfg(feature = "smp")]
     idle1: Tid,
+
+    /// The task each core last switched away from, until that core enters
+    /// `preempt_switch` again.
+    ///
+    /// `preempt_switch` runs on the outgoing task's stack and keeps using it
+    /// after the lock is released, all the way to the `rfe`. `current` already
+    /// names the next task by then, so without this the other core sees a
+    /// zombie nobody is running and frees the stack under this one. With one
+    /// core the window cannot be observed: interrupts are masked throughout.
+    #[cfg(feature = "smp")]
+    leaving: [Option<Tid>; 2],
 }
 
 impl Scheduler {
@@ -78,7 +89,10 @@ impl Scheduler {
             if t.state == TaskState::Zombie && *tid != keep {
                 #[cfg(feature = "smp")]
                 {
-                    if *tid == self.current || *tid == self.current1 {
+                    if *tid == self.current
+                        || *tid == self.current1
+                        || self.leaving.contains(&Some(*tid))
+                    {
                         continue;
                     }
                 }
@@ -228,6 +242,8 @@ pub fn init() {
             current1: IDLE_TID,
             #[cfg(feature = "smp")]
             idle1: IDLE_TID,
+            #[cfg(feature = "smp")]
+            leaving: [None; 2],
         };
 
         if let Ok(idle) = Task::new(
@@ -794,10 +810,6 @@ fn idle_entry(_arg: usize) {
         unsafe {
             core::arch::asm!("waiti 0");
         }
-        #[cfg(feature = "smp")]
-        if core_id() == 1 {
-            continue;
-        }
         yield_now();
     }
 }
@@ -984,6 +996,12 @@ pub fn preempt_switch(save_frame: &mut esp_hal::xtensa_lx_rt::exception::Context
     {
         let mut guard = SCHED.lock();
         if let Some(s) = guard.as_mut() {
+            // Back here, so this core has finished with the stack it last left.
+            #[cfg(feature = "smp")]
+            {
+                s.leaving[core] = None;
+            }
+
             #[cfg(feature = "smp")]
             let cur = if core == 1 { s.current1 } else { s.current };
             #[cfg(not(feature = "smp"))]
@@ -1132,6 +1150,10 @@ pub fn preempt_switch(save_frame: &mut esp_hal::xtensa_lx_rt::exception::Context
                 crate::mm::mpu::configure_stack_guard(core, base, top);
 
                 if next != cur {
+                    #[cfg(feature = "smp")]
+                    {
+                        s.leaving[core] = Some(cur);
+                    }
                     SWITCHES.fetch_add(1, Ordering::Relaxed);
                     *save_frame = next_task.context.frame;
                     crate::mm::mpu::prepare_world_switch(

@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::arch::xtensa::quiesce::with_other_core_held;
 use crate::arch::xtensa::sync::Mutex;
 use crate::prelude::*;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -38,9 +39,14 @@ pub fn io_stats() -> FlashIoStats {
     }
 }
 
+/// Serialises the driver. Every operation inside it goes through
+/// [`with_other_core_held`], one sector at a time: the caches and this driver
+/// share the flash chip, and a cache miss on the other core during an SPI1
+/// operation returns garbage. The calling core is safe in ROM with interrupts
+/// masked.
 fn with_flash<R>(f: impl FnOnce(&mut FlashStorage) -> R) -> R {
     let mut guard = FLASH.lock();
-    let fs = guard.get_or_insert_with(FlashStorage::new);
+    let fs = guard.get_or_insert_with(|| with_other_core_held(FlashStorage::new));
     f(fs)
 }
 
@@ -68,7 +74,19 @@ const fn sector_base(offset: u32) -> u32 {
 pub fn read(offset: u32, buf: &mut [u8]) -> KResult<()> {
     check_range(offset, buf.len())?;
 
-    let res = with_flash(|fs| fs.read(offset, buf).map_err(|_| KError::IoError));
+    let res = with_flash(|fs| {
+        // Split at sector boundaries so each chunk is one ROM read when aligned.
+        let mut at = offset;
+        let mut rest: &mut [u8] = buf;
+        while !rest.is_empty() {
+            let room = SECTOR_SIZE - at as usize % SECTOR_SIZE;
+            let (chunk, tail) = rest.split_at_mut(room.min(rest.len()));
+            with_other_core_held(|| fs.read(at, chunk)).map_err(|_| KError::IoError)?;
+            at += chunk.len() as u32;
+            rest = tail;
+        }
+        Ok(())
+    });
     if res.is_ok() {
         READ_OPS.fetch_add(1, Ordering::Relaxed);
         let sectors = ((buf.len() + 511) / 512) as u32;
@@ -87,7 +105,18 @@ pub fn write(offset: u32, buf: &[u8]) -> KResult<()> {
         return Ok(());
     }
 
-    let res = with_flash(|fs| fs.write(offset, buf).map_err(|_| KError::IoError));
+    let res = with_flash(|fs| {
+        let mut at = offset;
+        let mut rest = buf;
+        while !rest.is_empty() {
+            let room = SECTOR_SIZE - at as usize % SECTOR_SIZE;
+            let (chunk, tail) = rest.split_at(room.min(rest.len()));
+            with_other_core_held(|| fs.write(at, chunk)).map_err(|_| KError::IoError)?;
+            at += chunk.len() as u32;
+            rest = tail;
+        }
+        Ok(())
+    });
     if res.is_ok() {
         WRITE_OPS.fetch_add(1, Ordering::Relaxed);
         let sectors = ((buf.len() + 511) / 512) as u32;
@@ -102,7 +131,9 @@ pub fn erase_sector(offset: u32) -> KResult<()> {
     check_range(base, SECTOR_SIZE)?;
     let end = base + SECTOR_SIZE as u32;
 
-    let res = with_flash(|fs| fs.erase(base, end).map_err(|_| KError::IoError));
+    let res = with_flash(|fs| {
+        with_other_core_held(|| fs.erase(base, end)).map_err(|_| KError::IoError)
+    });
     if res.is_ok() {
         ERASE_OPS.fetch_add(1, Ordering::Relaxed);
         WRITE_OPS.fetch_add(1, Ordering::Relaxed);
@@ -147,13 +178,12 @@ pub fn erase_block(offset: u32) -> KResult<()> {
     check_range(offset, BLOCK_SIZE)?;
     let block = offset / BLOCK_SIZE as u32;
     let res = with_flash(|_fs| {
-        if rom_spiflash_unlock() != 0 {
-            return Err(KError::IoError);
-        }
-        if rom_spiflash_erase_block(block) != 0 {
-            return Err(KError::IoError);
-        }
-        Ok(())
+        with_other_core_held(|| {
+            if rom_spiflash_unlock() != 0 || rom_spiflash_erase_block(block) != 0 {
+                return Err(KError::IoError);
+            }
+            Ok(())
+        })
     });
     if res.is_ok() {
         ERASE_OPS.fetch_add(1, Ordering::Relaxed);

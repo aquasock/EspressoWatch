@@ -9,7 +9,6 @@ pub fn dispatch(
     args: &[usize],
     frame: *mut esp_hal::xtensa_lx_rt::exception::Context,
 ) -> isize {
-    crate::arch::xtensa::timer::progress();
     let sc = match Syscall::from_usize(num) {
         Some(s) => s,
         None => return KError::NotSupported.as_errno(),

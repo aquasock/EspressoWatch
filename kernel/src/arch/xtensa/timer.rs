@@ -1,12 +1,11 @@
 #![allow(dead_code)]
 
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use esp_hal::handler;
 use esp_hal::timer::systimer::SystemTimer;
 use esp_hal::timer::{AnyTimer, PeriodicTimer};
 use esp_hal::Blocking;
-use esp_hal::xtensa_lx_rt::exception::Context;
 
 use super::sync::Mutex;
 
@@ -47,25 +46,11 @@ fn invoke_tick_handler() {
     }
 }
 
-pub static CORE0_PC: AtomicU32 = AtomicU32::new(0);
-pub static CORE0_PS: AtomicU32 = AtomicU32::new(0);
-pub static CORE0_A0: AtomicU32 = AtomicU32::new(0);
-pub static CORE0_A1: AtomicU32 = AtomicU32::new(0);
-pub static PROGRESS: AtomicU32 = AtomicU32::new(0);
-
-pub fn progress() {
-    PROGRESS.fetch_add(1, Ordering::Relaxed);
-}
-
-fn systimer_tick_isr(save_frame: &mut Context) {
-    crate::arch::xtensa::debug_exc::dbg_bytes(b".");
+#[handler]
+fn systimer_tick_isr() {
     if let Some(t) = PERIODIC.lock().as_mut() {
         t.clear_interrupt();
     }
-    CORE0_PC.store(save_frame.PC, Ordering::Relaxed);
-    CORE0_PS.store(save_frame.PS, Ordering::Relaxed);
-    CORE0_A0.store(save_frame.A0, Ordering::Relaxed);
-    CORE0_A1.store(save_frame.A1, Ordering::Relaxed);
 
     invoke_tick_handler();
 }
@@ -73,10 +58,12 @@ fn systimer_tick_isr(save_frame: &mut Context) {
 #[cfg(feature = "smp")]
 #[handler]
 fn systimer_tick_isr_core1() {
-    // DIAG E3: raw tick marker + clear via PAC, no locks, no state.
-    let st = unsafe { &*esp_hal::peripherals::SYSTIMER::PTR };
-    st.int_clr().write(|w| w.target1().clear_bit_by_one());
-    crate::arch::xtensa::debug_exc::dbg_bytes(b":");
+    if let Some(t) = PERIODIC1.lock().as_mut() {
+        t.clear_interrupt();
+    }
+    // Only core 0 advances the global tick counter and wakes sleepers; core 1's
+    // tick is for its own slice expiry and to wake its idle loop.
+    crate::scheduler::tick_core1();
 }
 
 /// Starts the 100 Hz scheduler tick on the AppCpu. Must be called from core 1;
@@ -118,21 +105,7 @@ pub fn init() {
     let alarm: AnyTimer = systimer.alarm0.into();
     let mut periodic = PeriodicTimer::new(alarm);
 
-    // Install our context-aware handler manually: the `#[handler]` const type
-    // is a zero-argument fn, but esp-hal's dispatch calls handlers as
-    // `fn(&mut Context)`.
-    unsafe {
-        let f: fn(&mut Context) = systimer_tick_isr;
-        let raw: unsafe extern "C" fn() = core::mem::transmute(f);
-        esp_hal::interrupt::bind_interrupt(
-            esp_hal::peripherals::Interrupt::SYSTIMER_TARGET0,
-            raw,
-        );
-        let _ = esp_hal::interrupt::enable(
-            esp_hal::peripherals::Interrupt::SYSTIMER_TARGET0,
-            esp_hal::interrupt::Priority::Priority1,
-        );
-    }
+    periodic.set_interrupt_handler(systimer_tick_isr);
 
     let periodo_us: u64 = 1_000_000u64 / TICK_HZ as u64;
 

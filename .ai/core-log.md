@@ -1657,3 +1657,52 @@ Investigate why core 1 takes an Illegal Instruction exception (cause 0) at the e
 - User Test: FAIL
 
 ---
+
+## 50 COMMIT Unreleased 2026-12-16T10:35:39-07:00
+
+#### Coming From:
+
+Unreleased 8537b98
+
+#### Purpose:
+
+Find and fix the dual-core corruption that crashed the watch when a program was launched while `gbc` ran on core 1, and return the tree to a build without diagnostics.
+
+#### Outcome:
+
+The cause was one core running through the caches while the other used the flash chip: flash and the caches share a bus, ESP-IDF requires both cores to stay in internal RAM during such an operation, and nothing in this kernel enforced that, so a loop of `export A=1`, which appends to the shell history, faulted after 49 and 203 commands. A first fix that stopped the other core with `CpuControl::park_core` around flash operations passed about 11,100 such commands, but program launches with `gbc` drawing still failed after 11, 741, 2,441 and 3,041, so work stopped and the user approved a revised plan. `kernel/src/arch/xtensa/quiesce.rs` now makes the other core confirm it is spinning in internal RAM before any flash operation or program-load cache flush, and a core waiting for a kernel lock answers the request by polling, which avoids deadlock; the park fix and an unheld cache flush were replaced together, so the tests do not show which of the two caused the later failures. The scheduler also records the task each core is switching away from, so the other core cannot run it or free its stack early, which is a precaution from reading the code and not a captured fault, and a fault inside the fault handler now prints `!F` with the PC and stops that core instead of recursing through RAM, a path not exercised on hardware. All diagnostics from entries 48 and 49 were removed. The release build passed, the single-core configuration compiles, the host suite passed 671 of 671 tests with one skip, and the deployed image at `0x20000` is 2,809,056 bytes with sha256 `8f79731e73457024a3de534596503dd2baf6c03eb00be4262282a55560924e4d`. On the watch it completed 10,000 program launches with `gbc` drawing, 10,000 `export` commands, 150 `gbc` start and exit cycles and 300 of 300 boots with no fault, using `tools/smp_stress.py` and `tools/boot_soak.py`. `gbc` ran 600 frames in 13.95 s, about 43 frames per second with about 16 ms of emulation per frame, so dual core gives no speed gain over the 42.6 of entry 46, and the 7.7 ms per frame in entry 47 is superseded as an apparent arithmetic error. The files `zelda.gbc` and `zelda2.gbc` on the SD card are truncated, so a complete copy was added as `/mnt/sd/zelda_dx.gbc`. The user ran the build and reported `works good. pass`. The reference gained API-023 and API-024 and a revised API-019, and the README and third-party notes were corrected. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry.
+
+#### Next Steps:
+
+Add saving to `gbc`, which the user deferred until this cycle passed: the emulator core tracks cartridge save memory but nothing writes it to a file, so in-game saves are lost on exit, and writing them to the SD card would avoid internal flash. To gain speed from the second core, overlap drawing with emulation, since they currently run one after the other on core 1. An espfs compaction during play slows `gbc` for about 11 seconds, and deferring it while a game runs is a possible small change. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items.
+
+#### Files Modified:
+
+- kernel/Cargo.toml
+- kernel/src/arch/xtensa/debug_exc.rs
+- kernel/src/arch/xtensa/interrupts.rs
+- kernel/src/arch/xtensa/mod.rs
+- kernel/src/arch/xtensa/quiesce.rs
+- kernel/src/arch/xtensa/sync.rs
+- kernel/src/arch/xtensa/timer.rs
+- kernel/src/drivers/co5300.rs
+- kernel/src/drivers/flash.rs
+- kernel/src/fs/procfs.rs
+- kernel/src/mm/psram_exec.rs
+- kernel/src/scheduler/core_sync.rs
+- kernel/src/scheduler/mod.rs
+- kernel/src/scheduler/policy.rs
+- kernel/src/syscall/handler.rs
+- kernel/src/syscall/trap.rs
+- README.md
+- THIRD_PARTY.md
+- tools/smp_stress.py
+- tools/tests/flash_guard_tests.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
