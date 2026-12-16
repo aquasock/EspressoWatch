@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Checks the emulator core's arithmetic and bit instructions on the host.
+
+SBC did not store its result, and the rotates and shifts on (HL) did not store
+their flags. Neither crashes anything: Zelda DX drew its title screen with most
+of the background missing. These run generated programs on `vendor/gnuboy` itself
+and compare against the documented instruction set. Needs a host `rustc`; skipped
+without one.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import unittest
+
+from espfs_flash_tests import host_rustc
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CORE = os.path.join(HERE, "..", "..", "vendor", "gnuboy", "src", "lib.rs")
+
+
+@unittest.skipUnless(host_rustc(), "no host rustc")
+class TestGnuboyCpu(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("RUST", "CARGO"))}
+        base = [host_rustc(), "--edition", "2021", "-O", "-A", "warnings",
+                "--out-dir", cls.tmp.name]
+        for args in (["--crate-type", "rlib", "--crate-name", "gnuboy_core", CORE],
+                     ["--crate-name", "gnuboy_host", "-L", cls.tmp.name,
+                      "--extern", "gnuboy_core", os.path.join(HERE, "gnuboy_host", "main.rs")]):
+            r = subprocess.run(base + args, env=env, capture_output=True, text=True)
+            if r.returncode:
+                raise AssertionError("host build of gnuboy failed:\n" + r.stderr)
+        cls.exe = os.path.join(cls.tmp.name, "gnuboy_host")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_case(self, name):
+        r = subprocess.run([self.exe, name], capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_alu(self):
+        self.run_case("alu")
+
+    def test_cb_on_registers(self):
+        self.run_case("cb_register")
+
+    def test_cb_on_memory(self):
+        self.run_case("cb_memory")
+
+
+if __name__ == "__main__":
+    unittest.main()

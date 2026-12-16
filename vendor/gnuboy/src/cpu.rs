@@ -122,7 +122,8 @@ impl Gnuboy {
                     | zflag(lo)
                     | (FH & ((a ^ n ^ lo) << 1))
                     | neg.wrapping_shl(4));
-                if kind == 2 {
+                // CP only compares; SUB and SBC both keep the result.
+                if kind != 7 {
                     self.cpu.set_a(lo);
                 }
             }
@@ -250,12 +251,12 @@ impl Gnuboy {
             _ => {}
         }
 
+        self.cpu.set_f(f);
         if is_hl {
             self.writeb(hl, val);
             4
         } else {
             self.set_r8(idx, val);
-            self.cpu.set_f(f);
             2
         }
     }

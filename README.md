@@ -82,7 +82,7 @@ EspressoOS boots on a physical T-Watch Ultra, acquires an IP address over Wi-Fi,
 
 Everything below was exercised on the watch itself, not carried over from the board this port came from.
 
-- **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **671 host unit tests passing** across 17 harnesses (`python3 tools/tests/run_all.py`).
+- **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **674 host unit tests passing** across 18 harnesses (`python3 tools/tests/run_all.py`).
 - **Boot**: kernel initialisation, 128 KB SRAM heap plus 6291456 bytes (6 MB) of QUAD PSRAM added, and the full VFS mounted — espfs on `/`, ramfs on `/tmp`, `/run` and `/mnt`, procfs, sysfs, devfs and littlefs on `/mnt/lfs`.
 - **PSRAM Execution**: the instruction-bus window at `0x43800000` maps the reserved region and the boot selftest reports `code EXECUTED from PSRAM returned 42`; userland ELFs then load and run from that pool.
 - **Userland**: **225 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
@@ -850,7 +850,7 @@ EspressoOS/
 │   │   ├── prelude.rs       # Memory layout, system constants, and prelude imports
 │   │   └── session.rs       # Session channels (UART / SSH)
 │   └── Cargo.toml
-├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), smp_stress.py (repeated shell-command stress test), and tests/ (671 host unit tests)
+├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), smp_stress.py (repeated shell-command stress test), and tests/ (674 host unit tests)
 ├── userland/                # no_std userland workspace (executes from PSRAM)
 │   ├── apps/src/bin/        # Source code for 225 userland binaries (/bin/*)
 │   ├── libc/                # Userland base library: _start, syscall wrappers, allocator

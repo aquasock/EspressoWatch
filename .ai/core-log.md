@@ -1706,3 +1706,36 @@ Add saving to `gbc`, which the user deferred until this cycle passed: the emulat
 - User Test: PASS
 
 ---
+
+## 51 COMMIT Unreleased 2026-12-16T10:59:18-07:00
+
+#### Coming From:
+
+Unreleased e7d83df
+
+#### Purpose:
+
+Fix the `gbc` graphics bug the user photographed, in which the Zelda DX title screen drew with most of its background missing.
+
+#### Outcome:
+
+The fault was in the Rust port of gnuboy and reproduced on the host, where the C original drew the same ROM correctly and the two first differed at frame 2988 as the intro's camera pan began. `vendor/gnuboy/src/cpu.rs` had two mistakes: `SBC` computed its flags but did not store the result in A, and the CB-prefixed rotates and shifts on `(HL)` wrote the value back but did not store the flags. With both fixed, the port's frames matched the C core's exactly over six runs of 30,000 frames with random button input. `tools/tests/gnuboy_cpu_tests.py` builds the core for the host and checks the immediate-operand arithmetic instructions and every CB-prefixed instruction on a register and on memory, for all 256 input values with carry clear and set, against the documented instruction set; it fails on the old core. A full 16 MiB flash backup was taken before flashing, as `backups/espressowatch-2026-12-16T1038.bin`, and its app slot matches the entry 50 image. The release build passed, the host suite passed 674 of 674 tests with one skip, and the deployed image at `0x20000` is 2,809,184 bytes with sha256 `603ea37a45fdc042b38f81f5eb64827a6485362628bdee6545c63560fe7bff37`; `/bin/gbc` on the watch matches the binary built into it. A 4,200-frame run through the intro and title took 83.6 s, about 50 frames per second, with emulation between about 10 and 17 ms per frame and presentation steady at about 6.8 ms. The user checked the title screen and reported `looks good now. pass`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry.
+
+#### Next Steps:
+
+Bring `gbc` to 60 frames per second, which the user asked for next; the plan is to be agreed after comparing with the Game Boy port in the Escapement and tinydesk-twatch projects. Saving cartridge memory to the SD card follows that. Remaining open work is holding off espfs compaction while a game runs, the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items.
+
+#### Files Modified:
+
+- README.md
+- tools/tests/gnuboy_cpu_tests.py
+- tools/tests/gnuboy_host/main.rs
+- vendor/gnuboy/src/cpu.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
