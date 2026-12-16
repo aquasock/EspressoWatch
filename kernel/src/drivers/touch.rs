@@ -320,6 +320,7 @@ pub fn service() {
 
     let now = crate::arch::xtensa::timer::uptime_ms();
     let mut st = STATE.lock();
+    let mut haptic_press = false;
     st.last_error = !got;
     if !got {
         if st.tap.is_down() && now.wrapping_sub(st.last_ms) >= RELEASE_MS {
@@ -349,6 +350,12 @@ pub fn service() {
         let y = ((b[2] as i32) << 4) | ((b[3] & 0x0F) as i32);
         let was_down = st.tap.is_down();
         let hit = st.tap.press(x, y);
+        if !was_down
+            && crate::drivers::wifi::emu_mode()
+            && crate::drivers::gamepad_geom::hit_test(x, y).is_some()
+        {
+            haptic_press = true;
+        }
         st.x = x;
         st.y = y;
         st.last_ms = now;
@@ -377,6 +384,10 @@ pub fn service() {
             st.tap.release();
             st.releases = st.releases.saturating_add(1);
         }
+    }
+    drop(st);
+    if haptic_press {
+        let _ = crate::drivers::haptic::tap();
     }
 }
 

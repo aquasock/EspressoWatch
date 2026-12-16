@@ -1896,3 +1896,34 @@ The Game Boy control graphics are closed on the operator's pass; the next deferr
 - User Test: PASS
 
 ---
+
+## 56 COMMIT Unreleased 2026-12-16T14:33:50-07:00
+
+#### Coming From:
+
+Unreleased d6f395a
+
+#### Purpose:
+
+Make a fresh touch-down on the drawn Game Boy d-pad, A or B give one haptic tap while `gbc` runs.
+
+#### Outcome:
+
+`kernel/src/drivers/touch.rs` now records a `haptic_press` flag in `service()` when a new touch gesture begins during emulator mode and `gamepad_geom::hit_test(x, y)` matches the drawn d-pad, A or B geometry; after releasing the touch state lock it calls `haptic::tap()` once, so held reports and slides still do not repeat the buzz. Hidden margin buttons remain inert and visible margin buttons keep their existing haptic path through `panelterm::margin_button_pressed`. The host suite passed 680 of 680 tests with one skip, the release build passed, and the deployed image at `0x20000` is 2,815,808 bytes with sha256 `f09630c691209683b1f18eaffa283c8c58959754cf733f52fb1786242eedc35c`; esptool reported `Hash of data verified.` and the serial console booted to the userland shell. No full flash backup was taken this cycle, following the operator's direction not to take one before every build; the latest remains `backups/espressowatch-2026-12-16T1403.bin`. The operator tested the build on the watch and reported `works good, pass`. README's `gbc` description and reference records DEV-013 and DEV-018 were revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry fifty-six of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The Game Boy control haptics are closed on the operator's pass; the next deferred work remains saving cartridge memory to the SD card, which needs a plan and approval first. Remaining open work is holding off espfs compaction while a game runs, the clock ladder edge parked by the operator, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items; sound is not output, and frames are not synchronised to the panel's tearing-effect line on GPIO 6.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/touch.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
