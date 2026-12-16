@@ -1627,3 +1627,33 @@ Fix the vector table in `vendor/xtensa-lx-rt/exception-esp32.x.jinja` so `Double
 - User Test: FAIL
 
 ---
+
+## 49 COMMIT Unreleased 2026-12-16T01:26:45-07:00
+
+#### Coming From:
+
+Unreleased e2e49a1
+
+#### Purpose:
+
+Fix the double-exception vector placement in the vendored `xtensa-lx-rt` linker template so the hardware's DoubleExceptionVector slot is not zero padding, and record the first fault the repaired build exposes.
+
+#### Outcome:
+
+`vendor/xtensa-lx-rt/exception-esp32.x.jinja` now leaves the unused 64-byte slot after `UserExceptionVector` (0x380..0x3c0) as explicit padding instead of `ALIGN(128)`, so `_DoubleExceptionVector` links at `0x403783c0`, matching `XCHAL_DOUBLEEXC_VECTOR_VADDR = 0x400003C0` for the ESP32-S3; an earlier attempt to place every vector from the `XCHAL_*_VECOFS` values rendered into the template overflowed `vectors_seg` at link time and was replaced with the minimal pad, and `xtensa-esp32s3-elf-nm` confirmed the full table (`_WindowOverflow4` at 0x40378000 through `_Level7InterruptVector` at 0x403782c0, `_KernelExceptionVector` 0x40378300, `_UserExceptionVector` 0x40378340, `_DoubleExceptionVector` 0x403783c0). The release build passed, the host suite passed 662 of 662 tests with no skips, and the image `/tmp/esp-vfix.bin` is 2,887,696 bytes with sha256 `a9fbd6f35312d92bf51e1862792e3cd350ce6c4ee1ba40db5e5603e580d41979`, flashed at `0x20000` with the E3 diagnostic instrumentation still in place. On the watch, a 170-second serial stress loop of repeated `export A=1` ran about 1700 iterations without the silent wedge or RTC watchdog reset seen before; it captured one `!!EXC core=1 cause=00000000 pc=4206de54 ps=0006001f a0=8037a26b a1=3c52b040 a2=00000001 a3=0000003a excause=00000000 vaddr=00000000`, where `0x4206de54` resolves to the `#[handler]`-generated wrapper `__esp_hal_internal_systimer_tick_isr_core1` in `kernel/src/arch/xtensa/timer.rs` (the diagnostic handler prints and then loops forever, so core 1 stopped ticking while core 0 kept running the shell), and the exception is now reported instead of turning into a double-exception hang. The core-0 tick marker and core-1 tick marker both appear until that exception; the SMP corruption is not yet fixed and this build is still diagnostic-only and not shippable. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry forty-nine with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Investigate why core 1 takes an Illegal Instruction exception (cause 0) at the entry of the core-1 systimer handler wrapper `__esp_hal_internal_systimer_tick_isr_core1` at `0x4206de54` with `a1=0x3c52b040` in PSRAM heap (not the static AppCpu stack), including whether the esp-hal `#[handler]`/`PeriodicTimer` interrupt route on core 1 is being dispatched on a task stack or with an invalid window/PS state, and give `__user_exception` a way to report without halting core 1 permanently (or catch the fault with OpenOCD/GDB at the moment it happens). Then fix the real SMP root cause behind the earlier allocator bad-free and scheduler mutex re-entry panics, strip all E3 diagnostics (`debug_exc.rs`, tick markers, raw handler binding, `PROGRESS`, mutex spin report, core-1 idle change, `kernel/Cargo.toml` esp-backtrace feature change), re-run tests and stress on hardware, and measure `gbc` timing before asking the operator to pass. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items.
+
+#### Files Modified:
+
+- vendor/xtensa-lx-rt/exception-esp32.x.jinja
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: FAIL
+
+---

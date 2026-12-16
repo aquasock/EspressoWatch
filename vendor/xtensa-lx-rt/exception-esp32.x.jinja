@@ -87,7 +87,10 @@ SECTIONS {
     KEEP(*(.KernelExceptionVector.text));
     . = ALIGN(64);
     KEEP(*(.UserExceptionVector.text));
-    . = ALIGN(128);
+    /* The vector slot after UserException (0x380..0x3c0) is unused on
+       ESP32/S2/S3; the hardware's DoubleExceptionVector is at 0x3c0. */
+    . = ALIGN(64);
+    . = . + 64;
     KEEP(*(.DoubleExceptionVector.text));
     . = ALIGN(64);
     . = ALIGN(0x400);
