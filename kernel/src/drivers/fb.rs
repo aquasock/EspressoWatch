@@ -67,6 +67,25 @@ pub const FBIO_GET_DRAWINFO: u32 = 0x4606;
 pub const FBIO_MAP: u32 = 0x4607;
 /// Presents a horizontal band: `arg = (y_px << 16) | h_px`.
 pub const FBIO_PRESENT_BAND: u32 = 0x4608;
+/// Presents an integer-scaled RGB565 image straight from a user buffer:
+/// `arg` points to an `FbScaled`, bypassing the PSRAM framebuffer.
+pub const FBIO_PRESENT_SCALED: u32 = 0x4609;
+
+/// Argument for `FBIO_PRESENT_SCALED`.
+///
+/// `src` points to a packed `width * height` array of RGB565 pixels with the
+/// high byte first; each pixel is written `scale` times horizontally and
+/// vertically into the rectangle at `(x, y)`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FbScaled {
+    pub src: u32,
+    pub width: u32,
+    pub height: u32,
+    pub x: u32,
+    pub y: u32,
+    pub scale: u32,
+}
 
 /// Layout returned by `FBIO_MAP`.
 ///
@@ -590,6 +609,41 @@ impl Device for FramebufferDevice {
                     return Err(KError::InvalidArgument);
                 }
                 present_band(y, h)?;
+                bump_generation();
+                Ok(0)
+            }
+            FBIO_PRESENT_SCALED => {
+                crate::syscall::handler::validate_user(arg, core::mem::size_of::<FbScaled>())?;
+                let req = unsafe { core::ptr::read_volatile(arg as *const FbScaled) };
+                let sw = req.width as usize;
+                let sh = req.height as usize;
+                let scale = req.scale as usize;
+                let x = req.x as usize;
+                let y = req.y as usize;
+                if sw == 0 || sh == 0 || scale == 0 {
+                    return Err(KError::InvalidArgument);
+                }
+                let dw = sw.checked_mul(scale).ok_or(KError::InvalidArgument)?;
+                let dh = sh.checked_mul(scale).ok_or(KError::InvalidArgument)?;
+                if dw > FB_WIDTH || dh > FB_HEIGHT
+                    || x.checked_add(dw).map_or(true, |e| e > FB_WIDTH)
+                    || y.checked_add(dh).map_or(true, |e| e > FB_HEIGHT)
+                {
+                    return Err(KError::InvalidArgument);
+                }
+                let bytes = sw
+                    .checked_mul(sh)
+                    .and_then(|n| n.checked_mul(2))
+                    .ok_or(KError::InvalidArgument)?;
+                if (req.src as usize) & 1 != 0 {
+                    return Err(KError::InvalidArgument);
+                }
+                crate::syscall::handler::validate_user(req.src as usize, bytes)?;
+                let src = unsafe {
+                    core::slice::from_raw_parts(req.src as *const u16, sw * sh)
+                };
+                crate::drivers::co5300::present_scaled(src, sw, sh, scale, x, y)
+                    .map_err(|_| KError::IoError)?;
                 bump_generation();
                 Ok(0)
             }

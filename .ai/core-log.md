@@ -1309,3 +1309,36 @@ Bring the emulator toward 60 fps, starting with the display path because blit pl
 - User Test: PASS
 
 ---
+
+## 40 COMMIT Unreleased 2026-12-15T22:07:05-07:00
+
+#### Coming From:
+
+Unreleased ec7aad2
+
+#### Purpose:
+
+Cut the `gbc` display cost by presenting the emulator frame directly from user memory into the kernel's DMA staging buffer instead of through the PSRAM framebuffer.
+
+#### Outcome:
+
+`kernel/src/drivers/fb.rs` adds `FBIO_PRESENT_SCALED` (0x4609) with its `FbScaled` argument; the handler validates the user source buffer and rectangle and calls a new `co5300::present_scaled`. That function expands each source row straight into the internal DRAM `PIXEL_STAGE` buffer, twice horizontally and vertically with paired 32-bit stores for scale 2, and streams it over four-lane QSPI DMA in 32,000-byte chunks, so the frame never passes through the PSRAM framebuffer. `userland/apps/src/bin/gbc.rs` now constructs gnuboy with `VideoFormat::Rgb565Be` so pixels are already in panel byte order, drops the blit loop, the framebuffer mapping fields and the `present_band` path, and reports `emu_us`, `pres_us` and `touch_us`. The release build passed with the `gbc` binary at 36,732 bytes compacted and image 2,807,872 bytes, sha256 `d32aa53b236e4e115457a61674b3ae16373d33597b0180b8c16ef297a90123df`, flashed at `0x20000`. On the watch, 120 Zelda DX frames reported emu_us=2,755,226, pres_us=1,107,804 and touch_us=12,111 in 3,884 ms total, i.e. 23.0 ms emulation, 9.2 ms present and 0.1 ms touch per frame, about 30.8 fps end to end against the prior 57.2 ms and 17.7 fps. The operator tested the build on the watch and reported `picture looks good. pass`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry forty with the four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Continue toward 60 fps with emulation now the largest cost at 23.0 ms/frame against 9.2 ms present: move the `Gnuboy` state, VRAM, WRAM, frame buffer and the app stack from PSRAM heap into internal SRAM, keeping only the ROM in PSRAM, then tune the CPU core. Present itself still spends about 4.6 ms above the 4.6 ms QSPI wire time, so chunking and staging overhead is worth revisiting after the core. Remaining open work is the clock ladder edge parked by the operator, double-buffering if tearing shows up, the cursor glyph on the panel, the upstream EspressoOS issue 21 follow-up awaiting the author's reply, where any PR needs operator authorization, and the README's untested-on-this-board items. The `smp` feature is not covered by the cache write-back fix (API-019).
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/co5300.rs
+- kernel/src/drivers/fb.rs
+- userland/apps/src/bin/gbc.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

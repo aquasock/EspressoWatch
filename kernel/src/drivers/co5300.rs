@@ -522,6 +522,145 @@ pub fn present_band(buf: &mut [u8], y: usize, h: usize) -> Result<(), esp_hal::s
     push_pixels(want, &buf[start..start + want])
 }
 
+/// Streams an integer-scaled `sw` x `sh` RGB565 image (high byte first) into
+/// the framebuffer rectangle at `(x, y)`.
+///
+/// The image is expanded straight from `src` into the internal staging buffer
+/// one DMA chunk at a time: unlike `present_band` this never touches the PSRAM
+/// framebuffer, so a full-screen client such as an emulator saves both the
+/// PSRAM write and the PSRAM-to-DRAM staging copy. `src` holds one native u16
+/// per pixel with the two RGB565 bytes already in panel order.
+pub fn present_scaled(
+    src: &[u16],
+    sw: usize,
+    sh: usize,
+    scale: usize,
+    x: usize,
+    y: usize,
+) -> Result<(), esp_hal::spi::Error> {
+    if sw == 0 || sh == 0 || scale == 0 || src.len() < sw * sh {
+        return Ok(());
+    }
+    let dw = sw * scale;
+    let dh = sh * scale;
+    if dw > DRAW_W as usize || dh > DRAW_H as usize {
+        return Ok(());
+    }
+    if x + dw > DRAW_W as usize || y + dh > DRAW_H as usize {
+        return Ok(());
+    }
+    let row_bytes = dw * 2;
+    // A chunk must hold whole source rows and their vertically scaled copies,
+    // otherwise a source row would have to be read from PSRAM twice.
+    let src_rows_per_chunk = DMA_CHUNK / (row_bytes * scale);
+    if src_rows_per_chunk == 0 {
+        return Ok(());
+    }
+
+    set_window(ORIGIN_X + x as u16, ORIGIN_Y + y as u16, dw as u16, dh as u16)?;
+
+    let mut guard = BUS.lock();
+    let mut bus = match guard.take() {
+        Some(b) => b,
+        None => return Ok(()),
+    };
+    let mut err: Option<esp_hal::spi::Error> = None;
+    cs_low();
+
+    let stage_base = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
+    let mut sy = 0usize;
+    let mut first = true;
+    while err.is_none() && sy < sh {
+        let ns = core::cmp::min(src_rows_per_chunk, sh - sy);
+        let nbytes = ns * scale * row_bytes;
+
+        unsafe {
+            for k in 0..ns {
+                let s = src.as_ptr().add((sy + k) * sw);
+                if scale == 2 {
+                    let d0 = stage_base.add(k * 2 * row_bytes);
+                    let d1 = d0.add(row_bytes);
+                    if (sw & 1) == 0 && ((s as usize) & 3) == 0 && (row_bytes & 3) == 0 {
+                        let s32 = s as *const u32;
+                        let d0w = d0 as *mut u32;
+                        let d1w = d1 as *mut u32;
+                        let pairs = sw / 2;
+                        let mut i = 0usize;
+                        while i < pairs {
+                            let pair = core::ptr::read_volatile(s32.add(i));
+                            let p0 = (pair & 0xFFFF) as u32;
+                            let p1 = (pair >> 16) as u32;
+                            let w0 = p0 | (p0 << 16);
+                            let w1 = p1 | (p1 << 16);
+                            core::ptr::write_volatile(d0w.add(i * 2), w0);
+                            core::ptr::write_volatile(d0w.add(i * 2 + 1), w1);
+                            i += 1;
+                        }
+                        let words = row_bytes / 4;
+                        let mut j = 0usize;
+                        while j < words {
+                            let v = core::ptr::read_volatile(d0w.add(j));
+                            core::ptr::write_volatile(d1w.add(j), v);
+                            j += 1;
+                        }
+                    } else {
+                        let d0h = d0 as *mut u16;
+                        let d1h = d1 as *mut u16;
+                        let mut i = 0usize;
+                        while i < sw {
+                            let p = core::ptr::read_volatile(s.add(i));
+                            core::ptr::write_volatile(d0h.add(i * 2), p);
+                            core::ptr::write_volatile(d0h.add(i * 2 + 1), p);
+                            core::ptr::write_volatile(d1h.add(i * 2), p);
+                            core::ptr::write_volatile(d1h.add(i * 2 + 1), p);
+                            i += 1;
+                        }
+                    }
+                } else {
+                    for vy in 0..scale {
+                        let d = stage_base.add((k * scale + vy) * row_bytes) as *mut u16;
+                        let mut dx = 0usize;
+                        while dx < dw {
+                            let p = core::ptr::read_volatile(s.add(dx / scale));
+                            core::ptr::write_volatile(d.add(dx), p);
+                            dx += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let stage = core::ptr::addr_of_mut!(PIXEL_STAGE) as *mut u8;
+        let (cmd, addr) = if first {
+            (
+                Command::_8Bit(CMD_PIXELS, DataMode::Single),
+                Address::_24Bit(ADDR_RAMWR, DataMode::Single),
+            )
+        } else {
+            (Command::None, Address::None)
+        };
+        first = false;
+        match dma_tx_buf_raw(stage, nbytes) {
+            Ok(tx) => match dma_half_duplex(bus, DataMode::Quad, cmd, addr, 0, nbytes, tx) {
+                Ok(b) => bus = b,
+                Err((e, b)) => {
+                    bus = b;
+                    err = Some(e);
+                }
+            },
+            Err(e) => err = Some(e),
+        }
+        sy += ns;
+    }
+
+    cs_high();
+    *guard = Some(bus);
+    match err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 /// Pushes `want` RGB565 bytes, high byte first, into the window last set.
 ///
 /// The caller sets the window and owns the framing; this only streams the

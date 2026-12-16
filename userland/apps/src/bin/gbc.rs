@@ -22,8 +22,18 @@ use libc::{
 const FBIO_GET_VSCREENINFO: u32 = 0x4600;
 const FBIO_CLEAR: u32 = 0x4601;
 const FBIO_PRESENT: u32 = 0x4604;
-const FBIO_PRESENT_BAND: u32 = 0x4608;
 const FBIO_MAP: u32 = 0x4607;
+const FBIO_PRESENT_SCALED: u32 = 0x4609;
+
+#[repr(C)]
+struct FbScaled {
+    src: u32,
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+    scale: u32,
+}
 
 #[repr(C)]
 struct FbMap {
@@ -37,8 +47,6 @@ struct Fb {
     fd: i32,
     width: usize,
     height: usize,
-    addr: usize,
-    stride: usize,
 }
 
 impl Fb {
@@ -60,16 +68,22 @@ impl Fb {
             close(fd);
             return None;
         }
-        let stride = if map.stride != 0 { map.stride as usize } else { width * 2 };
-        Some(Fb { fd, width, height, addr: map.addr as usize, stride })
+        Some(Fb { fd, width, height })
     }
     fn width(&self) -> usize { self.width }
     fn height(&self) -> usize { self.height }
-    fn address(&self) -> usize { self.addr }
     fn clear(&self) { let _ = ioctl(self.fd, FBIO_CLEAR, 0); }
     fn present(&self) { let _ = ioctl(self.fd, FBIO_PRESENT, 0); }
-    fn present_band(&self, y: usize, h: usize) {
-        let _ = ioctl(self.fd, FBIO_PRESENT_BAND, ((y & 0xFFFF) << 16) | (h & 0xFFFF));
+    fn present_scaled(&self, src: *const u16, w: usize, h: usize, x: usize, y: usize, scale: usize) {
+        let req = FbScaled {
+            src: src as u32,
+            width: w as u32,
+            height: h as u32,
+            x: x as u32,
+            y: y as u32,
+            scale: scale as u32,
+        };
+        let _ = ioctl(self.fd, FBIO_PRESENT_SCALED, &req as *const FbScaled as usize);
     }
 }
 
@@ -308,30 +322,6 @@ fn load_file(path: &str) -> Result<Vec<u8>, ()> {
     Ok(data)
 }
 
-fn blit(gb: &Gnuboy, fb: *mut u8, stride: usize, x0: usize, y0: usize) {
-    let src = gb.frame();
-    let mut sy = 0usize;
-    while sy < GB_H {
-        unsafe {
-            let srow = src.as_ptr().add(sy * GB_W);
-            let d0 = fb.add((y0 + sy * SCALE) * stride + x0 * 2);
-            let d1 = fb.add((y0 + sy * SCALE + 1) * stride + x0 * 2);
-            let mut sx = 0usize;
-            while sx < GB_W {
-                // The panel framebuffer stores RGB565 big-endian bytes; on this
-                // little-endian CPU a byte-swapped pair writes them in order.
-                let p = (*srow.add(sx)).swap_bytes();
-                let word = (p as u32) | ((p as u32) << 16);
-                let off = sx * 4;
-                core::ptr::write_unaligned(d0.add(off) as *mut u32, word);
-                core::ptr::write_unaligned(d1.add(off) as *mut u32, word);
-                sx += 1;
-            }
-        }
-        sy += 1;
-    }
-}
-
 #[no_mangle]
 pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     if argc < 2 {
@@ -352,7 +342,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     };
     out_line("gbc: loaded ", rom.len() as u32, " bytes in ", (uptime_ms() - load_start) as u32, " ms\n");
 
-    let mut gb = Box::new(Gnuboy::new(VideoFormat::Rgb565Le, 44100));
+    let mut gb = Box::new(Gnuboy::new(VideoFormat::Rgb565Be, 44100));
     gb.set_hwtype(HwType::Cgb);
     gb.set_palette(35);
     match gb.load_rom(rom) {
@@ -382,8 +372,6 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     }
     let x0 = (fb_w - DST_W) / 2;
     let y0 = 0usize;
-    let fb_ptr = fb.address() as *mut u8;
-    let stride = fb.stride;
 
     let touch_fd = open("/dev/touch0", O_RDONLY) as i32;
 
@@ -402,7 +390,6 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let mut frames: u32 = 0;
     let mut touch_us: u32 = 0;
     let mut emu_us: u32 = 0;
-    let mut blit_us: u32 = 0;
     let mut present_us: u32 = 0;
 
     loop {
@@ -411,24 +398,19 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         let t1 = now_us();
         gb.run_frame(true);
         let t2 = now_us();
-        blit(&gb, fb_ptr, stride, x0, y0);
-        let t3 = now_us();
-        let _ = fb.present_band(y0, DST_H);
+        fb.present_scaled(gb.frame().as_ptr(), GB_W, GB_H, x0, y0, SCALE);
         let t4 = now_us();
         frames += 1;
 
         touch_us = touch_us.wrapping_add(t1.wrapping_sub(t0));
         emu_us = emu_us.wrapping_add(t2.wrapping_sub(t1));
-        blit_us = blit_us.wrapping_add(t3.wrapping_sub(t2));
-        present_us = present_us.wrapping_add(t4.wrapping_sub(t3));
+        present_us = present_us.wrapping_add(t4.wrapping_sub(t2));
 
         if frames % 120 == 0 {
             out_line("gbc: f=", frames, " emu_us=", emu_us, "\n");
-            out_line("gbc: blit_us=", blit_us, " pres_us=", present_us, "\n");
-            out_line("gbc: touch_us=", touch_us, "", 0, "\n");
+            out_line("gbc: pres_us=", present_us, " touch_us=", touch_us, "\n");
             touch_us = 0;
             emu_us = 0;
-            blit_us = 0;
             present_us = 0;
         }
 
