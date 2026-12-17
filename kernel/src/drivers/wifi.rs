@@ -146,6 +146,11 @@ pub fn emu_mode() -> bool {
     EMU_MODE.load(Ordering::Relaxed)
 }
 
+/// Pid that owns emulator mode, or 0 when no emulator is running.
+pub fn emu_owner() -> u32 {
+    EMU_OWNER.load(Ordering::Relaxed)
+}
+
 /// Parks the network side for the calling process. Idempotent for its owner.
 pub fn enter_emu_mode() -> KResult<()> {
     let pid = crate::scheduler::process::get_current_pid()

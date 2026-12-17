@@ -83,6 +83,19 @@ pub fn init() -> KResult<()> {
 /// Samples the pin and counts a press or release once the level has held for
 /// `DEBOUNCE_MS`. Cheap: call it as often as convenient.
 pub fn poll() {
+    // Pusher A is the top-left AXP2101 power key, not a GPIO: its falling-edge
+    // latch is polled over I2C on every pass, before the GPIO0 level logic
+    // below (whose early returns would otherwise skip it whenever Pusher B has
+    // not moved). Only the emulator consumes a press; on the normal console it
+    // sends nothing. A long press cuts power in PMU hardware, so short presses
+    // are the usable gesture.
+    if crate::drivers::axp2101::poll_power_key() && crate::drivers::wifi::emu_mode() {
+        let pid = crate::drivers::wifi::emu_owner();
+        if pid != 0 {
+            let _ = crate::scheduler::process::deliver_signal_to_pid(pid, crate::session::SIGINT);
+        }
+    }
+
     let raw = match crate::drivers::gpio::read(BTN_GPIO) {
         Ok(v) => v,
         Err(_) => return,

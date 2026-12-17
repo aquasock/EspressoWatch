@@ -2278,3 +2278,39 @@ No work remains for this cycle.
 - User Test: PASS
 
 ---
+
+## 67 COMMIT Unreleased 2026-12-17T11:14:53-07:00
+
+#### Coming From:
+
+Unreleased 3d9f9b6
+
+#### Purpose:
+
+Make a short press of Pusher A (the top-left AXP2101 power key) terminate the running emulator cleanly while leaving the console unaffected.
+
+#### Outcome:
+
+`kernel/src/drivers/axp2101.rs` adds power-key PEK edge support (`REG_IRQ1_EN` 0x41, `REG_IRQ1_STATE` 0x49, rising bit 0, falling bit 1), `enable_power_key()` enables both edges, pulls up GPIO7 and clears stale latches, and `poll_power_key()` returns true on a falling edge and clears the latch; `kernel/src/main.rs` calls `enable_power_key()` after the AXP2101 rail checks and logs `[axp2101] power key (Pusher A) IRQ enabled`; `kernel/src/drivers/button.rs` polls the power key at the top of `poll()` before the GPIO0 early returns and sends `SIGINT` to `wifi::emu_owner()` only while emulator mode is active, leaving the GPIO0 button (Pusher B) as a plain `/dev/btn0` input. An earlier attempt failed because the I2C poll sat after `poll()`'s early returns; this placement fixes it. `kernel/src/scheduler/process.rs` makes `release_resources` pub(crate) and `kernel/src/syscall/handler.rs` uses it in `sys_wait` so a signal-killed foreground child releases its frame-sender slot, emulator mode, audio ownership, heap and fds, fixing `gbc` left stuck in emulator mode with Wi-Fi parked after a signal exit. The host suite passed 689 of 689 tests with one skip, the release build passed, image `/tmp/eswatch_pushera_pek.bin` (sha256 `9bbd0783fff16b789fbf3809b71be11f1807f1560137d4582b5f6542847e788b`) flashed at `0x20000` logged the power-key IRQ enabled, booted the emulator, and the operator short-pressed Pusher A and confirmed it exited cleanly with Pusher B doing nothing, passing the cycle. README gained a Pusher A bullet and relabelled the `btn0` row. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry sixty-seven of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/axp2101.rs
+- kernel/src/drivers/button.rs
+- kernel/src/drivers/wifi.rs
+- kernel/src/main.rs
+- kernel/src/scheduler/process.rs
+- kernel/src/syscall/handler.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

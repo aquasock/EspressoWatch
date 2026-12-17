@@ -361,6 +361,11 @@ fn main() -> ! {
         // records the state the board booted with, which is the evidence that
         // ALDO1 was enabled at 1.8 V rather than absent.
         let _ = drivers::axp2101::bring_up_card_rail();
+        match drivers::axp2101::enable_power_key() {
+            Ok(true) => println!("[axp2101] power key (Pusher A) IRQ enabled"),
+            Ok(false) => println!("[axp2101] warning: power key IRQ enable did not read back"),
+            Err(e) => println!("[axp2101] warning: power key IRQ enable failed: {:?}", e),
+        }
     } else {
         println!("[axp2101] not present at {:#04x}", drivers::axp2101::ADDR);
     }

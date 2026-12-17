@@ -680,6 +680,27 @@ pub fn has_pending_signals(pid: Pid) -> bool {
         .unwrap_or(false)
 }
 
+/// Queues `sig` for process `pid` and wakes its main task, the same way a
+/// terminal `Ctrl+C` delivers `SIGINT` to its foreground job. Returns false
+/// for an unknown pid or an invalid signal number.
+pub fn deliver_signal_to_pid(pid: Pid, sig: i32) -> bool {
+    if pid == 0 || sig <= 0 || sig >= 32 {
+        return false;
+    }
+    let mut pt = PROCESS_TABLE.lock();
+    let task = match pt.table.get_mut(&pid) {
+        Some(proc) => {
+            proc.pending_signals |= 1 << sig;
+            proc.main_task
+        }
+        None => return false,
+    };
+    drop(pt);
+    crate::scheduler::unblock_task(task);
+    crate::scheduler::set_need_resched();
+    true
+}
+
 pub fn root_set(path: &str) -> KResult<()> {
     let norm = crate::vfs::mount::normalize(path)?;
     let inode = crate::vfs::mount::resolve(&norm)?;
@@ -796,8 +817,12 @@ pub fn reap(pid: Pid) {
     release_resources(pid, slot);
 }
 
-/// Returns a removed process's image slot, heap and fd table to their owners.
-fn release_resources(pid: Pid, slot: Option<crate::mm::psram_exec::SlotIndex>) {
+/// Returns a removed process's image slot, heap and fd table to their owners,
+/// and releases the resources other subsystems hold on its behalf (frame
+/// sender slot, emulator mode, audio playback ownership). Every reaping path
+/// must use this so a process killed by a signal restores them just as a
+/// clean exit does.
+pub(crate) fn release_resources(pid: Pid, slot: Option<crate::mm::psram_exec::SlotIndex>) {
     // Give the image's slot back. There are 32, so leaking one per exec would run
     // the system out of them without ever reporting anything.
     if let Some(s) = slot {

@@ -480,13 +480,12 @@ fn sys_wait(args: &[usize]) -> isize {
             }
         }
 
-        // The image lived in a PSRAM slot, not on the heap: hand the slot back
-        // instead of the dealloc this used to do.
-        if let Some(s) = slot {
-            crate::mm::psram_exec::slot_free(s);
-        }
-        crate::mm::user_heap::free_all(child_pid);
-        crate::vfs::cleanup_process_fds(child_pid);
+        // Release everything the reaped child owned through the same path
+        // every other reap uses: image slot, frame sender, heap, fds, emulator
+        // mode and audio ownership. A child killed by Ctrl+C or a side button
+        // never runs its own cleanup, so this is where emulator mode and its
+        // parked Wi-Fi/margins/audio are restored.
+        crate::scheduler::process::release_resources(child_pid, slot);
         return child_pid as isize;
     }
 

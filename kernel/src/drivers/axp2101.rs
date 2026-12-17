@@ -74,6 +74,59 @@ pub const REG_SOC: u8 = 0xA4;
 pub const REG_VBAT_H: u8 = 0x34;
 pub const REG_VBAT_L: u8 = 0x35;
 
+/// Interrupt enable and latch registers for the PMU's power-key (Pusher A)
+/// edge interrupts, from the AXP2101 register map used by mainline Linux
+/// (axp20x.c's axp2101_regmap_irqs): IRQ1 bit 0 is PEK rising-edge, bit 1 is
+/// PEK falling-edge. The power key is a grounded switch, so the falling edge
+/// is the press and the rising edge the release. Pusher A is this PMU key
+/// (top-left), not a GPIO; a long press powers the board off in hardware.
+pub const REG_IRQ1_EN: u8 = 0x41;
+pub const REG_IRQ1_STATE: u8 = 0x49;
+pub const PEK_RIS_EDGE: u8 = 1 << 0;
+pub const PEK_FAL_EDGE: u8 = 1 << 1;
+const PEK_MASK: u8 = PEK_RIS_EDGE | PEK_FAL_EDGE;
+
+/// Enables the AXP2101 power-key edge interrupts so a press of Pusher A
+/// latches in `REG_IRQ1_STATE`. The PMU interrupt pin is GPIO7, open-drain
+/// with a weak pull-up; this polls the latch over I2C, so the pin only needs
+/// to be pulled up to avoid a floating line. Returns whether the enable bits
+/// read back set.
+pub fn enable_power_key() -> KResult<bool> {
+    let _ = crate::drivers::gpio::input_pullup(7);
+    let before = read_reg(REG_IRQ1_EN)?;
+    let want = before | PEK_MASK;
+    if want != before {
+        let got = write_reg_verified(REG_IRQ1_EN, want)?;
+        if got & PEK_MASK != PEK_MASK {
+            return Ok(false);
+        }
+    }
+    // Clear any edge latched before the driver was listening.
+    let state = read_reg(REG_IRQ1_STATE)?;
+    let stale = state & PEK_MASK;
+    if stale != 0 {
+        let _ = write_reg_verified(REG_IRQ1_STATE, stale);
+    }
+    let enabled = read_reg(REG_IRQ1_EN)?;
+    Ok(enabled & PEK_MASK == PEK_MASK)
+}
+
+/// Polls the PMU power-key latch. Returns true on a falling edge (a press of
+/// Pusher A), and clears the latched PEK edge bits. Status bits are
+/// write-1-to-clear on this part.
+pub fn poll_power_key() -> bool {
+    let state = match read_reg(REG_IRQ1_STATE) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    let bits = state & PEK_MASK;
+    if bits == 0 {
+        return false;
+    }
+    let _ = write_reg_verified(REG_IRQ1_STATE, bits);
+    bits & PEK_FAL_EDGE != 0
+}
+
 /// Reads one register.
 pub fn read_reg(reg: u8) -> KResult<u8> {
     let mut buf = [0u8; 1];
