@@ -742,9 +742,9 @@ pub fn net_task(_arg: usize) {
         service_ble_without_wifi();
     }
 
-    if controller.start().is_err() {
+    if let Err(e) = controller.start() {
         set_status(WifiStatus::Failed);
-        println!("[net] wifi start failed; keeping BLE serviced");
+        println!("[net] wifi start failed: {:?}; keeping BLE serviced", e);
         service_ble_without_wifi();
     }
 

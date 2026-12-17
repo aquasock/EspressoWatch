@@ -90,23 +90,32 @@ pub const SND_IOC_STOP: u32 = 0x5002;
 pub const SND_IOC_STATUS: u32 = 0x5003;
 
 /// Allocates a buffer from the internal-SRAM heap, the only memory the I2S
-/// DMA and the emulator can share without bus contention. Returns an empty
-/// buffer when the internal heap is exhausted.
+/// DMA can use directly. Returns an empty buffer when the internal heap is
+/// exhausted.
 fn alloc_internal(len: usize) -> RingBuf {
     let layout = core::alloc::Layout::from_size_align(len, 4).unwrap();
     let ptr = unsafe {
         esp_alloc::HEAP.alloc_caps(esp_alloc::MemoryCapability::Internal.into(), layout)
     };
-    if ptr.is_null() {
-        RingBuf::empty()
-    } else {
-        RingBuf { ptr, len }
-    }
+    RingBuf::from_raw(ptr, len)
 }
 
-/// Ring storage in internal SRAM, allocated once by `init`. The DMA copies
-/// from it and userland writes into it; keeping it off PSRAM avoids bus
-/// contention with the emulator, whose code and buffers live there.
+/// Allocates the CPU-only ring from PSRAM. The I2S DMA never reads this buffer
+/// -- the audio task copies from it into the internal circular buffer -- and
+/// holding 32 KB of the 128 KB internal-SRAM heap here left `esp_wifi_start`
+/// failing with `EspErrNoMem`, so the ring belongs in the large PSRAM heap
+/// while the DMA buffer stays in internal SRAM.
+fn alloc_psram(len: usize) -> RingBuf {
+    let layout = core::alloc::Layout::from_size_align(len, 4).unwrap();
+    let ptr = unsafe {
+        esp_alloc::HEAP.alloc_caps(esp_alloc::MemoryCapability::External.into(), layout)
+    };
+    RingBuf::from_raw(ptr, len)
+}
+
+/// Ring storage, allocated once by `init`. The DMA copies from it into the
+/// internal circular buffer and userland writes into it; it is only touched
+/// by CPU copies, never by the DMA, so it lives in PSRAM.
 struct RingBuf {
     ptr: *mut u8,
     len: usize,
@@ -115,6 +124,9 @@ struct RingBuf {
 unsafe impl Send for RingBuf {}
 
 impl RingBuf {
+    fn from_raw(ptr: *mut u8, len: usize) -> Self {
+        if ptr.is_null() { Self::empty() } else { Self { ptr, len } }
+    }
     const fn empty() -> Self {
         Self { ptr: core::ptr::null_mut(), len: 0 }
     }
@@ -403,7 +415,7 @@ pub fn init(
     {
         let mut st = STATE.lock();
         *st = SndState::new();
-        st.ring = alloc_internal(RING_BYTES);
+        st.ring = alloc_psram(RING_BYTES);
         st.circ = alloc_internal(CIRC_BYTES);
         st.ready = !st.ring.ptr.is_null() && !st.circ.ptr.is_null();
         st.rail_ok = rail_ok;

@@ -2176,3 +2176,35 @@ Investigate why `controller.start()` returns an error during Wi-Fi initializatio
 - User Test: PASS
 
 ---
+
+## 64 COMMIT Unreleased 2026-12-17T09:05:07-07:00
+
+#### Coming From:
+
+Unreleased 77a63e3
+
+#### Purpose:
+
+Find why `controller.start()` returned an error and left Wi-Fi Failed after the Game Boy audio work, and restore Wi-Fi association without regressing the BLE keyboard or the audio playback.
+
+#### Outcome:
+
+Logging the error showed `controller.start()` returning `WifiError::InternalError(EspErrNoMem)`. `kernel/src/drivers/audio.rs` had been allocating both the 32 KB ring and the 16 KB circular DMA buffer from the 128 KB internal-SRAM kernel heap, leaving too little internal RAM for `esp_wifi_start`; the ring is only touched by CPU copies and never by the I2S DMA, so it now allocates from the PSRAM heap through `alloc_psram` while the circular DMA buffer stays in internal SRAM, and `kernel/src/drivers/wifi.rs` now logs the `WifiError` on a start failure. The host suite passed 688 of 688 tests with one skip, the release build passed, and image `/tmp/eswatch_wifipsram.bin` flashed at `0x20000` associated to `yogurt`, acquired `10.10.0.18` with `assoc=1 rssi=-52`, kept the K06 BLE keyboard connected and encrypted, and ran a 600-frame `gbc /mnt/sd/zelda_dx.gbc` run that completed in 10374 ms with 592 submitted and shown, 0 failed, and 0 dropped while Wi-Fi parked and reconnected around the run; the operator tested the audio on the watch and reported it sounded perfect and passed the cycle. README gained a bullet describing the internal-SRAM exhaustion fix and updated the Wi-Fi failure bullet. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry sixty-four of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle; future audio or heap changes should keep the internal-SRAM budget for `esp_wifi_start` in mind.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/audio.rs
+- kernel/src/drivers/wifi.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
