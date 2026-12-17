@@ -2145,3 +2145,34 @@ The operator will listen to the flashed build `/tmp/eswatch-audiofix2.bin` on th
 - User Test: NOT RUN
 
 ---
+
+## 63 COMMIT Unreleased 2026-12-17T08:50:31-07:00
+
+#### Coming From:
+
+Unreleased d6c6da0
+
+#### Purpose:
+
+Restore the BLE keyboard on a boot where Wi-Fi initialization fails and `net_task`, the only task polling the BLE host stack, returned and left the link unserviced.
+
+#### Outcome:
+
+`kernel/src/drivers/wifi.rs` now routes every Wi-Fi initialization failure in `net_task` through `service_ble_without_wifi()`, a loop that keeps calling `ble::poll_advertise()` and `ble_hci::poll()` while leaving `WifiStatus::Failed` visible, instead of returning and starving the BLE host; the failures each log their cause, including the `WifiError` from `wifi::new_with_mode`. On 2026-12-17 the watch showed `wifi status: Failed` with a connected encrypted `K06` link at `D1:13:38:F6:3A:FF` but zero HID notifications and frozen BLE counters because `controller.start()` failed; a reboot found the keyboard advertising in pairing mode, paired and bonded it at `D1:14:38:F6:3A:FF` (`subscribed at uptime 6441 ms`, 6 CCCDs), and a host `bluetoothctl` scan confirmed the keyboard was advertising normally. The host suite passed 688 of 688 tests with one skip, the release build passed, and image `/tmp/eswatch_blefix.bin` (sha256 `1465d53ffe11cdea1fc71a73592ae859497d2488c55f9c1a69f37f9bbe265c80`) flashed at `0x20000` reported `[net] wifi start failed; keeping BLE serviced`, `[ble] keyboard connected and subscribed in 1937 ms`, and continuous BLE polling with `ble_hci_empty` advancing from 3093 to 3625 in three seconds; the operator tested the build and reported it works. Wi-Fi remains `Failed` because `controller.start()` returns an error, which is a separate open issue. README gained a BLE bullet describing the fallback. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry sixty-three of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Investigate why `controller.start()` returns an error during Wi-Fi initialization now that the error is logged, and restore Wi-Fi association without regressing the BLE fallback.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/wifi.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

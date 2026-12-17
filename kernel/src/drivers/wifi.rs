@@ -581,6 +581,23 @@ fn process_wifi_cmd(controller: &mut WifiController<'static>, wc: WifiCmd) -> bo
     }
 }
 
+/// Why Wi-Fi failed while the keyboard was still usable.
+///
+/// `net_task` is also the only task that polls the BLE host.  Returning on a
+/// Wi-Fi init failure therefore killed the keyboard as a side effect: after
+/// the boot-window link was up and subscribed, the task set the Wi-Fi status
+/// to Failed and disappeared, HCI reads stopped, and the connected keyboard
+/// went silent.  Fall back to a BLE-only service loop so the keyboard keeps
+/// working when Wi-Fi is unavailable, while leaving the failure visible in
+/// `wifi status`.
+fn service_ble_without_wifi() -> ! {
+    loop {
+        crate::drivers::ble::poll_advertise();
+        crate::drivers::ble_hci::poll();
+        scheduler::sleep_ms(NET_IDLE_MS);
+    }
+}
+
 pub fn net_task(_arg: usize) {
     set_status(WifiStatus::Down);
 
@@ -676,9 +693,10 @@ pub fn net_task(_arg: usize) {
         WifiController<'static>,
     ) = match wifi::new_with_mode(init, periph.wifi, WifiStaDevice) {
         Ok(v) => v,
-        Err(_) => {
+        Err(e) => {
             set_status(WifiStatus::Failed);
-            return;
+            println!("[net] wifi::new_with_mode failed: {:?}; keeping BLE serviced", e);
+            service_ble_without_wifi();
         }
     };
 
@@ -696,14 +714,16 @@ pub fn net_task(_arg: usize) {
         Ok(s) => s,
         Err(_) => {
             set_status(WifiStatus::Failed);
-            return;
+            println!("[net] boot SSID does not fit; keeping BLE serviced");
+            service_ble_without_wifi();
         }
     };
     let pass_h = match boot_pass.as_str().try_into() {
         Ok(p) => p,
         Err(_) => {
             set_status(WifiStatus::Failed);
-            return;
+            println!("[net] boot password does not fit; keeping BLE serviced");
+            service_ble_without_wifi();
         }
     };
     let client = ClientConfiguration {
@@ -718,12 +738,14 @@ pub fn net_task(_arg: usize) {
     };
     if controller.set_configuration(&Configuration::Client(client)).is_err() {
         set_status(WifiStatus::Failed);
-        return;
+        println!("[net] wifi set_configuration failed; keeping BLE serviced");
+        service_ble_without_wifi();
     }
 
     if controller.start().is_err() {
         set_status(WifiStatus::Failed);
-        return;
+        println!("[net] wifi start failed; keeping BLE serviced");
+        service_ble_without_wifi();
     }
 
     // Modem sleep off before the first association. esp-wifi defaults to
@@ -831,7 +853,8 @@ pub fn net_task(_arg: usize) {
     let mut echo = tcp::Socket::new(echo_rx, echo_tx);
     if echo.listen(ECHO_PORT).is_err() {
         set_status(WifiStatus::Failed);
-        return;
+        println!("[net] echo socket setup failed; keeping BLE serviced");
+        service_ble_without_wifi();
     }
     let echo_handle = sockets_set.add(echo);
 
