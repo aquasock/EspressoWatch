@@ -419,7 +419,11 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     };
     out_line("gbc: loaded ", rom.len() as u32, " bytes in ", (uptime_ms() - load_start) as u32, " ms\n");
 
-    let mut gb = Box::new(Gnuboy::new(VideoFormat::Rgb565Be, 47853, palettes));
+    // The emulator's natural rate: one frame's worth of samples is 48 kHz times
+    // the Game Boy's 16.742 ms frame clock. The kernel's /dev/snd0 driver
+    // resamples the stream to the I2S clock and follows the ring fill level, so
+    // any residual drift is absorbed there instead of draining the ring.
+    let mut gb = Box::new(Gnuboy::new(VideoFormat::Rgb565Be, 48000, palettes));
     let mut spare = Frame::new(spare_palettes);
     gb.set_hwtype(HwType::Cgb);
     gb.set_palette(35);

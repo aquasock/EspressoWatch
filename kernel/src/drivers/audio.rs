@@ -8,8 +8,12 @@
 //!
 //! Userland writes interleaved stereo `s16le` PCM to `/dev/snd0` and never
 //! waits on the DMA: a full ring drops the newest bytes and counts them. The
-//! ioctls start and stop playback for one owner process, and the process-reap
-//! path stops playback if that process is killed.
+//! ring is resampled to the 48 kHz I2S clock by a small linear interpolator
+//! whose rate follows the ring fill level, so a producer that is a fraction of
+//! a percent fast or slow is absorbed by stretching or compressing the stream
+//! instead of slowly draining the ring and clicking on a zero-padded refill.
+//! The ioctls start and stop playback for one owner process, and the
+//! process-reap path stops playback if that process is killed.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -33,12 +37,12 @@ use crate::scheduler;
 /// denominator, 44100 included, and programs a malformed divider.)
 pub const RATE_HZ: u32 = 48_000;
 
-/// Ring capacity in bytes: 24576 = 6144 stereo frames, 128 ms at 48000 Hz.
+/// Ring capacity in bytes: 32768 = 8192 stereo frames, 171 ms at 48000 Hz.
 /// Allocated from the internal-SRAM kernel heap because static DRAM has no
 /// room left for it; it is only touched by CPU copies, never by the DMA. Kept
 /// as raw little-endian PCM so a write is two slice copies rather than a
 /// per-sample loop.
-const RING_BYTES: usize = 24_576;
+const RING_BYTES: usize = 32_768;
 /// Cushion kept in the ring after the DMA buffer is filled, so the frame-sized
 /// bursts `gbc` writes (about 3.2 KB every 16.7 ms) and scheduler jitter never
 /// leave the DMA without a complete fresh descriptor.
@@ -48,22 +52,57 @@ const CUSHION_BYTES: usize = 12_288;
 /// silence is padded into the stream.
 const PREFILL_BYTES: usize = CIRC_BYTES + CUSHION_BYTES;
 
-/// Circular DMA buffer: 6144 bytes = 1536 stereo frames, 32 ms at 48000 Hz.
-/// The size is a multiple of four and the HAL's three-way split divides it
-/// into 1536-byte descriptors, so every refill keeps stereo frames aligned.
-/// The tick behind `sleep_ms` is 10 ms (and the audio task has been seen to
-/// wake about every 15 ms under load), so the buffer has to cover two wakeups
-/// and scheduler jitter without running dry.
-const CIRC_BYTES: usize = 6144;
+/// Ring level the resampler steers toward, in bytes: the cushion, which is
+/// what the prefill leaves in the ring after filling the circular buffer.
+const RING_TARGET_BYTES: i32 = CUSHION_BYTES as i32;
+/// Levels within this much of the target are played back sample-for-sample
+/// (rate 1.0, no interpolation), so frame-sized write bursts and scheduler
+/// jitter never wobble the pitch; only a sustained drift leaves the band.
+const LEVEL_DEADBAND_BYTES: i32 = 2048;
+/// How far outside the deadband is needed to reach the full rate adjustment.
+const LEVEL_GAIN_SPAN: i32 = 6144;
+/// Largest rate adjustment, in 16.16 fixed point: 3% either way. Enough to
+/// absorb a producer a few percent off the I2S clock without dropping or
+/// padding samples; the equilibrium rate is the producer/consumer mismatch.
+const STEP_MAX_ADJ: i32 = 1966;
+/// Smoothing divisor for the fill-level average; the level is sampled once per
+/// descriptor refill (about 94 Hz), so 16 fills is a slow, inaudible correction.
+const LEVEL_SMOOTH: i32 = 16;
+
+/// Circular DMA buffer: 16368 bytes = 4092 stereo frames, 85 ms at 48000 Hz,
+/// allocated from the internal-SRAM kernel heap alongside the ring because
+/// static DRAM has no room left for it. The size is four of the HAL's
+/// 4092-byte DMA chunks, so the circular chain is four equal descriptors of
+/// 4092 bytes (1023 stereo frames, 21.3 ms each) and every refill keeps
+/// stereo frames aligned. The audio task wakes on the 100 Hz tick, so one
+/// wake can be ten or twenty milliseconds late (a skipped tick or a
+/// higher-priority task); with four descriptors of data always queued, the
+/// DMA has about 64 ms of audio ahead of the refill, far more than one late
+/// wake, so it never runs dry between refills.
+const CIRC_BYTES: usize = 16_368;
 const CIRC_DESCS: usize = 4;
 
 static mut RX_DESCS: [DmaDescriptor; CIRC_DESCS] = [DmaDescriptor::EMPTY; CIRC_DESCS];
 static mut TX_DESCS: [DmaDescriptor; CIRC_DESCS] = [DmaDescriptor::EMPTY; CIRC_DESCS];
-static mut CIRC_BUF: [u32; CIRC_BYTES / 4] = [0; CIRC_BYTES / 4];
 
 pub const SND_IOC_START: u32 = 0x5001;
 pub const SND_IOC_STOP: u32 = 0x5002;
 pub const SND_IOC_STATUS: u32 = 0x5003;
+
+/// Allocates a buffer from the internal-SRAM heap, the only memory the I2S
+/// DMA and the emulator can share without bus contention. Returns an empty
+/// buffer when the internal heap is exhausted.
+fn alloc_internal(len: usize) -> RingBuf {
+    let layout = core::alloc::Layout::from_size_align(len, 4).unwrap();
+    let ptr = unsafe {
+        esp_alloc::HEAP.alloc_caps(esp_alloc::MemoryCapability::Internal.into(), layout)
+    };
+    if ptr.is_null() {
+        RingBuf::empty()
+    } else {
+        RingBuf { ptr, len }
+    }
+}
 
 /// Ring storage in internal SRAM, allocated once by `init`. The DMA copies
 /// from it and userland writes into it; keeping it off PSRAM avoids bus
@@ -98,6 +137,7 @@ struct SndState {
     owner: u32,
     primed: bool,
     ring: RingBuf,
+    circ: RingBuf,
     head: usize,
     tail: usize,
     count: usize,
@@ -111,6 +151,17 @@ struct SndState {
     errors: u32,
     restarts: u32,
     error_logged: bool,
+    // Resampler state, carried across descriptor refills.
+    frac: u32,
+    prev_l: i32,
+    prev_r: i32,
+    next_l: i32,
+    next_r: i32,
+    have_prev: bool,
+    have_next: bool,
+    level: i32,
+    level_init: bool,
+    step_q16: u32,
 }
 
 impl SndState {
@@ -122,6 +173,7 @@ impl SndState {
             owner: 0,
             primed: false,
             ring: RingBuf::empty(),
+            circ: RingBuf::empty(),
             head: 0,
             tail: 0,
             count: 0,
@@ -135,7 +187,35 @@ impl SndState {
             errors: 0,
             restarts: 0,
             error_logged: false,
+            frac: 0,
+            prev_l: 0,
+            prev_r: 0,
+            next_l: 0,
+            next_r: 0,
+            have_prev: false,
+            have_next: false,
+            level: 0,
+            level_init: false,
+            step_q16: 65536,
         }
+    }
+
+    /// Returns playback to the start of a fresh stream.
+    fn reset_stream(&mut self) {
+        self.primed = false;
+        self.head = 0;
+        self.tail = 0;
+        self.count = 0;
+        self.frac = 0;
+        self.prev_l = 0;
+        self.prev_r = 0;
+        self.next_l = 0;
+        self.next_r = 0;
+        self.have_prev = false;
+        self.have_next = false;
+        self.level = 0;
+        self.level_init = false;
+        self.step_q16 = 65536;
     }
 
     fn push_bytes(&mut self, buf: &[u8]) -> usize {
@@ -156,30 +236,111 @@ impl SndState {
         n
     }
 
-    /// Fills `dst` from the ring, zero-padding any shortfall. Returns true when
-    /// the ring could not supply every byte.
-    fn fill_bytes(&mut self, dst: &mut [u8]) -> bool {
+    /// Takes one stereo frame off the ring, or `None` when it holds less than
+    /// four bytes.
+    fn pop_frame(&mut self) -> Option<(i32, i32)> {
+        if self.count < 4 {
+            return None;
+        }
         let ring = self.ring.as_slice();
         let cap = ring.len();
-        if cap == 0 {
+        let p = self.tail;
+        let l = i16::from_le_bytes([ring[p], ring[p + 1]]) as i32;
+        let r = i16::from_le_bytes([ring[p + 2], ring[p + 3]]) as i32;
+        self.tail = (p + 4) % cap;
+        self.count -= 4;
+        Some((l, r))
+    }
+
+    /// Fills `dst` (a whole number of stereo frames) with audio resampled from
+    /// the ring to the I2S clock, returning true when the ring was empty and
+    /// the last sample had to be held. The playback rate is steered by the
+    /// smoothed ring fill level: below the target it consumes fewer input
+    /// frames per output frame (stretching, pitch down a fraction of a percent),
+    /// above it more (compressing), and inside the deadband it passes samples
+    /// through untouched. That keeps the ring off empty without the hard
+    /// discontinuity of a zero-padded refill.
+    fn fill_resampled(&mut self, dst: &mut [u8]) -> bool {
+        if self.ring.len == 0 {
             dst.fill(0);
             return true;
         }
-        let n = core::cmp::min(self.count, dst.len()) & !3;
-        if n > 0 {
-            let first = core::cmp::min(n, cap - self.tail);
-            dst[..first].copy_from_slice(&ring[self.tail..self.tail + first]);
-            if n > first {
-                dst[first..n].copy_from_slice(&ring[..n - first]);
+        if !self.level_init {
+            self.level = self.count as i32;
+            self.level_init = true;
+        } else {
+            self.level += (self.count as i32 - self.level) / LEVEL_SMOOTH;
+        }
+        let err = self.level - RING_TARGET_BYTES;
+        let adj = if err > LEVEL_DEADBAND_BYTES {
+            ((err - LEVEL_DEADBAND_BYTES) * STEP_MAX_ADJ / LEVEL_GAIN_SPAN)
+                .clamp(0, STEP_MAX_ADJ)
+        } else if err < -LEVEL_DEADBAND_BYTES {
+            ((err + LEVEL_DEADBAND_BYTES) * STEP_MAX_ADJ / LEVEL_GAIN_SPAN)
+                .clamp(-STEP_MAX_ADJ, 0)
+        } else {
+            0
+        };
+        let step = (65536 + adj) as u32;
+        self.step_q16 = step;
+
+        let frames = dst.len() / 4;
+        let mut starved = false;
+        for i in 0..frames {
+            if !self.have_prev {
+                match self.pop_frame() {
+                    Some((l, r)) => {
+                        self.prev_l = l;
+                        self.prev_r = r;
+                        self.have_prev = true;
+                    }
+                    None => starved = true,
+                }
             }
-            self.tail = (self.tail + n) % cap;
-            self.count -= n;
+            let p = i * 4;
+            if !self.have_prev {
+                dst[p..p + 4].fill(0);
+                continue;
+            }
+            if !self.have_next {
+                match self.pop_frame() {
+                    Some((l, r)) => {
+                        self.next_l = l;
+                        self.next_r = r;
+                        self.have_next = true;
+                    }
+                    None => starved = true,
+                }
+            }
+            if !self.have_next {
+                // Starved: hold the last sample and keep the phase, so the
+                // stream resumes where it stopped instead of jumping to zero.
+                dst[p..p + 2].copy_from_slice(&(self.prev_l as i16).to_le_bytes());
+                dst[p + 2..p + 4].copy_from_slice(&(self.prev_r as i16).to_le_bytes());
+                continue;
+            }
+            let f = self.frac as i32;
+            let l = self.prev_l + (((self.next_l - self.prev_l) * f) >> 16);
+            let r = self.prev_r + (((self.next_r - self.prev_r) * f) >> 16);
+            dst[p..p + 2].copy_from_slice(&(l as i16).to_le_bytes());
+            dst[p + 2..p + 4].copy_from_slice(&(r as i16).to_le_bytes());
+            self.frac += step;
+            while self.frac >= 65536 {
+                self.frac -= 65536;
+                self.prev_l = self.next_l;
+                self.prev_r = self.next_r;
+                self.have_next = false;
+                match self.pop_frame() {
+                    Some((l, r)) => {
+                        self.next_l = l;
+                        self.next_r = r;
+                        self.have_next = true;
+                    }
+                    None => {}
+                }
+            }
         }
-        if n < dst.len() {
-            dst[n..].fill(0);
-            return true;
-        }
-        false
+        starved
     }
 }
 
@@ -194,10 +355,7 @@ pub fn process_exit(pid: u32) {
     if st.owner == pid {
         st.active = false;
         st.owner = 0;
-        st.primed = false;
-        st.head = 0;
-        st.tail = 0;
-        st.count = 0;
+        st.reset_stream();
     }
 }
 
@@ -245,17 +403,9 @@ pub fn init(
     {
         let mut st = STATE.lock();
         *st = SndState::new();
-        let layout = core::alloc::Layout::from_size_align(RING_BYTES, 4).unwrap();
-        let mut ptr = unsafe {
-            esp_alloc::HEAP.alloc_caps(esp_alloc::MemoryCapability::Internal.into(), layout)
-        };
-        if ptr.is_null() {
-            ptr = unsafe { alloc::alloc::alloc(layout) };
-        }
-        if !ptr.is_null() {
-            st.ring = RingBuf { ptr, len: RING_BYTES };
-        }
-        st.ready = true;
+        st.ring = alloc_internal(RING_BYTES);
+        st.circ = alloc_internal(CIRC_BYTES);
+        st.ready = !st.ring.ptr.is_null() && !st.circ.ptr.is_null();
         st.rail_ok = rail_ok;
     }
     READY.store(true, Ordering::Release);
@@ -265,7 +415,7 @@ pub fn init(
         if rail_ok { "ok" } else { "MISMATCH" }
     );
 
-    match scheduler::spawn("audio", task, tx_ptr, crate::layout::DEFAULT_STACK_SIZE, 25, false) {
+    match scheduler::spawn("audio", task, tx_ptr, crate::layout::DEFAULT_STACK_SIZE, 42, false) {
         Ok(tid) => {
             println!("[kernel] task 'audio' created (tid={})", tid);
             true
@@ -295,10 +445,7 @@ fn task(arg: usize) {
             if st.owner == owner {
                 st.active = false;
                 st.owner = 0;
-                st.primed = false;
-                st.head = 0;
-                st.tail = 0;
-                st.count = 0;
+                st.reset_stream();
             }
         }
         if !STATE.lock().active {
@@ -329,16 +476,18 @@ fn task(arg: usize) {
             continue;
         }
 
-        // Preload the circular buffer from the ring, padding with silence.
-        let circ: &'static mut [u8] = unsafe {
-            core::slice::from_raw_parts_mut(
-                core::ptr::addr_of_mut!(CIRC_BUF) as *mut u8,
-                CIRC_BYTES,
-            )
+        // Preload the circular buffer from the ring.
+        let circ: &'static mut [u8] = {
+            let st = STATE.lock();
+            if st.circ.len == 0 {
+                scheduler::sleep_ms(5);
+                continue;
+            }
+            unsafe { core::slice::from_raw_parts_mut(st.circ.ptr, st.circ.len) }
         };
         {
             let mut st = STATE.lock();
-            if st.fill_bytes(circ) {
+            if st.fill_resampled(circ) {
                 st.underruns += 1;
             }
         }
@@ -373,7 +522,7 @@ fn task(arg: usize) {
                     while left >= 4 {
                         let res = transfer.push_with(|dst| {
                             let n = core::cmp::min(dst.len(), left) & !3;
-                            if st.fill_bytes(&mut dst[..n]) {
+                            if st.fill_resampled(&mut dst[..n]) {
                                 under = true;
                             }
                             n
@@ -435,7 +584,7 @@ fn record_error() {
 fn status_text() -> String {
     let st = STATE.lock();
     alloc::format!(
-        "snd_ready: {}\nsnd_rate: {}\nsnd_rail: {}\nsnd_active: {}\nsnd_owner: {}\nsnd_primed: {}\nsnd_ring_bytes: {}\nsnd_written_bytes: {}\nsnd_dropped_bytes: {}\nsnd_underruns: {}\nsnd_fills: {}\nsnd_avail_bytes: {}\nsnd_pushed_bytes: {}\nsnd_avail_errors: {}\nsnd_restarts: {}\nsnd_errors: {}\n",
+        "snd_ready: {}\nsnd_rate: {}\nsnd_rail: {}\nsnd_active: {}\nsnd_owner: {}\nsnd_primed: {}\nsnd_ring_bytes: {}\nsnd_written_bytes: {}\nsnd_dropped_bytes: {}\nsnd_underruns: {}\nsnd_fills: {}\nsnd_avail_bytes: {}\nsnd_pushed_bytes: {}\nsnd_avail_errors: {}\nsnd_restarts: {}\nsnd_step_q16: {}\nsnd_errors: {}\n",
         READY.load(Ordering::Relaxed),
         RATE_HZ,
         st.rail_ok,
@@ -451,6 +600,7 @@ fn status_text() -> String {
         st.pushed_bytes,
         st.avail_errors,
         st.restarts,
+        st.step_q16,
         st.errors,
     )
 }
@@ -504,10 +654,7 @@ impl crate::vfs::devfs::Device for SndDevice {
                 if !st.active {
                     st.active = true;
                     st.owner = pid;
-                    st.primed = false;
-                    st.head = 0;
-                    st.tail = 0;
-                    st.count = 0;
+                    st.reset_stream();
                     st.written_bytes = 0;
                     st.dropped_bytes = 0;
                     st.underruns = 0;
@@ -528,10 +675,7 @@ impl crate::vfs::devfs::Device for SndDevice {
                 if st.owner == pid {
                     st.active = false;
                     st.owner = 0;
-                    st.primed = false;
-                    st.head = 0;
-                    st.tail = 0;
-                    st.count = 0;
+                    st.reset_stream();
                 }
                 Ok(0)
             }

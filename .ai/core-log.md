@@ -2113,3 +2113,35 @@ Find and remove the remaining pops and crackles: the diagnostic run shows the DM
 - User Test: PASS
 
 ---
+
+## 62 COMMIT Unreleased 2026-12-16T21:29:14-07:00
+
+#### Coming From:
+
+Unreleased 39d02ec
+
+#### Purpose:
+
+Remove the pops and crackles heard in Game Boy audio by keeping the I2S circular DMA buffer fed across the audio task's tick wakeups.
+
+#### Outcome:
+
+`kernel/src/drivers/audio.rs` now allocates a 32 KB ring and a 16368-byte circular DMA buffer from the internal-SRAM kernel heap and feeds the DMA buffer through a linear resampler whose 16.16 step is steered by the smoothed ring fill level toward a 12288-byte target with a 2048-byte deadband and up to 1966/65536 rate adjustment, so a producer slightly off the I2S clock is stretched or compressed instead of draining the ring, and a starved refill holds the last sample rather than jumping to zero; `gbc` runs the core at its natural 48000 Hz and the audio task priority is 42. The diagnosis was that the audio task wakes only on the 100 Hz scheduler tick, so with three 10.7 ms descriptors any late wake left the DMA without a descriptor and made an audible pop even when the ring was full; a pure 440 Hz sine test through `/dev/snd0` and a captured 180-frame PCM dump showed no zero-padding gaps, and a larger static `.bss` DMA buffer made the board crash about fifteen seconds into boot with `InstrProhibited` or `IllegalInstruction`, which the heap-allocated buffer avoids. The host suite passed 688 of 688 tests with one skip, the release build passed, and image `/tmp/eswatch-audiofix2.bin` with sha256 `d6b0d692fb0ee15a17d290f75181232dc6eb5c941b0e0156acce1243cf1ebbe1` flashed at `0x20000`, booted, and ran 1200 frames with 1192 submitted and shown, 0 dropped frames, `snd_dropped_bytes: 0`, `snd_underruns: 1`, `snd_errors: 0`, and `snd_step_q16: 65536`; the operator did not test this build before the session ended and will test it the next day. README's `gbc` description and known-issue entry and reference record DEV-019 were revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry sixty-two of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator will listen to the flashed build `/tmp/eswatch-audiofix2.bin` on the watch; if pops or crackles remain, narrow down whether they come from the speaker path, resampler, or emulator waveform, and if the audio passes, clear README's known-issue entry and mark the cycle accepted.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/audio.rs
+- userland/apps/src/bin/gbc.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
