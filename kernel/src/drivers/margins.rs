@@ -52,10 +52,10 @@ const BTN_BORDER: i32 = 2;
 /// sitting in black margin rather than as one continuous band.
 const COL_EDGE: u16 = 0x58CB;
 const COL_FILL: u16 = 0x10A2;
-/// Lighter shade of the same grey tint (RGB565(5,12,5), same R:G:B ratio as
-/// `COL_FILL`) for the emulator Hold button face, so it stands out from the
-/// other five buttons without a label.
-const COL_FILL_HOLD: u16 = 0x2985;
+/// Dark teal (RGB565(1,8,4) ~ RGB888(8,32,32)) for the emulator Hold button
+/// face, so it stands out from the other five dark-grey buttons by hue rather
+/// than brightness, without needing a label.
+const COL_FILL_HOLD: u16 = 0x0904;
 
 /// Label ink: full-brightness green.
 const COL_LABEL: u16 = 0x07E0;

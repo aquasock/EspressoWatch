@@ -2349,3 +2349,34 @@ Wire the Hold key's blanked-slot inertness and any shifted duties (TinyDesk-styl
 - User Test: PASS
 
 ---
+
+## 69 COMMIT Unreleased 2026-12-17T15:00:39-07:00
+
+#### Coming From:
+
+Unreleased c125313
+
+#### Purpose:
+
+Change the emulator Hold button face from the barely visible light grey to a dark teal that distinguishes it by hue.
+
+#### Outcome:
+
+`kernel/src/drivers/margins.rs` changes `COL_FILL_HOLD` from `0x2985` to `0x0904` (RGB565(1,8,4), about RGB888(8,32,32)), the midpoint of the operator-chosen teal iterations `0x1208` (RGB888 16/65/66) and `0x0945` (RGB888 8/40/41) down to `0x08C3` (RGB888 8/24/24), which the operator judged too dark. It keeps the unlabelled Hold face, the haptic tap, and the five-label blanking while held from entry 68. The host suite passed 690 of 690 tests with one skip, the release build passed, and image `/tmp/eswatch_holdteal4.bin` (sha256 `32ff2ffef58fd713641e359b81fa6b42de8895b2962d82fa2f3a105ea7fcefd3`) flashed at `0x20000` ran the emulator and the operator reported the shade looks good and passed the cycle. README's margin description was updated to the new value. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry sixty-nine of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/margins.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
