@@ -295,6 +295,14 @@ fn case_emu_volume() {
         assert_eq!(state, want);
         assert!(!EMU_VOLUME_LABELS[state as usize].is_empty());
     }
+
+    // Each label state maps to a linear 8.8 gain: 0, 25%, 50%, 75%, 100%.
+    assert_eq!(emu_volume_gain_q8(0), 0);
+    assert_eq!(emu_volume_gain_q8(1), 64);
+    assert_eq!(emu_volume_gain_q8(2), 128);
+    assert_eq!(emu_volume_gain_q8(3), 192);
+    assert_eq!(emu_volume_gain_q8(4), 256);
+    assert_eq!(emu_volume_gain_q8(5), 256, "out of range clamps to unity");
 }
 
 fn main() {

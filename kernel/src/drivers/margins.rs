@@ -36,8 +36,8 @@
 
 use crate::drivers::co5300;
 use crate::drivers::margins_geom::{
-    btn_face_x, col_face_y, emu_volume_next, MarginButton, BTN_N, BTN_RADIUS, COL_N,
-    EMU_SELECT_SLOT, EMU_START_SLOT, EMU_VOLUME_LABELS, EMU_VOLUME_SLOT,
+    btn_face_x, col_face_y, emu_volume_next, MarginButton, BTN_N,
+    BTN_RADIUS, COL_N, EMU_SELECT_SLOT, EMU_START_SLOT, EMU_VOLUME_LABELS, EMU_VOLUME_SLOT,
 };
 use core::sync::atomic::{AtomicU8, Ordering};
 use crate::prelude::*;
@@ -540,14 +540,17 @@ pub fn paint_emu_left() -> Result<(), esp_hal::spi::Error> {
 /// Called whenever emulator mode starts so every run begins at `MUTE`.
 pub fn reset_emu_left() {
     EMU_VOLUME_STATE.store(0, Ordering::Relaxed);
+    crate::drivers::audio::set_volume_step(0);
     let _ = paint_emu_left();
 }
 
 /// Advances the emulator volume label one step on a tap and repaints it:
-/// MUTE -> 25% -> 50% -> 75% -> 100% -> MUTE.
+/// MUTE -> 25% -> 50% -> 75% -> 100% -> MUTE. The audio driver's gain follows
+/// the same state.
 pub fn cycle_emu_volume() -> u8 {
     let next = emu_volume_next(EMU_VOLUME_STATE.load(Ordering::Relaxed));
     EMU_VOLUME_STATE.store(next, Ordering::Relaxed);
+    crate::drivers::audio::set_volume_step(next);
     let _ = paint_emu_left();
     next
 }

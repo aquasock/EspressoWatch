@@ -163,6 +163,19 @@ pub const fn emu_volume_next(state: u8) -> u8 {
     (state + 1) % EMU_VOLUME_LABELS.len() as u8
 }
 
+/// Linear playback gain in 8.8 fixed point for each volume state: MUTE is 0,
+/// 100% is unity (256). The audio driver ramps toward this value so a tap
+/// does not click.
+pub const fn emu_volume_gain_q8(state: u8) -> i32 {
+    match state {
+        0 => 0,
+        1 => 64,
+        2 => 128,
+        3 => 192,
+        _ => 256,
+    }
+}
+
 /// Whether a panel coordinate lands on the emulator volume button face.
 pub fn emu_volume_hit(x: i32, y: i32) -> bool {
     if x < LEFT_X0 || x > LEFT_X1 || y < COL_Y0 || y > COL_Y1 {

@@ -15,7 +15,7 @@
 //! The ioctls start and stop playback for one owner process, and the
 //! process-reap path stops playback if that process is killed.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use esp_hal::dma::{DmaChannel1, DmaDescriptor};
 use esp_hal::gpio::GpioPin;
@@ -68,6 +68,16 @@ const STEP_MAX_ADJ: i32 = 1966;
 /// Smoothing divisor for the fill-level average; the level is sampled once per
 /// descriptor refill (about 94 Hz), so 16 fills is a slow, inaudible correction.
 const LEVEL_SMOOTH: i32 = 16;
+
+/// Largest gain change per output frame in 8.8 fixed point: 2/256, a full
+/// 0..100% ramp in about 2.7 ms at 48 kHz, enough to avoid a click on a tap.
+const GAIN_SLEW_Q8: i32 = 2;
+
+/// Scales one signed sample by an 8.8 fixed-point gain, clamped to i16.
+#[inline]
+fn apply_gain(v: i32, gain_q8: i32) -> i16 {
+    ((v * gain_q8) >> 8).clamp(i16::MIN as i32, i16::MAX as i32) as i16
+}
 
 /// Circular DMA buffer: 16368 bytes = 4092 stereo frames, 85 ms at 48000 Hz,
 /// allocated from the internal-SRAM kernel heap alongside the ring because
@@ -174,6 +184,9 @@ struct SndState {
     level: i32,
     level_init: bool,
     step_q16: u32,
+    /// Current playback gain in 8.8 fixed point, ramped toward the volume
+    /// state's target so a tap does not click. 256 is unity.
+    gain_q8: i32,
 }
 
 impl SndState {
@@ -209,6 +222,7 @@ impl SndState {
             level: 0,
             level_init: false,
             step_q16: 65536,
+            gain_q8: 256,
         }
     }
 
@@ -295,10 +309,16 @@ impl SndState {
         };
         let step = (65536 + adj) as u32;
         self.step_q16 = step;
+        let target_gain =
+            crate::drivers::margins_geom::emu_volume_gain_q8(VOLUME_STEP.load(Ordering::Relaxed));
 
         let frames = dst.len() / 4;
         let mut starved = false;
         for i in 0..frames {
+            // Ramp the gain toward the selected volume in small steps so a
+            // button tap changes level without an audible click.
+            self.gain_q8 += (target_gain - self.gain_q8).clamp(-GAIN_SLEW_Q8, GAIN_SLEW_Q8);
+            let gain = self.gain_q8;
             if !self.have_prev {
                 match self.pop_frame() {
                     Some((l, r)) => {
@@ -327,15 +347,19 @@ impl SndState {
             if !self.have_next {
                 // Starved: hold the last sample and keep the phase, so the
                 // stream resumes where it stopped instead of jumping to zero.
-                dst[p..p + 2].copy_from_slice(&(self.prev_l as i16).to_le_bytes());
-                dst[p + 2..p + 4].copy_from_slice(&(self.prev_r as i16).to_le_bytes());
+                let l = apply_gain(self.prev_l, gain);
+                let r = apply_gain(self.prev_r, gain);
+                dst[p..p + 2].copy_from_slice(&l.to_le_bytes());
+                dst[p + 2..p + 4].copy_from_slice(&r.to_le_bytes());
                 continue;
             }
             let f = self.frac as i32;
             let l = self.prev_l + (((self.next_l - self.prev_l) * f) >> 16);
             let r = self.prev_r + (((self.next_r - self.prev_r) * f) >> 16);
-            dst[p..p + 2].copy_from_slice(&(l as i16).to_le_bytes());
-            dst[p + 2..p + 4].copy_from_slice(&(r as i16).to_le_bytes());
+            let l = apply_gain(l, gain);
+            let r = apply_gain(r, gain);
+            dst[p..p + 2].copy_from_slice(&l.to_le_bytes());
+            dst[p + 2..p + 4].copy_from_slice(&r.to_le_bytes());
             self.frac += step;
             while self.frac >= 65536 {
                 self.frac -= 65536;
@@ -358,6 +382,20 @@ impl SndState {
 
 static STATE: Mutex<SndState> = Mutex::new(SndState::new());
 static READY: AtomicBool = AtomicBool::new(false);
+
+/// Emulator volume state index (0 = MUTE, 1..4 = 25%..100%). Set by the
+/// margin volume button; the audio task ramps its gain toward this target.
+static VOLUME_STEP: AtomicU8 = AtomicU8::new(4);
+
+/// Sets the volume state index. Out-of-range values clamp to 100%.
+pub fn set_volume_step(step: u8) {
+    VOLUME_STEP.store(step.min(4), Ordering::Relaxed);
+}
+
+/// Current volume state index, for diagnostics.
+pub fn volume_step() -> u8 {
+    VOLUME_STEP.load(Ordering::Relaxed)
+}
 
 type Tx = I2sTx<'static, Blocking>;
 
@@ -596,7 +634,7 @@ fn record_error() {
 fn status_text() -> String {
     let st = STATE.lock();
     alloc::format!(
-        "snd_ready: {}\nsnd_rate: {}\nsnd_rail: {}\nsnd_active: {}\nsnd_owner: {}\nsnd_primed: {}\nsnd_ring_bytes: {}\nsnd_written_bytes: {}\nsnd_dropped_bytes: {}\nsnd_underruns: {}\nsnd_fills: {}\nsnd_avail_bytes: {}\nsnd_pushed_bytes: {}\nsnd_avail_errors: {}\nsnd_restarts: {}\nsnd_step_q16: {}\nsnd_errors: {}\n",
+        "snd_ready: {}\nsnd_rate: {}\nsnd_rail: {}\nsnd_active: {}\nsnd_owner: {}\nsnd_primed: {}\nsnd_ring_bytes: {}\nsnd_written_bytes: {}\nsnd_dropped_bytes: {}\nsnd_underruns: {}\nsnd_fills: {}\nsnd_avail_bytes: {}\nsnd_pushed_bytes: {}\nsnd_avail_errors: {}\nsnd_restarts: {}\nsnd_step_q16: {}\nsnd_volume_step: {}\nsnd_gain_q8: {}\nsnd_errors: {}\n",
         READY.load(Ordering::Relaxed),
         RATE_HZ,
         st.rail_ok,
@@ -613,6 +651,8 @@ fn status_text() -> String {
         st.avail_errors,
         st.restarts,
         st.step_q16,
+        VOLUME_STEP.load(Ordering::Relaxed),
+        st.gain_q8,
         st.errors,
     )
 }

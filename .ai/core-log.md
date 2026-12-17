@@ -2244,3 +2244,37 @@ Wire the volume button's MUTE/25%/50%/75%/100% state to actual audio volume cont
 - User Test: PASS
 
 ---
+
+## 66 COMMIT Unreleased 2026-12-17T10:48:06-07:00
+
+#### Coming From:
+
+Unreleased 5c4be80
+
+#### Purpose:
+
+Wire the emulator volume button's MUTE/25%/50%/75%/100% state to actual audio playback gain.
+
+#### Outcome:
+
+`kernel/src/drivers/margins_geom.rs` adds `emu_volume_gain_q8` mapping the five volume states to 0, 64, 128, 192, and 256 in 8.8 fixed point (0 to 100 percent, clamping out-of-range to unity). `kernel/src/drivers/audio.rs` adds a `VOLUME_STEP` atomic, `set_volume_step`/`volume_step`, and a per-output-frame 8.8 gain ramped at `GAIN_SLEW_Q8` 2 (about 2.7 ms full-scale) so a tap changes level without a click, applied in `fill_resampled` to interpolated and held samples, and reports `snd_volume_step` and `snd_gain_q8` in `/dev/snd0`; `kernel/src/drivers/margins.rs` calls `set_volume_step(0)` in `reset_emu_left` and `set_volume_step(next)` in `cycle_emu_volume`. `tools/tests/margin_host/main.rs` extends `emu_volume` for the gain table. The full host suite passed 689 of 689 tests with one skip, the release build passed, image `/tmp/eswatch_volctl.bin` (sha256 `a949762e868f7f1457b1961234cc3939a9f24fe475b31144a47aa96ff0e35e66`) flashed at `0x20000` booted the emulator with `/dev/snd0` reporting `snd_ready: true` and `snd_volume_step: 4`, and the operator tested volume changes on the watch and reported it works perfect and passed the cycle. README's margin description was updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry sixty-six of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/audio.rs
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/margins_geom.rs
+- tools/tests/margin_host/main.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
