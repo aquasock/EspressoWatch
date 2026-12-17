@@ -379,12 +379,129 @@ fn two_buffers() -> u32 {
     failed
 }
 
+/// Builds a cartridge whose only code is `writes`, then a jump to itself.
+fn audio_rom(writes: &[(u8, u8)]) -> Vec<u8> {
+    let mut code = Vec::new();
+    for &(reg, v) in writes {
+        code.extend([0x3E, v, 0xE0, reg]);
+    }
+    code.extend([0x18, 0xFE]);
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x143] = 0x80;
+    rom[0x150..0x150 + code.len()].copy_from_slice(&code);
+    rom
+}
+
+fn audio_case(writes: &[(u8, u8)], frames: u32) -> Box<Gnuboy> {
+    let mut gb = boot(audio_rom(writes));
+    gb.set_audio_output(true);
+    for _ in 0..frames {
+        gb.run_frame(false);
+    }
+    gb
+}
+
+/// Checks the mixed PCM against values computed from the documented channel
+/// rules, and the sample count against the Game Boy frame clock.
+fn audio() -> u32 {
+    let mut failed = 0;
+    let mut fail = |msg: &str| {
+        eprintln!("audio: {msg}");
+        failed += 1;
+    };
+
+    // Silence by default, with one Game Boy frame's worth of samples.
+    let gb = audio_case(&[], 2);
+    let s = gb.audio_samples();
+    let frames = s.len() / 2;
+    if !(1_350..=1_550).contains(&frames) {
+        fail(&format!("two frames produced {frames} samples"));
+    }
+    if s.iter().any(|&v| v != 0) {
+        fail("silent frame produced non-zero samples");
+    }
+
+    // Square 1, duty 2, full volume, both channels.
+    let square = [(0x24, 0x77), (0x25, 0x11), (0x11, 0x80), (0x12, 0xF0), (0x13, 0x00), (0x14, 0x80)];
+    let gb = audio_case(&square, 2);
+    let s = gb.audio_samples();
+    let first = s.chunks(2).position(|c| c[0] != 0 || c[1] != 0);
+    match first {
+        None => fail("square tone missing"),
+        Some(i) => {
+            if i + 100 > s.len() / 2 {
+                fail("square tone too short");
+            } else {
+                for j in i..i + 100 {
+                    if s[2 * j] != 6720 || s[2 * j + 1] != 6720 {
+                        fail(&format!("square sample {j}: {} {}", s[2 * j], s[2 * j + 1]));
+                        break;
+                    }
+                }
+            }
+            // Duty 2 is four high steps then four low: the first high run ends
+            // about 170 samples after the trigger.
+            let low = (i..s.len() / 2).find(|&j| s[2 * j] == 0 && s[2 * j + 1] == 0);
+            match low {
+                Some(j) if (320..=360).contains(&(j - i)) => {}
+                Some(j) => fail(&format!("duty high run is {} samples", j - i)),
+                None => fail("duty low half missing"),
+            }
+        }
+    }
+
+    // Left-only routing and two master-volume settings.
+    let pan = [(0x24, 0x07), (0x25, 0x10), (0x11, 0x80), (0x12, 0xF0), (0x13, 0x00), (0x14, 0x80)];
+    let gb = audio_case(&pan, 2);
+    let s = gb.audio_samples();
+    match s.chunks(2).find(|c| c[0] != 0 || c[1] != 0) {
+        Some(c) if c[0] == 6720 && c[1] == 0 => {}
+        Some(c) => fail(&format!("pan/volume got {:?}, want [6720, 0]", c)),
+        None => fail("panned square missing"),
+    }
+    let quiet = [(0x24, 0x01), (0x25, 0x10), (0x11, 0x80), (0x12, 0xF0), (0x13, 0x00), (0x14, 0x80)];
+    let gb = audio_case(&quiet, 2);
+    let s = gb.audio_samples();
+    match s.chunks(2).find(|c| c[0] != 0 || c[1] != 0) {
+        Some(c) if c[0] == 960 && c[1] == 0 => {}
+        Some(c) => fail(&format!("quiet square got {:?}, want [960, 0]", c)),
+        None => fail("quiet square missing"),
+    }
+
+    // Noise channel produces its two levels only.
+    let noise = [(0x24, 0x77), (0x25, 0x88), (0x21, 0xF0), (0x22, 0x00), (0x23, 0x80)];
+    let gb = audio_case(&noise, 2);
+    let s = gb.audio_samples();
+    let mut saw_noise = false;
+    for c in s.chunks(2) {
+        if c[0] == c[1] && (c[0] == 0 || c[0] == 5040) {
+            saw_noise |= c[0] != 0;
+        } else {
+            fail(&format!("noise sample {:?}", c));
+            break;
+        }
+    }
+    if !saw_noise {
+        fail("noise channel stayed silent");
+    }
+
+    // The long-run rate matches 44100 Hz times the frame clock.
+    let gb = audio_case(&[], 60);
+    let n = gb.audio_samples().len() / 2;
+    if !(43_500..=44_200).contains(&n) {
+        fail(&format!("60 frames produced {n} stereo samples"));
+    }
+    failed
+}
+
 fn main() {
     let which = std::env::args().nth(1).unwrap_or_default();
     match which.as_str() {
         "pictures" => std::process::exit((pictures() != 0) as i32),
         "sprite_priority" => std::process::exit((sprite_priority() != 0) as i32),
         "two_buffers" => std::process::exit((two_buffers() != 0) as i32),
+        "audio" => std::process::exit((audio() != 0) as i32),
         _ => {}
     }
     let mut failed = 0;

@@ -2038,3 +2038,43 @@ The multi-touch touch handling is closed on the operator's pass; the next deferr
 - User Test: PASS
 
 ---
+
+## 60 COMMIT Unreleased 2026-12-16T18:01:29-07:00
+
+#### Coming From:
+
+Unreleased 2b792d9
+
+#### Purpose:
+
+Add Game Boy audio output from the gnuboy APU through the built-in MAX98357A speaker on I2S0.
+
+#### Outcome:
+
+`kernel/src/drivers/axp2101.rs` adds `bring_up_speaker_rail`, which sets AXP2101 BLDO2 to 3.3 V, enables it, and verifies the readback; boot logs show the rail moving from enabled=0 to enabled=1 at 3300 mV. `kernel/src/drivers/audio.rs` is the new `/dev/snd0` driver: I2S0 master TX in Philips 16-bit stereo at 16250 Hz on BCLK GPIO 9, WS GPIO 10 and DOUT GPIO 11 with `DMA_CH1`, an internal-DRAM circular buffer of 2040 bytes fed by a `PRIO 25` task, an 8192-byte kernel ring that drops newest bytes when full, start/stop/status ioctls, and a process-reap hook in `kernel/src/scheduler/process.rs` so a killed emulator stops playback. `kernel/src/drivers/mod.rs`, `kernel/src/vfs/devfs.rs` and `kernel/src/main.rs` wire the driver into boot and `/dev`. `vendor/gnuboy/src/sound.rs` now mixes stereo `i16` PCM from the four APU channels with NR50 master volume and NR51 panning, using duty masks and runtime 7/15-bit LFSR noise so `gbc` stays inside its 32 KB text slot, and exposes `set_audio_output`, `audio_samples` and `clear_audio`; `vendor/gnuboy/src/lib.rs` keeps the audio fields at the end of `Gnuboy` so the hot-field offsets the interpreter relies on stay intact. `userland/apps/src/bin/gbc.rs` opens `/dev/snd0`, runs the core at 16150 Hz, starts playback, writes each frame's samples, and stops and closes on exit. `tools/tests/gnuboy_host/main.rs` and `tools/tests/gnuboy_core_tests.py` add an audio case covering frame sample count, square tone and duty, panning and master volume, noise and long-run rate. The host suite passed 688 of 688 tests with one skip, the release build passed, and image `/tmp/eswatch-audio29.bin` (sha256 `48e906b32d84919cc62e461ec49cc473c7929f301a88dc54fa24db7fe05bed2b`) flashed at `0x20000`, booted, and ran 1200 frames with 1200 submitted, 1200 shown, 0 failed and 0 dropped; audio counters after the run read `snd_written_bytes: 1305404`, `snd_dropped_bytes: 9516`, `snd_underruns: 5`, `snd_errors: 0`. The audio path is not accepted yet: steady-state emulation rose from about 13.8 to about 14.8 ms per frame, the 1200-frame run recorded 344 late frames against 59 late frames in 600 before this cycle, and no user listening test has been run, so `User Test` is `NOT RUN` and this commit records work deferred by the operator. No full flash backup was taken this cycle. README and `.ai/core-reference.md` were not updated for this in-progress work. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry sixty of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Reduce the per-frame audio cost so `gbc` meets the 16.74 ms frame deadline with a late-frame count near the pre-audio baseline, make the ring and DMA sizing stop dropping or underrunning samples, then flash a build for the operator's listening test and update README and the reference records before declaring the audio cycle complete.
+
+#### Files Modified:
+
+- kernel/src/drivers/audio.rs
+- kernel/src/drivers/axp2101.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/main.rs
+- kernel/src/scheduler/process.rs
+- kernel/src/vfs/devfs.rs
+- tools/tests/gnuboy_core_tests.py
+- tools/tests/gnuboy_host/main.rs
+- userland/apps/src/bin/gbc.rs
+- vendor/gnuboy/src/lib.rs
+- vendor/gnuboy/src/sound.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

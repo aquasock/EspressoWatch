@@ -9,6 +9,8 @@ use crate::*;
 pub(crate) struct SoundCh {
     pub on: bool,
     pub pos: u32,
+    pub lfsr7: u16,
+    pub lfsr15: u16,
     pub cnt: i32,
     pub encnt: i32,
     pub swcnt: i32,
@@ -37,6 +39,22 @@ impl Sound {
             ch: [SoundCh::default(); 4],
         }
     }
+}
+
+#[inline(always)]
+fn duty_mask(duty: u8) -> u8 {
+    match duty {
+        0 => 0x04,
+        1 => 0x06,
+        2 => 0x0F,
+        _ => 0xF9,
+    }
+}
+
+#[inline(always)]
+fn lfsr_advance(s: &mut u16, top: u16) {
+    let fb = ((*s) ^ (*s >> 1)) & 1;
+    *s = (*s >> 1) | (fb * top);
 }
 
 impl Gnuboy {
@@ -166,36 +184,65 @@ impl Gnuboy {
         if self.snd.rate == 0 || self.snd.cycles < self.snd.rate {
             return;
         }
+        let audio = self.audio_enabled;
+        let nr51 = self.ioregs[RI_NR51];
+        let nr50 = self.ioregs[RI_NR50];
+        let vol_l = (nr50 & 0x07) as i32;
+        let vol_r = ((nr50 & 0x70) >> 4) as i32;
+        let duty0 = duty_mask(self.ioregs[RI_NR11] >> 6);
+        let duty1 = duty_mask(self.ioregs[RI_NR21] >> 6);
+        let len0 = self.ioregs[RI_NR14] & 64 != 0;
+        let len1 = self.ioregs[RI_NR24] & 64 != 0;
+        let len2 = self.ioregs[RI_NR34] & 64 != 0;
+        let len3 = self.ioregs[RI_NR44] & 64 != 0;
+        let wave_shift: i32 = if self.ioregs[RI_NR32] & 96 != 0 {
+            (3 - ((self.ioregs[RI_NR32] >> 5) & 3)) as i32
+        } else {
+            -1
+        };
+        let noise7 = self.ioregs[RI_NR43] & 8 != 0;
+        let mut out_ptr = self.audio_pcm.as_mut_ptr();
+        let mut out_len = self.audio_pcm.len();
+        if audio {
+            let need = ((self.snd.cycles / self.snd.rate) as usize) * 2;
+            self.audio_pcm.reserve(need);
+            out_ptr = self.audio_pcm.as_mut_ptr();
+        }
         while self.snd.cycles >= self.snd.rate {
             self.snd.cycles -= self.snd.rate;
             let rate = self.snd.rate;
+            let mut l: i32 = 0;
+            let mut r: i32 = 0;
 
             if self.snd.ch[0].on {
-                self.snd.ch[0].pos = self.snd.ch[0].pos.wrapping_add(self.snd.ch[0].freq as u32);
-                if self.ioregs[RI_NR14] & 64 != 0 {
-                    self.snd.ch[0].cnt += rate;
-                    if self.snd.ch[0].cnt >= self.snd.ch[0].len {
-                        self.snd.ch[0].on = false;
+                let c = &mut self.snd.ch[0];
+                let step = (c.pos >> 18) & 7;
+                let s = if (duty0 >> step) & 1 != 0 { c.envol } else { 0 };
+                c.pos = c.pos.wrapping_add(c.freq as u32);
+                if len0 {
+                    c.cnt += rate;
+                    if c.cnt >= c.len {
+                        c.on = false;
                     }
                 }
-                if self.snd.ch[0].enlen != 0 {
-                    self.snd.ch[0].encnt += rate;
-                    if self.snd.ch[0].encnt >= self.snd.ch[0].enlen {
-                        self.snd.ch[0].encnt -= self.snd.ch[0].enlen;
-                        self.snd.ch[0].envol += self.snd.ch[0].endir;
-                        if self.snd.ch[0].envol < 0 {
-                            self.snd.ch[0].envol = 0;
+                if c.enlen != 0 {
+                    c.encnt += rate;
+                    if c.encnt >= c.enlen {
+                        c.encnt -= c.enlen;
+                        c.envol += c.endir;
+                        if c.envol < 0 {
+                            c.envol = 0;
                         }
-                        if self.snd.ch[0].envol > 15 {
-                            self.snd.ch[0].envol = 15;
+                        if c.envol > 15 {
+                            c.envol = 15;
                         }
                     }
                 }
-                if self.snd.ch[0].swlen != 0 {
-                    self.snd.ch[0].swcnt += rate;
-                    if self.snd.ch[0].swcnt >= self.snd.ch[0].swlen {
-                        self.snd.ch[0].swcnt -= self.snd.ch[0].swlen;
-                        let mut f = self.snd.ch[0].swfreq;
+                if c.swlen != 0 {
+                    c.swcnt += rate;
+                    if c.swcnt >= c.swlen {
+                        c.swcnt -= c.swlen;
+                        let mut f = c.swfreq;
                         let nr10 = self.ioregs[RI_NR10];
                         if nr10 & 8 != 0 {
                             f -= f >> (nr10 & 7);
@@ -203,72 +250,150 @@ impl Gnuboy {
                             f += f >> (nr10 & 7);
                         }
                         if f > 2047 {
-                            self.snd.ch[0].on = false;
+                            c.on = false;
                         } else {
-                            self.snd.ch[0].swfreq = f;
+                            c.swfreq = f;
                             self.ioregs[RI_NR13] = f as u8;
                             self.ioregs[RI_NR14] = (self.ioregs[RI_NR14] & 0xF8)
                                 | ((f >> 8) as u8);
-                            self.s1_freq();
+                            let d = 2048
+                                - (((self.ioregs[RI_NR14] & 7) as i32) << 8)
+                                - self.ioregs[RI_NR13] as i32;
+                            c.freq = if rate > (d << 4) { 0 } else { (rate << 17) / d };
                         }
                     }
+                }
+                let s = s << 2;
+                if nr51 & 16 != 0 {
+                    l += s;
+                }
+                if nr51 & 1 != 0 {
+                    r += s;
                 }
             }
 
             if self.snd.ch[1].on {
-                self.snd.ch[1].pos = self.snd.ch[1].pos.wrapping_add(self.snd.ch[1].freq as u32);
-                if self.ioregs[RI_NR24] & 64 != 0 {
-                    self.snd.ch[1].cnt += rate;
-                    if self.snd.ch[1].cnt >= self.snd.ch[1].len {
-                        self.snd.ch[1].on = false;
+                let c = &mut self.snd.ch[1];
+                let step = (c.pos >> 18) & 7;
+                let s = if (duty1 >> step) & 1 != 0 { c.envol } else { 0 };
+                c.pos = c.pos.wrapping_add(c.freq as u32);
+                if len1 {
+                    c.cnt += rate;
+                    if c.cnt >= c.len {
+                        c.on = false;
                     }
                 }
-                if self.snd.ch[1].enlen != 0 {
-                    self.snd.ch[1].encnt += rate;
-                    if self.snd.ch[1].encnt >= self.snd.ch[1].enlen {
-                        self.snd.ch[1].encnt -= self.snd.ch[1].enlen;
-                        self.snd.ch[1].envol += self.snd.ch[1].endir;
-                        if self.snd.ch[1].envol < 0 {
-                            self.snd.ch[1].envol = 0;
+                if c.enlen != 0 {
+                    c.encnt += rate;
+                    if c.encnt >= c.enlen {
+                        c.encnt -= c.enlen;
+                        c.envol += c.endir;
+                        if c.envol < 0 {
+                            c.envol = 0;
                         }
-                        if self.snd.ch[1].envol > 15 {
-                            self.snd.ch[1].envol = 15;
+                        if c.envol > 15 {
+                            c.envol = 15;
                         }
                     }
+                }
+                let s = s << 2;
+                if nr51 & 32 != 0 {
+                    l += s;
+                }
+                if nr51 & 2 != 0 {
+                    r += s;
                 }
             }
 
             if self.snd.ch[2].on {
-                self.snd.ch[2].pos = self.snd.ch[2].pos.wrapping_add(self.snd.ch[2].freq as u32);
-                if self.ioregs[RI_NR34] & 64 != 0 {
-                    self.snd.ch[2].cnt += rate;
-                    if self.snd.ch[2].cnt >= self.snd.ch[2].len {
-                        self.snd.ch[2].on = false;
+                let c = &mut self.snd.ch[2];
+                let mut s = self.snd.wave[((c.pos >> 22) & 15) as usize] as i32;
+                if c.pos & (1 << 21) != 0 {
+                    s &= 15;
+                } else {
+                    s >>= 4;
+                }
+                s -= 8;
+                c.pos = c.pos.wrapping_add(c.freq as u32);
+                if len2 {
+                    c.cnt += rate;
+                    if c.cnt >= c.len {
+                        c.on = false;
                     }
+                }
+                if wave_shift >= 0 {
+                    s <<= wave_shift;
+                } else {
+                    s = 0;
+                }
+                if nr51 & 64 != 0 {
+                    l += s;
+                }
+                if nr51 & 4 != 0 {
+                    r += s;
                 }
             }
 
             if self.snd.ch[3].on {
-                self.snd.ch[3].pos = self.snd.ch[3].pos.wrapping_add(self.snd.ch[3].freq as u32);
-                if self.ioregs[RI_NR44] & 64 != 0 {
-                    self.snd.ch[3].cnt += rate;
-                    if self.snd.ch[3].cnt >= self.snd.ch[3].len {
-                        self.snd.ch[3].on = false;
+                let c = &mut self.snd.ch[3];
+                let bit = if noise7 {
+                    (c.lfsr7 & 1) ^ 1
+                } else {
+                    (c.lfsr15 & 1) ^ 1
+                } as i32;
+                let mut s = (-bit) & c.envol;
+                let old_n = c.pos >> 17;
+                c.pos = c.pos.wrapping_add(c.freq as u32);
+                let delta = (c.pos >> 17).wrapping_sub(old_n);
+                let steps7 = delta & 0x7F;
+                let steps15 = delta & 0x7FFF;
+                for _ in 0..steps7 {
+                    lfsr_advance(&mut c.lfsr7, 0x40);
+                }
+                for _ in 0..steps15 {
+                    lfsr_advance(&mut c.lfsr15, 0x4000);
+                }
+                if len3 {
+                    c.cnt += rate;
+                    if c.cnt >= c.len {
+                        c.on = false;
                     }
                 }
-                if self.snd.ch[3].enlen != 0 {
-                    self.snd.ch[3].encnt += rate;
-                    if self.snd.ch[3].encnt >= self.snd.ch[3].enlen {
-                        self.snd.ch[3].encnt -= self.snd.ch[3].enlen;
-                        self.snd.ch[3].envol += self.snd.ch[3].endir;
-                        if self.snd.ch[3].envol < 0 {
-                            self.snd.ch[3].envol = 0;
+                if c.enlen != 0 {
+                    c.encnt += rate;
+                    if c.encnt >= c.enlen {
+                        c.encnt -= c.enlen;
+                        c.envol += c.endir;
+                        if c.envol < 0 {
+                            c.envol = 0;
                         }
-                        if self.snd.ch[3].envol > 15 {
-                            self.snd.ch[3].envol = 15;
+                        if c.envol > 15 {
+                            c.envol = 15;
                         }
                     }
                 }
+                s += s << 1;
+                if nr51 & 128 != 0 {
+                    l += s;
+                }
+                if nr51 & 8 != 0 {
+                    r += s;
+                }
+            }
+
+            let l = (l * vol_l) << 4;
+            let r = (r * vol_r) << 4;
+            if audio {
+                unsafe {
+                    *out_ptr.add(out_len) = l as i16;
+                    *out_ptr.add(out_len + 1) = r as i16;
+                }
+                out_len += 2;
+            }
+        }
+        if audio {
+            unsafe {
+                self.audio_pcm.set_len(out_len);
             }
         }
 
@@ -439,6 +564,8 @@ impl Gnuboy {
                     self.snd.ch[3].encnt = 0;
                     self.snd.ch[3].on = true;
                     self.snd.ch[3].pos = 0;
+                    self.snd.ch[3].lfsr7 = 0x40;
+                    self.snd.ch[3].lfsr15 = 0x4000;
                 }
             }
             x if x == RI_NR50 as u8 => self.ioregs[ri] = b,
@@ -460,3 +587,25 @@ impl Gnuboy {
     }
 }
 
+
+impl Gnuboy {
+    /// Turns PCM output on or off. Off by default so callers that only need
+    /// video do not pay for the mixing work or the buffer.
+    pub fn set_audio_output(&mut self, enabled: bool) {
+        self.audio_enabled = enabled;
+        self.audio_pcm.clear();
+        if enabled {
+            self.audio_pcm.reserve(2048);
+        }
+    }
+
+    /// Interleaved stereo `i16` samples produced since the last clear.
+    pub fn audio_samples(&self) -> &[i16] {
+        &self.audio_pcm
+    }
+
+    /// Drops the samples buffered so far.
+    pub fn clear_audio(&mut self) {
+        self.audio_pcm.clear();
+    }
+}

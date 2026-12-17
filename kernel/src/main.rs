@@ -736,6 +736,18 @@ fn main() -> ! {
         }
     }
 
+    // The MAX98357A speaker on I2S0, with its BLDO2 rail raised in the driver.
+    // It shares the scheduler, so init is called after `scheduler::init()`.
+    if !drivers::audio::init(
+        peripherals.I2S0,
+        peripherals.GPIO9,
+        peripherals.GPIO10,
+        peripherals.GPIO11,
+        peripherals.DMA_CH1,
+    ) {
+        println!("[snd] audio unavailable; /dev/snd0 will refuse playback");
+    }
+
     if drivers::co5300::is_ready() {
         match drivers::frame_sender::start() {
             Ok(tid) => println!("[kernel] task 'framesend' created (tid={})", tid),

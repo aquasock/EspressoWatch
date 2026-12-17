@@ -1,4 +1,5 @@
 pub mod adc;
+pub mod audio;
 pub mod axp2101;
 pub mod ble;
 pub mod att;

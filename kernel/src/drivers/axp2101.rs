@@ -253,6 +253,58 @@ pub fn bring_up_card_rail() -> bool {
     ok
 }
 
+/// Ensures the speaker amplifier's rail is enabled at 3.3 V, with the same
+/// read-back verification as the card rail.
+///
+/// BLDO2 feeds the MAX98357A on this board and boots off (bit 5 of 0x90 clear).
+/// An unpowered amplifier still accepts every sample on its I2S pins and emits
+/// silence, so the driver treats this rail's readback as the evidence that the
+/// speaker can actually make sound.
+pub fn bring_up_speaker_rail() -> bool {
+    let before_en = match read_reg(REG_LDO_EN0) {
+        Ok(v) => v,
+        Err(e) => {
+            println!("[axp2101] speaker rail: enable read failed ({:?})", e);
+            return false;
+        }
+    };
+    let before_code = match read_rail_voltage(BLDO2) {
+        Ok(v) => v & VOLTAGE_MASK,
+        Err(e) => {
+            println!("[axp2101] speaker rail: voltage read failed ({:?})", e);
+            return false;
+        }
+    };
+    println!(
+        "[axp2101] speaker rail before: enabled={} {} mV (code {:#04x})",
+        (before_en >> BLDO2) & 1,
+        code_to_mv(before_code),
+        before_code
+    );
+
+    let want_code = mv_to_code(3300);
+    if let Err(e) = set_rail_voltage(BLDO2, want_code) {
+        println!("[axp2101] speaker rail: voltage write failed ({:?})", e);
+        return false;
+    }
+    if let Err(e) = set_rail_enabled(BLDO2, true) {
+        println!("[axp2101] speaker rail: enable write failed ({:?})", e);
+        return false;
+    }
+
+    let en = read_reg(REG_LDO_EN0).unwrap_or(0);
+    let code = read_rail_voltage(BLDO2).unwrap_or(0) & VOLTAGE_MASK;
+    let ok = (en >> BLDO2) & 1 == 1 && code == want_code;
+    println!(
+        "[axp2101] speaker rail after:  enabled={} {} mV (code {:#04x}) -> {}",
+        (en >> BLDO2) & 1,
+        code_to_mv(code),
+        code,
+        if ok { "ok" } else { "MISMATCH" }
+    );
+    ok
+}
+
 /// Prints the snapshot. Read-only: this is the probe that decides whether the
 /// rails are already live before anything writes to the part.
 pub fn dump() {

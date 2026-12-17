@@ -359,6 +359,10 @@ pub struct Gnuboy {
     pub(crate) oam: [u8; 256],
     // Padded so a negative WX (the window can start at -7) stays in bounds.
     pub(crate) lcd_buf: LcdBuf,
+    // Audio output. Kept at the end so the hot fields above keep the offsets
+    // the interpreter's short load/store immediate ranges were laid out for.
+    pub(crate) audio_pcm: Vec<i16>,
+    pub(crate) audio_enabled: bool,
 }
 
 impl Gnuboy {
@@ -412,6 +416,8 @@ impl Gnuboy {
             snd: sound::Sound::new(),
             samplerate: samplerate as i32,
             window_offset: 0,
+            audio_pcm: Vec::new(),
+            audio_enabled: false,
         }
     }
 
