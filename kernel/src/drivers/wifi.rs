@@ -160,6 +160,7 @@ pub fn enter_emu_mode() -> KResult<()> {
     if !was {
         let _ = crate::drivers::margins::hide_for_emu();
         let _ = crate::drivers::margins::paint_emu_right();
+        crate::drivers::margins::reset_emu_left();
         let _ = crate::drivers::gamepad::paint();
     }
     Ok(())

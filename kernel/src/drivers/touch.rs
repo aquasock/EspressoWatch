@@ -334,6 +334,7 @@ pub fn service() {
     let now = crate::arch::xtensa::timer::uptime_ms();
     let mut st = STATE.lock();
     let mut haptic_press = false;
+    let mut emu_vol_tap = false;
     st.last_error = !got;
     if !got {
         if st.count > 0 && now.wrapping_sub(st.last_ms) >= RELEASE_MS {
@@ -370,6 +371,11 @@ pub fn service() {
 
         let emu = crate::drivers::wifi::emu_mode();
         if first_down {
+            if emu
+                && crate::drivers::margins_geom::emu_volume_hit(r.x[0], r.y[0])
+            {
+                emu_vol_tap = true;
+            }
             if let Some(button) = hit {
                 let emu_margin = emu
                     && crate::drivers::margins_geom::emu_right_button(r.x[0], r.y[0]).is_some();
@@ -403,6 +409,10 @@ pub fn service() {
         }
     }
     drop(st);
+    if emu_vol_tap {
+        crate::drivers::margins::cycle_emu_volume();
+        haptic_press = true;
+    }
     if haptic_press {
         let _ = crate::drivers::haptic::tap();
     }

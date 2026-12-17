@@ -2208,3 +2208,39 @@ No work remains for this cycle; future audio or heap changes should keep the int
 - User Test: PASS
 
 ---
+
+## 65 COMMIT Unreleased 2026-12-17T10:28:30-07:00
+
+#### Coming From:
+
+Unreleased 8031c3b
+
+#### Purpose:
+
+Add the emulator volume button UI on the third left-column margin button, showing `MUTE` at emulator start and cycling `MUTE -> 25% -> 50% -> 75% -> 100% -> MUTE` on each tap, without wiring actual volume control yet.
+
+#### Outcome:
+
+`kernel/src/drivers/margins_geom.rs` adds `EMU_VOLUME_SLOT` (2, the third left-column slot), `EMU_VOLUME_LABELS` (`MUTE`, `25%`, `50%`, `75%`, `100%`), `emu_volume_next`, and `emu_volume_hit`. `kernel/src/drivers/margins.rs` refactors the clockwise label renderer to take a label string, paints the left column in emulator mode with `emu_left_label` controlling the volume slot, and adds `paint_emu_left`, `reset_emu_left` (resets the label to `MUTE`), and `cycle_emu_volume`. `kernel/src/drivers/wifi.rs` calls `reset_emu_left` when emulator mode begins, and `kernel/src/drivers/touch.rs` treats a fresh touch-down on the volume face in emulator mode as a tap that cycles the label and fires a haptic click. `tools/tests/margin_host/main.rs` and `tools/tests/margin_input_tests.py` add the `emu_volume` case covering the face bounds and the full label cycle. The full host suite passed 689 of 689 tests with one skip, the release build passed, and image `/tmp/eswatch_volbtn.bin` (sha256 `6ba07610bbe40b89bf2b5470cc86b12e2aaa50c763edf4d703e3325dc75986c1`) flashed at `0x20000` booted the Game Boy emulator and the operator tested the button on the watch and passed the cycle. The K06 keyboard was not connected during the 10 s boot window on that boot and the watch fell back to the paced scan. README's margin description was updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry sixty-five of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Wire the volume button's MUTE/25%/50%/75%/100% state to actual audio volume control in `drivers::audio` and `gbc` in the next cycle.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/margins_geom.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/drivers/wifi.rs
+- tools/tests/margin_host/main.rs
+- tools/tests/margin_input_tests.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

@@ -266,6 +266,37 @@ fn case_emu_controls() {
     assert_eq!(hit_test(tx, ty), Some(MarginButton::Right));
 }
 
+fn case_emu_volume() {
+    // The third left-column button down becomes the emulator volume control.
+    assert_eq!(EMU_VOLUME_SLOT, 2);
+    assert_eq!(col_face_y(EMU_VOLUME_SLOT), (207, 284));
+    assert_eq!(EMU_VOLUME_LABELS, ["MUTE", "25%", "50%", "75%", "100%"]);
+    let (g0, g1) = col_face_y(EMU_VOLUME_SLOT);
+    for &(x, y) in &[
+        (LEFT_X0, g0),
+        (LEFT_X1, g1),
+        ((LEFT_X0 + LEFT_X1) / 2, (g0 + g1) / 2),
+    ] {
+        assert!(emu_volume_hit(x, y), "volume face at {x},{y}");
+    }
+    for s in [0, 1, 3, 4] {
+        let (a, b) = col_face_y(s);
+        assert!(!emu_volume_hit((LEFT_X0 + LEFT_X1) / 2, (a + b) / 2), "left slot {s}");
+    }
+    assert!(!emu_volume_hit(RIGHT_X0, (g0 + g1) / 2), "right column");
+    assert!(!emu_volume_hit(200, (g0 + g1) / 2), "framebuffer");
+    assert!(!emu_volume_hit(LEFT_X0, g0 - 1), "separator before volume slot");
+    assert!(!emu_volume_hit(LEFT_X0, g1 + 1), "separator after volume slot");
+
+    // The label cycles MUTE -> 25% -> 50% -> 75% -> 100% -> MUTE.
+    let mut state = 0u8;
+    for want in [1u8, 2, 3, 4, 0, 1] {
+        state = emu_volume_next(state);
+        assert_eq!(state, want);
+        assert!(!EMU_VOLUME_LABELS[state as usize].is_empty());
+    }
+}
+
 fn main() {
     let name = std::env::args().nth(1).expect("case name");
     match name.as_str() {
@@ -277,6 +308,7 @@ fn main() {
         "slide" => case_slide(),
         "emu_hidden" => case_emu_hidden(),
         "emu_controls" => case_emu_controls(),
+        "emu_volume" => case_emu_volume(),
         other => panic!("unknown case {other}"),
     }
 }

@@ -36,9 +36,10 @@
 
 use crate::drivers::co5300;
 use crate::drivers::margins_geom::{
-    btn_face_x, col_face_y, MarginButton, BTN_N, BTN_RADIUS, COL_N,
-    EMU_SELECT_SLOT, EMU_START_SLOT,
+    btn_face_x, col_face_y, emu_volume_next, MarginButton, BTN_N, BTN_RADIUS, COL_N,
+    EMU_SELECT_SLOT, EMU_START_SLOT, EMU_VOLUME_LABELS, EMU_VOLUME_SLOT,
 };
+use core::sync::atomic::{AtomicU8, Ordering};
 use crate::prelude::*;
 
 const BTN_BORDER: i32 = 2;
@@ -79,6 +80,22 @@ fn emu_right_label(s: i32) -> Option<&'static str> {
         Some("STRT")
     } else {
         None
+    }
+}
+
+/// Index into `EMU_VOLUME_LABELS`, reset to `MUTE` whenever emulator mode
+/// begins and advanced by each tap on the left-column volume button.
+static EMU_VOLUME_STATE: AtomicU8 = AtomicU8::new(0);
+
+/// Left-column label while the emulator owns the glass: the third button down
+/// shows the volume label, the two above it keep their ABCD labels.
+fn emu_left_label(s: i32) -> &'static str {
+    if s == EMU_VOLUME_SLOT {
+        let idx = (EMU_VOLUME_STATE.load(Ordering::Relaxed) as usize)
+            .min(EMU_VOLUME_LABELS.len() - 1);
+        EMU_VOLUME_LABELS[idx]
+    } else {
+        LEFT_LABELS[s as usize]
     }
 }
 const BTN_LABEL_SCALE: i32 = 2;
@@ -203,9 +220,13 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, emu: bool) -
         // Gated on the face so ink never eats into the border.
         if c == COL_FILL {
             let ink = if emu {
-                emu_right_label_pixel(s, x, y, x0, x1, g0, g1)
+                if desk_right {
+                    clockwise_label_pixel(emu_left_label(s), x, y, x0, x1, g0, g1)
+                } else {
+                    emu_right_label_pixel(s, x, y, x0, x1, g0, g1)
+                }
             } else if desk_right {
-                column_label_pixel(s, x, y, x0, x1, g0, g1)
+                clockwise_label_pixel(LEFT_LABELS[s as usize], x, y, x0, x1, g0, g1)
             } else {
                 column_arrow_pixel(s, x, y, x0, x1, g0, g1)
             };
@@ -226,8 +247,7 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, emu: bool) -
 /// the label's thickness toward the glyph's top edge -- the right-hand side --
 /// which is the desk-facing side and matches the bottom labels' quarter-height
 /// raise in the label's own orientation.
-fn column_label_origin(s: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> (i32, i32) {
-    let label = LEFT_LABELS[s as usize];
+fn column_label_origin(label: &str, x0: i32, x1: i32, g0: i32, g1: i32) -> (i32, i32) {
     let n = label.len() as i32;
     let w = (FONT_CELL_H as i32) * BTN_LABEL_SCALE;
     let h = n * (FONT_CELL_W as i32) * BTN_LABEL_SCALE;
@@ -246,9 +266,8 @@ fn column_label_origin(s: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> (i32, i32)
 /// Same mapping as TinyDesk's LABEL_CW: glyph rows become pixel columns with
 /// row 0 at the right edge, glyph columns become pixel rows with bit 6 (the
 /// leftmost dot) at the top, and characters run top to bottom.
-fn column_label_pixel(s: i32, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> Option<u16> {
-    let label = LEFT_LABELS[s as usize];
-    let (ox, oy) = column_label_origin(s, x0, x1, g0, g1);
+fn clockwise_label_pixel(label: &str, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> Option<u16> {
+    let (ox, oy) = column_label_origin(label, x0, x1, g0, g1);
     let cw = FONT_CELL_W as i32 * BTN_LABEL_SCALE;
     let ch = FONT_CELL_H as i32 * BTN_LABEL_SCALE;
     let dx = x - ox;
@@ -498,6 +517,39 @@ pub fn paint_emu_right() -> Result<(), esp_hal::spi::Error> {
         (g1 - COL_Y0 + 2) as u16,
         |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false, true),
     )
+}
+
+/// Repaints the visible left-column slots with the emulator's labels: the
+/// third slot down carries the volume label, the two above it keep ABCD.
+pub fn paint_emu_left() -> Result<(), esp_hal::spi::Error> {
+    if !co5300::is_ready() {
+        return Ok(());
+    }
+    let off = co5300::PANEL_COL_OFFSET as i32;
+    let (_, g1) = col_face_y(EMU_VOLUME_SLOT);
+    paint_rect(
+        (LEFT_X0 + off - 1) as u16,
+        (COL_Y0 - 1) as u16,
+        (LEFT_X1 - LEFT_X0 + 2) as u16,
+        (g1 - COL_Y0 + 2) as u16,
+        |x, y| column_pixel(x, y, LEFT_X0, LEFT_X1, true, true),
+    )
+}
+
+/// Resets the emulator volume label to `MUTE` and paints the left column.
+/// Called whenever emulator mode starts so every run begins at `MUTE`.
+pub fn reset_emu_left() {
+    EMU_VOLUME_STATE.store(0, Ordering::Relaxed);
+    let _ = paint_emu_left();
+}
+
+/// Advances the emulator volume label one step on a tap and repaints it:
+/// MUTE -> 25% -> 50% -> 75% -> 100% -> MUTE.
+pub fn cycle_emu_volume() -> u8 {
+    let next = emu_volume_next(EMU_VOLUME_STATE.load(Ordering::Relaxed));
+    EMU_VOLUME_STATE.store(next, Ordering::Relaxed);
+    let _ = paint_emu_left();
+    next
 }
 
 /// Paints all three margin groups: the two side columns and the bottom strip.

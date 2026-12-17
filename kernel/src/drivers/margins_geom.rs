@@ -149,6 +149,29 @@ pub fn emu_right_button(x: i32, y: i32) -> Option<EmuMarginButton> {
     None
 }
 
+/// The left-column slot repurposed as the emulator volume button: the third
+/// button down (0-based slot 2).
+pub const EMU_VOLUME_SLOT: i32 = 2;
+
+/// Labels the emulator volume button cycles through on each tap, starting at
+/// `MUTE`.
+pub const EMU_VOLUME_LABELS: [&str; 5] = ["MUTE", "25%", "50%", "75%", "100%"];
+
+/// State index shown after tapping the emulator volume button: MUTE -> 25% ->
+/// 50% -> 75% -> 100% -> MUTE.
+pub const fn emu_volume_next(state: u8) -> u8 {
+    (state + 1) % EMU_VOLUME_LABELS.len() as u8
+}
+
+/// Whether a panel coordinate lands on the emulator volume button face.
+pub fn emu_volume_hit(x: i32, y: i32) -> bool {
+    if x < LEFT_X0 || x > LEFT_X1 || y < COL_Y0 || y > COL_Y1 {
+        return false;
+    }
+    let (g0, g1) = col_face_y(EMU_VOLUME_SLOT);
+    y >= g0 && y <= g1
+}
+
 /// The first column slot hidden while the emulator owns the glass. Slots 3
 /// and 4 are the bottom two buttons on each side; all three bottom-strip
 /// buttons are hidden too.
