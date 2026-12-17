@@ -25,32 +25,36 @@ use crate::arch::xtensa::sync::Mutex;
 use crate::prelude::*;
 use crate::scheduler;
 
-/// Sample rate of the PCM path. 16250 Hz matches the rate `gbc` produces at
-/// its 16150 emulator setting on this core (the Game Boy frame works out to
-/// about 35800 sound clocks under its line loop). It is also one of the rates
-/// esp-hal 0.23.1's I2S clock calculator divides exactly (160 MHz / 256 =
-/// 625 kHz, 625 kHz / 38.4615 = 16250); asking for other rates, 16009 and
-/// 44100 included, makes it compute a malformed fractional divider and run the
-/// bus a few percent off.
-pub const RATE_HZ: u32 = 16_250;
+/// Sample rate of the PCM path: 48000 Hz. The Game Boy's square, wave and
+/// noise channels need this bandwidth; point-sampling them at 12.5 kHz aliases
+/// the high harmonics down into clicks and buzz. esp-hal 0.23.1's I2S clock
+/// calculator divides 48000 exactly: 160 MHz / 256 = 625 kHz, (13 + 1/48) * 256
+/// = 48000. (It fails on rates whose fractional divider needs a larger
+/// denominator, 44100 included, and programs a malformed divider.)
+pub const RATE_HZ: u32 = 48_000;
 
-/// Ring capacity in bytes: 8192 = 2048 stereo frames, about 126 ms at
-/// 16250 Hz. Kept as raw little-endian PCM so a write is two slice copies
-/// rather than a per-sample loop. The writer hands over two emulator frames
-/// at a time (about 2.2 KB), so the ring holds several bursts and rides out
-/// the 10 ms scheduler tick without dropping or starving.
-const RING_BYTES: usize = 8192;
-/// Wait for 20 ms of audio (650 bytes at 16250 Hz) before starting a session,
-/// so frame-sized bursts from the writer do not starve the DMA.
-const PREFILL_BYTES: usize = 650;
+/// Ring capacity in bytes: 24576 = 6144 stereo frames, 128 ms at 48000 Hz.
+/// Allocated from the internal-SRAM kernel heap because static DRAM has no
+/// room left for it; it is only touched by CPU copies, never by the DMA. Kept
+/// as raw little-endian PCM so a write is two slice copies rather than a
+/// per-sample loop.
+const RING_BYTES: usize = 24_576;
+/// Cushion kept in the ring after the DMA buffer is filled, so the frame-sized
+/// bursts `gbc` writes (about 3.2 KB every 16.7 ms) and scheduler jitter never
+/// leave the DMA without a complete fresh descriptor.
+const CUSHION_BYTES: usize = 12_288;
+/// Start once the ring can fill the circular DMA buffer and still keep the
+/// cushion, so the first descriptors are played straight from the ring and no
+/// silence is padded into the stream.
+const PREFILL_BYTES: usize = CIRC_BYTES + CUSHION_BYTES;
 
-/// Circular DMA buffer: 2040 bytes = 510 stereo frames, about 31.4 ms at
-/// 16250 Hz. The size is a multiple of four and the HAL's three-way split
-/// divides it into 680-byte descriptors, so every refill keeps stereo frames
-/// aligned. The tick behind `sleep_ms` is 10 ms and `framesend` holds core 0
-/// for several milliseconds each frame, so the buffer has to cover both and
-/// scheduler jitter without running dry.
-const CIRC_BYTES: usize = 2040;
+/// Circular DMA buffer: 6144 bytes = 1536 stereo frames, 32 ms at 48000 Hz.
+/// The size is a multiple of four and the HAL's three-way split divides it
+/// into 1536-byte descriptors, so every refill keeps stereo frames aligned.
+/// The tick behind `sleep_ms` is 10 ms (and the audio task has been seen to
+/// wake about every 15 ms under load), so the buffer has to cover two wakeups
+/// and scheduler jitter without running dry.
+const CIRC_BYTES: usize = 6144;
 const CIRC_DESCS: usize = 4;
 
 static mut RX_DESCS: [DmaDescriptor; CIRC_DESCS] = [DmaDescriptor::EMPTY; CIRC_DESCS];
@@ -61,13 +65,39 @@ pub const SND_IOC_START: u32 = 0x5001;
 pub const SND_IOC_STOP: u32 = 0x5002;
 pub const SND_IOC_STATUS: u32 = 0x5003;
 
+/// Ring storage in internal SRAM, allocated once by `init`. The DMA copies
+/// from it and userland writes into it; keeping it off PSRAM avoids bus
+/// contention with the emulator, whose code and buffers live there.
+struct RingBuf {
+    ptr: *mut u8,
+    len: usize,
+}
+
+unsafe impl Send for RingBuf {}
+
+impl RingBuf {
+    const fn empty() -> Self {
+        Self { ptr: core::ptr::null_mut(), len: 0 }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+}
+
 struct SndState {
     ready: bool,
     rail_ok: bool,
     active: bool,
     owner: u32,
     primed: bool,
-    ring: [u8; RING_BYTES],
+    ring: RingBuf,
     head: usize,
     tail: usize,
     count: usize,
@@ -79,6 +109,7 @@ struct SndState {
     pushed_bytes: u32,
     avail_errors: u32,
     errors: u32,
+    restarts: u32,
     error_logged: bool,
 }
 
@@ -90,7 +121,7 @@ impl SndState {
             active: false,
             owner: 0,
             primed: false,
-            ring: [0; RING_BYTES],
+            ring: RingBuf::empty(),
             head: 0,
             tail: 0,
             count: 0,
@@ -102,22 +133,25 @@ impl SndState {
             pushed_bytes: 0,
             avail_errors: 0,
             errors: 0,
+            restarts: 0,
             error_logged: false,
         }
     }
 
     fn push_bytes(&mut self, buf: &[u8]) -> usize {
-        let free = RING_BYTES - self.count;
+        let ring = self.ring.as_mut_slice();
+        let cap = ring.len();
+        let free = cap - self.count;
         let n = core::cmp::min(buf.len(), free) & !3;
         if n == 0 {
             return 0;
         }
-        let first = core::cmp::min(n, RING_BYTES - self.head);
-        self.ring[self.head..self.head + first].copy_from_slice(&buf[..first]);
+        let first = core::cmp::min(n, cap - self.head);
+        ring[self.head..self.head + first].copy_from_slice(&buf[..first]);
         if n > first {
-            self.ring[..n - first].copy_from_slice(&buf[first..n]);
+            ring[..n - first].copy_from_slice(&buf[first..n]);
         }
-        self.head = (self.head + n) % RING_BYTES;
+        self.head = (self.head + n) % cap;
         self.count += n;
         n
     }
@@ -125,14 +159,20 @@ impl SndState {
     /// Fills `dst` from the ring, zero-padding any shortfall. Returns true when
     /// the ring could not supply every byte.
     fn fill_bytes(&mut self, dst: &mut [u8]) -> bool {
+        let ring = self.ring.as_slice();
+        let cap = ring.len();
+        if cap == 0 {
+            dst.fill(0);
+            return true;
+        }
         let n = core::cmp::min(self.count, dst.len()) & !3;
         if n > 0 {
-            let first = core::cmp::min(n, RING_BYTES - self.tail);
-            dst[..first].copy_from_slice(&self.ring[self.tail..self.tail + first]);
+            let first = core::cmp::min(n, cap - self.tail);
+            dst[..first].copy_from_slice(&ring[self.tail..self.tail + first]);
             if n > first {
-                dst[first..n].copy_from_slice(&self.ring[..n - first]);
+                dst[first..n].copy_from_slice(&ring[..n - first]);
             }
-            self.tail = (self.tail + n) % RING_BYTES;
+            self.tail = (self.tail + n) % cap;
             self.count -= n;
         }
         if n < dst.len() {
@@ -205,6 +245,16 @@ pub fn init(
     {
         let mut st = STATE.lock();
         *st = SndState::new();
+        let layout = core::alloc::Layout::from_size_align(RING_BYTES, 4).unwrap();
+        let mut ptr = unsafe {
+            esp_alloc::HEAP.alloc_caps(esp_alloc::MemoryCapability::Internal.into(), layout)
+        };
+        if ptr.is_null() {
+            ptr = unsafe { alloc::alloc::alloc(layout) };
+        }
+        if !ptr.is_null() {
+            st.ring = RingBuf { ptr, len: RING_BYTES };
+        }
         st.ready = true;
         st.rail_ok = rail_ok;
     }
@@ -239,6 +289,18 @@ fn task(arg: usize) {
     let tx: &'static mut Tx = unsafe { &mut *(arg as *mut Tx) };
 
     loop {
+        let owner = STATE.lock().owner;
+        if owner != 0 && crate::scheduler::process::has_exited(owner) {
+            let mut st = STATE.lock();
+            if st.owner == owner {
+                st.active = false;
+                st.owner = 0;
+                st.primed = false;
+                st.head = 0;
+                st.tail = 0;
+                st.count = 0;
+            }
+        }
         if !STATE.lock().active {
             scheduler::sleep_ms(5);
             continue;
@@ -290,6 +352,7 @@ fn task(arg: usize) {
             }
         };
 
+        let mut stall_polls = 0u32;
         while STATE.lock().active {
             let avail = match transfer.available() {
                 Ok(a) => a,
@@ -299,46 +362,59 @@ fn task(arg: usize) {
                 }
             };
             if avail >= 4 {
+                stall_polls = 0;
                 let mut st = STATE.lock();
-                st.avail_bytes = st.avail_bytes.wrapping_add(avail as u32);
-                let mut left = avail;
-                let mut under = false;
-                let mut pushed = 0usize;
-                let mut failed = false;
-                while left >= 4 {
-                    let res = transfer.push_with(|dst| {
-                        let n = core::cmp::min(dst.len(), left) & !3;
-                        if st.fill_bytes(&mut dst[..n]) {
-                            under = true;
-                        }
-                        n
-                    });
-                    match res {
-                        Ok(wrote) => {
-                            if wrote == 0 {
+                {
+                    st.avail_bytes = st.avail_bytes.wrapping_add(avail as u32);
+                    let mut left = avail;
+                    let mut under = false;
+                    let mut pushed = 0usize;
+                    let mut failed = false;
+                    while left >= 4 {
+                        let res = transfer.push_with(|dst| {
+                            let n = core::cmp::min(dst.len(), left) & !3;
+                            if st.fill_bytes(&mut dst[..n]) {
+                                under = true;
+                            }
+                            n
+                        });
+                        match res {
+                            Ok(wrote) => {
+                                if wrote == 0 {
+                                    break;
+                                }
+                                left -= wrote;
+                                pushed += wrote;
+                            }
+                            Err(_) => {
+                                failed = true;
                                 break;
                             }
-                            left -= wrote;
-                            pushed += wrote;
-                        }
-                        Err(_) => {
-                            failed = true;
-                            break;
                         }
                     }
-                }
-                if pushed > 0 {
-                    st.fills += 1;
-                    st.pushed_bytes = st.pushed_bytes.wrapping_add(pushed as u32);
-                } else if failed {
-                    st.errors += 1;
-                    if !st.error_logged {
-                        st.error_logged = true;
-                        println!("[snd] circular DMA push failed (further errors counted only)");
+                    if pushed > 0 {
+                        st.fills += 1;
+                        st.pushed_bytes = st.pushed_bytes.wrapping_add(pushed as u32);
+                    } else if failed {
+                        st.errors += 1;
+                        if !st.error_logged {
+                            st.error_logged = true;
+                            println!("[snd] circular DMA push failed (further errors counted only)");
+                        }
+                    }
+                    if under {
+                        st.underruns += 1;
                     }
                 }
-                if under {
-                    st.underruns += 1;
+            } else {
+                // A stopped DMA transfer leaves `available()` at zero while
+                // the ring fills and drops audio. If the ring has data and
+                // there has been no space for half a second, restart the
+                // transfer rather than waiting forever.
+                stall_polls += 1;
+                if stall_polls >= 50 && STATE.lock().count >= 4 {
+                    STATE.lock().restarts += 1;
+                    break;
                 }
             }
             scheduler::sleep_ms(2);
@@ -359,7 +435,7 @@ fn record_error() {
 fn status_text() -> String {
     let st = STATE.lock();
     alloc::format!(
-        "snd_ready: {}\nsnd_rate: {}\nsnd_rail: {}\nsnd_active: {}\nsnd_owner: {}\nsnd_primed: {}\nsnd_ring_bytes: {}\nsnd_written_bytes: {}\nsnd_dropped_bytes: {}\nsnd_underruns: {}\nsnd_fills: {}\nsnd_avail_bytes: {}\nsnd_pushed_bytes: {}\nsnd_avail_errors: {}\nsnd_errors: {}\n",
+        "snd_ready: {}\nsnd_rate: {}\nsnd_rail: {}\nsnd_active: {}\nsnd_owner: {}\nsnd_primed: {}\nsnd_ring_bytes: {}\nsnd_written_bytes: {}\nsnd_dropped_bytes: {}\nsnd_underruns: {}\nsnd_fills: {}\nsnd_avail_bytes: {}\nsnd_pushed_bytes: {}\nsnd_avail_errors: {}\nsnd_restarts: {}\nsnd_errors: {}\n",
         READY.load(Ordering::Relaxed),
         RATE_HZ,
         st.rail_ok,
@@ -374,6 +450,7 @@ fn status_text() -> String {
         st.avail_bytes,
         st.pushed_bytes,
         st.avail_errors,
+        st.restarts,
         st.errors,
     )
 }
@@ -397,9 +474,13 @@ impl crate::vfs::devfs::Device for SndDevice {
         if buf.len() % 4 != 0 {
             return Err(KError::InvalidArgument);
         }
+        let pid = crate::scheduler::process::get_current_pid().unwrap_or(0);
         let mut st = STATE.lock();
         if !st.ready {
             return Err(KError::NotSupported);
+        }
+        if !st.active || st.owner != pid {
+            return Err(KError::Busy);
         }
         let accepted = st.push_bytes(buf);
         let dropped = buf.len() - accepted;
@@ -427,6 +508,16 @@ impl crate::vfs::devfs::Device for SndDevice {
                     st.head = 0;
                     st.tail = 0;
                     st.count = 0;
+                    st.written_bytes = 0;
+                    st.dropped_bytes = 0;
+                    st.underruns = 0;
+                    st.fills = 0;
+                    st.avail_bytes = 0;
+                    st.pushed_bytes = 0;
+                    st.avail_errors = 0;
+                    st.errors = 0;
+                    st.restarts = 0;
+                    st.error_logged = false;
                 }
                 Ok(0)
             }

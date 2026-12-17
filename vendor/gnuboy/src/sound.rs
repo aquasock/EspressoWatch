@@ -57,10 +57,243 @@ fn lfsr_advance(s: &mut u16, top: u16) {
     *s = (*s >> 1) | (fb * top);
 }
 
+struct MixCtx {
+    period: i32,
+    rate: i32,
+    n: i32,
+    adv: i32,
+    out: *mut i16,
+}
+
+#[inline(never)]
+fn sweep_step(c: &mut SoundCh, ioregs: &mut [u8; 256], rate: i32, period: i32) {
+    if c.swlen == 0 {
+        return;
+    }
+    c.swcnt += rate;
+    if c.swcnt >= c.swlen {
+        c.swcnt -= c.swlen;
+        let mut f = c.swfreq;
+        let nr10 = ioregs[RI_NR10];
+        if nr10 & 8 != 0 {
+            f -= f >> (nr10 & 7);
+        } else {
+            f += f >> (nr10 & 7);
+        }
+        if f > 2047 {
+            c.on = false;
+        } else {
+            c.swfreq = f;
+            ioregs[RI_NR13] = f as u8;
+            ioregs[RI_NR14] = (ioregs[RI_NR14] & 0xF8) | ((f >> 8) as u8);
+            let d = 2048
+                - (((ioregs[RI_NR14] & 7) as i32) << 8)
+                - ioregs[RI_NR13] as i32;
+            c.freq = if period > (d << 12) { 0 } else { (period << 9) / d };
+        }
+    }
+}
+
+#[inline(never)]
+fn step_len_env(c: &mut SoundCh, rate: i32, len_flag: bool) {
+    if len_flag {
+        c.cnt += rate;
+        if c.cnt >= c.len {
+            c.on = false;
+        }
+    }
+    if c.enlen != 0 {
+        c.encnt += rate;
+        if c.encnt >= c.enlen {
+            c.encnt -= c.enlen;
+            c.envol += c.endir;
+            if c.envol < 0 {
+                c.envol = 0;
+            }
+            if c.envol > 15 {
+                c.envol = 15;
+            }
+        }
+    }
+}
+
+/// Mixes one square channel over `n` samples into the stereo output buffer.
+///
+/// The counter updates (length, envelope, sweep) only run on calls where a
+/// threshold is crossed during the call; otherwise the whole advance is added
+/// once at the end. `ctx.out` is null when audio output is disabled, in which
+/// case only the channel state advances.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn mix_square(
+    c: &mut SoundCh,
+    duty: u8,
+    len_flag: bool,
+    sweep: bool,
+    ioregs: &mut [u8; 256],
+    coeffs: i32,
+    ctx: &MixCtx,
+) {
+    let coeff_l = coeffs & 0xFFFF;
+    let coeff_r = coeffs >> 16;
+    let rate = ctx.rate;
+    let period = ctx.period;
+    let adv = ctx.adv;
+    let n = ctx.n;
+    let out = ctx.out;
+    let upd = c.on
+        && ((len_flag && c.cnt + adv >= c.len)
+            || (c.enlen != 0 && c.encnt + adv >= c.enlen)
+            || (sweep && c.swlen != 0 && c.swcnt + adv >= c.swlen));
+    let mut i = 0;
+    while i < n && c.on {
+        let step = (c.pos >> 18) & 7;
+        let s = (((duty >> step) & 1) as i32) * c.envol;
+        c.pos = c.pos.wrapping_add(c.freq as u32);
+        if upd {
+            step_len_env(c, rate, len_flag);
+            if sweep {
+                sweep_step(c, ioregs, rate, period);
+            }
+        }
+        if !out.is_null() {
+            let q = s * coeff_l;
+            let r = s * coeff_r;
+            unsafe {
+                let p = out.add(i as usize * 2);
+                *p = (*p as i32 + q) as i16;
+                *p.add(1) = (*p.add(1) as i32 + r) as i16;
+            }
+        }
+        i += 1;
+    }
+    if !upd && c.on {
+        if len_flag {
+            c.cnt += adv;
+        }
+        if c.enlen != 0 {
+            c.encnt += adv;
+        }
+        if sweep && c.swlen != 0 {
+            c.swcnt += adv;
+        }
+    }
+}
+
+/// Mixes the wave channel over `n` samples.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn mix_wave(
+    c: &mut SoundCh,
+    wave: &[u8; 16],
+    len_flag: bool,
+    shift: i32,
+    coeffs: i32,
+    ctx: &MixCtx,
+) {
+    let coeff_l = coeffs & 0xFFFF;
+    let coeff_r = coeffs >> 16;
+    let rate = ctx.rate;
+    let adv = ctx.adv;
+    let n = ctx.n;
+    let out = ctx.out;
+    let upd = c.on && len_flag && c.cnt + adv >= c.len;
+    let mut i = 0;
+    while i < n && c.on {
+        let mut s = wave[((c.pos >> 22) & 15) as usize] as i32;
+        if c.pos & (1 << 21) != 0 {
+            s &= 15;
+        } else {
+            s >>= 4;
+        }
+        s -= 8;
+        c.pos = c.pos.wrapping_add(c.freq as u32);
+        if upd {
+            step_len_env(c, rate, true);
+        }
+        if !out.is_null() && shift >= 0 {
+            s <<= shift;
+            let q = s * coeff_l;
+            let r = s * coeff_r;
+            unsafe {
+                let p = out.add(i as usize * 2);
+                *p = (*p as i32 + q) as i16;
+                *p.add(1) = (*p.add(1) as i32 + r) as i16;
+            }
+        }
+        i += 1;
+    }
+    if !upd && c.on && len_flag {
+        c.cnt += adv;
+    }
+}
+
+/// Mixes the noise channel over `n` samples.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn mix_noise(
+    c: &mut SoundCh,
+    noise7: bool,
+    len_flag: bool,
+    coeffs: i32,
+    ctx: &MixCtx,
+) {
+    let coeff_l = coeffs & 0xFFFF;
+    let coeff_r = coeffs >> 16;
+    let rate = ctx.rate;
+    let adv = ctx.adv;
+    let n = ctx.n;
+    let out = ctx.out;
+    let upd = c.on
+        && ((len_flag && c.cnt + adv >= c.len)
+            || (c.enlen != 0 && c.encnt + adv >= c.enlen));
+    let mut i = 0;
+    while i < n && c.on {
+        let bit = if noise7 {
+            (c.lfsr7 & 1) ^ 1
+        } else {
+            (c.lfsr15 & 1) ^ 1
+        } as i32;
+        let s = (-bit) & c.envol;
+        let old_n = c.pos >> 17;
+        c.pos = c.pos.wrapping_add(c.freq as u32);
+        let delta = (c.pos >> 17).wrapping_sub(old_n);
+        let steps7 = delta & 0x7F;
+        let steps15 = delta & 0x7FFF;
+        for _ in 0..steps7 {
+            lfsr_advance(&mut c.lfsr7, 0x40);
+        }
+        for _ in 0..steps15 {
+            lfsr_advance(&mut c.lfsr15, 0x4000);
+        }
+        if upd {
+            step_len_env(c, rate, len_flag);
+        }
+        if !out.is_null() {
+            let q = s * coeff_l;
+            let r = s * coeff_r;
+            unsafe {
+                let p = out.add(i as usize * 2);
+                *p = (*p as i32 + q) as i16;
+                *p.add(1) = (*p.add(1) as i32 + r) as i16;
+            }
+        }
+        i += 1;
+    }
+    if !upd && c.on {
+        if len_flag {
+            c.cnt += adv;
+        }
+        if c.enlen != 0 {
+            c.encnt += adv;
+        }
+    }
+}
+
 impl Gnuboy {
     #[inline(always)]
     pub(crate) fn sound_advance(&mut self, count: i32) {
-        self.snd.cycles += count;
+        self.snd.cycles += count << 8;
     }
 
     #[inline(never)]
@@ -69,7 +302,7 @@ impl Gnuboy {
         let nr14 = self.ioregs[RI_NR14] as i32;
         let d = 2048 - (((nr14 & 7) << 8) + nr13);
         let rate = self.snd.rate;
-        self.snd.ch[0].freq = if rate > (d << 4) { 0 } else { (rate << 17) / d };
+        self.snd.ch[0].freq = if rate > (d << 12) { 0 } else { (rate << 9) / d };
     }
 
     #[inline(never)]
@@ -78,7 +311,7 @@ impl Gnuboy {
         let nr24 = self.ioregs[RI_NR24] as i32;
         let d = 2048 - (((nr24 & 7) << 8) + nr23);
         let rate = self.snd.rate;
-        self.snd.ch[1].freq = if rate > (d << 4) { 0 } else { (rate << 17) / d };
+        self.snd.ch[1].freq = if rate > (d << 12) { 0 } else { (rate << 9) / d };
     }
 
     #[inline(never)]
@@ -87,13 +320,15 @@ impl Gnuboy {
         let nr34 = self.ioregs[RI_NR34] as i32;
         let d = 2048 - (((nr34 & 7) << 8) + nr33);
         let rate = self.snd.rate;
-        self.snd.ch[2].freq = if rate > (d << 3) { 0 } else { (rate << 21) / d };
+        self.snd.ch[2].freq = if rate > (d << 11) { 0 } else { (rate << 13) / d };
     }
 
     #[inline(never)]
     fn s4_freq(&mut self) {
         let nr43 = self.ioregs[RI_NR43] as i32;
-        let mut f = (FREQTAB[(nr43 & 7) as usize] >> (nr43 >> 4)) * self.snd.rate;
+        let mut f = (((FREQTAB[(nr43 & 7) as usize] as i64) >> (nr43 >> 4))
+            * (self.snd.rate as i64)
+            >> 8) as i32;
         if (f >> 18) != 0 {
             f = 1 << 18;
         }
@@ -171,8 +406,8 @@ impl Gnuboy {
         }
         self.ioregs[0x30..0x40].copy_from_slice(&self.snd.wave);
         if self.samplerate > 0 {
-            let sr = self.samplerate as i64;
-            self.snd.rate = (((1i64 << 21) + sr / 2) / sr) as i32;
+            let sr = self.samplerate;
+            self.snd.rate = ((1i32 << 29) + sr / 2) / sr;
         } else {
             self.snd.rate = 0;
         }
@@ -184,7 +419,12 @@ impl Gnuboy {
         if self.snd.rate == 0 || self.snd.cycles < self.snd.rate {
             return;
         }
-        let audio = self.audio_enabled;
+        let period = self.snd.rate;
+        let n = self.snd.cycles / period;
+        self.snd.cycles -= n * period;
+        let rate = (period + 128) >> 8;
+        let adv = n * rate;
+
         let nr51 = self.ioregs[RI_NR51];
         let nr50 = self.ioregs[RI_NR50];
         let vol_l = (nr50 & 0x07) as i32;
@@ -195,206 +435,54 @@ impl Gnuboy {
         let len1 = self.ioregs[RI_NR24] & 64 != 0;
         let len2 = self.ioregs[RI_NR34] & 64 != 0;
         let len3 = self.ioregs[RI_NR44] & 64 != 0;
-        let wave_shift: i32 = if self.ioregs[RI_NR32] & 96 != 0 {
+        let shift: i32 = if self.ioregs[RI_NR32] & 96 != 0 {
             (3 - ((self.ioregs[RI_NR32] >> 5) & 3)) as i32
         } else {
             -1
         };
         let noise7 = self.ioregs[RI_NR43] & 8 != 0;
-        let mut out_ptr = self.audio_pcm.as_mut_ptr();
-        let mut out_len = self.audio_pcm.len();
-        if audio {
-            let need = ((self.snd.cycles / self.snd.rate) as usize) * 2;
-            self.audio_pcm.reserve(need);
-            out_ptr = self.audio_pcm.as_mut_ptr();
-        }
-        while self.snd.cycles >= self.snd.rate {
-            self.snd.cycles -= self.snd.rate;
-            let rate = self.snd.rate;
-            let mut l: i32 = 0;
-            let mut r: i32 = 0;
 
-            if self.snd.ch[0].on {
-                let c = &mut self.snd.ch[0];
-                let step = (c.pos >> 18) & 7;
-                let s = if (duty0 >> step) & 1 != 0 { c.envol } else { 0 };
-                c.pos = c.pos.wrapping_add(c.freq as u32);
-                if len0 {
-                    c.cnt += rate;
-                    if c.cnt >= c.len {
-                        c.on = false;
-                    }
-                }
-                if c.enlen != 0 {
-                    c.encnt += rate;
-                    if c.encnt >= c.enlen {
-                        c.encnt -= c.enlen;
-                        c.envol += c.endir;
-                        if c.envol < 0 {
-                            c.envol = 0;
-                        }
-                        if c.envol > 15 {
-                            c.envol = 15;
-                        }
-                    }
-                }
-                if c.swlen != 0 {
-                    c.swcnt += rate;
-                    if c.swcnt >= c.swlen {
-                        c.swcnt -= c.swlen;
-                        let mut f = c.swfreq;
-                        let nr10 = self.ioregs[RI_NR10];
-                        if nr10 & 8 != 0 {
-                            f -= f >> (nr10 & 7);
-                        } else {
-                            f += f >> (nr10 & 7);
-                        }
-                        if f > 2047 {
-                            c.on = false;
-                        } else {
-                            c.swfreq = f;
-                            self.ioregs[RI_NR13] = f as u8;
-                            self.ioregs[RI_NR14] = (self.ioregs[RI_NR14] & 0xF8)
-                                | ((f >> 8) as u8);
-                            let d = 2048
-                                - (((self.ioregs[RI_NR14] & 7) as i32) << 8)
-                                - self.ioregs[RI_NR13] as i32;
-                            c.freq = if rate > (d << 4) { 0 } else { (rate << 17) / d };
-                        }
-                    }
-                }
-                let s = s << 2;
-                if nr51 & 16 != 0 {
-                    l += s;
-                }
-                if nr51 & 1 != 0 {
-                    r += s;
-                }
-            }
+        let sq_c_l = vol_l << 6;
+        let sq_c_r = vol_r << 6;
+        let w_c_l = vol_l << 4;
+        let w_c_r = vol_r << 4;
+        let n_c_l = (vol_l << 4) * 3;
+        let n_c_r = (vol_r << 4) * 3;
 
-            if self.snd.ch[1].on {
-                let c = &mut self.snd.ch[1];
-                let step = (c.pos >> 18) & 7;
-                let s = if (duty1 >> step) & 1 != 0 { c.envol } else { 0 };
-                c.pos = c.pos.wrapping_add(c.freq as u32);
-                if len1 {
-                    c.cnt += rate;
-                    if c.cnt >= c.len {
-                        c.on = false;
-                    }
-                }
-                if c.enlen != 0 {
-                    c.encnt += rate;
-                    if c.encnt >= c.enlen {
-                        c.encnt -= c.enlen;
-                        c.envol += c.endir;
-                        if c.envol < 0 {
-                            c.envol = 0;
-                        }
-                        if c.envol > 15 {
-                            c.envol = 15;
-                        }
-                    }
-                }
-                let s = s << 2;
-                if nr51 & 32 != 0 {
-                    l += s;
-                }
-                if nr51 & 2 != 0 {
-                    r += s;
-                }
+        let mut out: *mut i16 = core::ptr::null_mut();
+        if self.audio_enabled {
+            let start = self.audio_pcm.len();
+            let add = (n as usize) * 2;
+            if self.audio_pcm.capacity() - start < add {
+                self.audio_pcm.reserve(add);
             }
-
-            if self.snd.ch[2].on {
-                let c = &mut self.snd.ch[2];
-                let mut s = self.snd.wave[((c.pos >> 22) & 15) as usize] as i32;
-                if c.pos & (1 << 21) != 0 {
-                    s &= 15;
-                } else {
-                    s >>= 4;
-                }
-                s -= 8;
-                c.pos = c.pos.wrapping_add(c.freq as u32);
-                if len2 {
-                    c.cnt += rate;
-                    if c.cnt >= c.len {
-                        c.on = false;
-                    }
-                }
-                if wave_shift >= 0 {
-                    s <<= wave_shift;
-                } else {
-                    s = 0;
-                }
-                if nr51 & 64 != 0 {
-                    l += s;
-                }
-                if nr51 & 4 != 0 {
-                    r += s;
-                }
-            }
-
-            if self.snd.ch[3].on {
-                let c = &mut self.snd.ch[3];
-                let bit = if noise7 {
-                    (c.lfsr7 & 1) ^ 1
-                } else {
-                    (c.lfsr15 & 1) ^ 1
-                } as i32;
-                let mut s = (-bit) & c.envol;
-                let old_n = c.pos >> 17;
-                c.pos = c.pos.wrapping_add(c.freq as u32);
-                let delta = (c.pos >> 17).wrapping_sub(old_n);
-                let steps7 = delta & 0x7F;
-                let steps15 = delta & 0x7FFF;
-                for _ in 0..steps7 {
-                    lfsr_advance(&mut c.lfsr7, 0x40);
-                }
-                for _ in 0..steps15 {
-                    lfsr_advance(&mut c.lfsr15, 0x4000);
-                }
-                if len3 {
-                    c.cnt += rate;
-                    if c.cnt >= c.len {
-                        c.on = false;
-                    }
-                }
-                if c.enlen != 0 {
-                    c.encnt += rate;
-                    if c.encnt >= c.enlen {
-                        c.encnt -= c.enlen;
-                        c.envol += c.endir;
-                        if c.envol < 0 {
-                            c.envol = 0;
-                        }
-                        if c.envol > 15 {
-                            c.envol = 15;
-                        }
-                    }
-                }
-                s += s << 1;
-                if nr51 & 128 != 0 {
-                    l += s;
-                }
-                if nr51 & 8 != 0 {
-                    r += s;
-                }
-            }
-
-            let l = (l * vol_l) << 4;
-            let r = (r * vol_r) << 4;
-            if audio {
-                unsafe {
-                    *out_ptr.add(out_len) = l as i16;
-                    *out_ptr.add(out_len + 1) = r as i16;
-                }
-                out_len += 2;
-            }
-        }
-        if audio {
             unsafe {
-                self.audio_pcm.set_len(out_len);
+                let p = self.audio_pcm.as_mut_ptr().add(start);
+                core::ptr::write_bytes(p, 0, add);
+                self.audio_pcm.set_len(start + add);
+                out = p;
             }
+        }
+        let ctx = MixCtx { period, rate, n, adv, out };
+        let cf = |on_l: bool, on_r: bool, cl: i32, cr: i32| -> i32 {
+            (if on_l { cl } else { 0 }) | ((if on_r { cr } else { 0 }) << 16)
+        };
+
+        if self.snd.ch[0].on {
+            let c = cf(nr51 & 16 != 0, nr51 & 1 != 0, sq_c_l, sq_c_r);
+            mix_square(&mut self.snd.ch[0], duty0, len0, true, &mut self.ioregs, c, &ctx);
+        }
+        if self.snd.ch[1].on {
+            let c = cf(nr51 & 32 != 0, nr51 & 2 != 0, sq_c_l, sq_c_r);
+            mix_square(&mut self.snd.ch[1], duty1, len1, false, &mut self.ioregs, c, &ctx);
+        }
+        if self.snd.ch[2].on {
+            let c = cf(nr51 & 64 != 0, nr51 & 4 != 0, w_c_l, w_c_r);
+            mix_wave(&mut self.snd.ch[2], &self.snd.wave, len2, shift, c, &ctx);
+        }
+        if self.snd.ch[3].on {
+            let c = cf(nr51 & 128 != 0, nr51 & 8 != 0, n_c_l, n_c_r);
+            mix_noise(&mut self.snd.ch[3], noise7, len3, c, &ctx);
         }
 
         let mut nr52 = self.ioregs[RI_NR52] & 0xF0;

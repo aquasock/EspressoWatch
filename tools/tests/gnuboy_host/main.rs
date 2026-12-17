@@ -486,10 +486,10 @@ fn audio() -> u32 {
         fail("noise channel stayed silent");
     }
 
-    // The long-run rate matches 44100 Hz times the frame clock.
+    // The long-run rate matches 44100 Hz times the frame clock (16.742 ms).
     let gb = audio_case(&[], 60);
     let n = gb.audio_samples().len() / 2;
-    if !(43_500..=44_200).contains(&n) {
+    if !(44_100..=44_500).contains(&n) {
         fail(&format!("60 frames produced {n} stereo samples"));
     }
     failed

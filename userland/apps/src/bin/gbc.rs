@@ -419,7 +419,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     };
     out_line("gbc: loaded ", rom.len() as u32, " bytes in ", (uptime_ms() - load_start) as u32, " ms\n");
 
-    let mut gb = Box::new(Gnuboy::new(VideoFormat::Rgb565Be, 16150, palettes));
+    let mut gb = Box::new(Gnuboy::new(VideoFormat::Rgb565Be, 47853, palettes));
     let mut spare = Frame::new(spare_palettes);
     gb.set_hwtype(HwType::Cgb);
     gb.set_palette(35);
@@ -452,10 +452,16 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let y0 = 0usize;
 
     let touch_fd = open("/dev/touch0", O_RDONLY) as i32;
-    let snd_fd = open("/dev/snd0", 3) as i32;
+    let mut snd_fd = open("/dev/snd0", 3) as i32;
+    let mut snd_ok = false;
     if snd_fd >= 0 {
-        gb.set_audio_output(true);
-        let _ = ioctl(snd_fd, SND_IOC_START, 0);
+        if ioctl(snd_fd, SND_IOC_START, 0) == 0 {
+            gb.set_audio_output(true);
+            snd_ok = true;
+        } else {
+            close(snd_fd);
+            snd_fd = -1;
+        }
     }
 
     out(if mode == HwType::Cgb as u8 { "gbc: CGB mode, image " } else { "gbc: DMG mode, image " });
@@ -507,7 +513,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         }
         let t2 = cycles();
         frames += 1;
-        if snd_fd >= 0 {
+        if snd_ok {
             let samples = gb.audio_samples();
             let bytes = unsafe {
                 core::slice::from_raw_parts(samples.as_ptr() as *const u8, samples.len() * 2)
@@ -563,8 +569,10 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         end = fb.send_stats();
     }
 
-    if snd_fd >= 0 {
+    if snd_ok {
         let _ = ioctl(snd_fd, SND_IOC_STOP, 0);
+    }
+    if snd_fd >= 0 {
         close(snd_fd);
     }
     if emu_fd >= 0 {

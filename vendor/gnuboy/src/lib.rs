@@ -570,16 +570,28 @@ impl Gnuboy {
             return;
         }
 
-        while self.ioregs[RI_LY] <= 144 {
+        // A frame is at most 154 line times even when the game turns the LCD
+        // off partway through: with the LCD off LY no longer advances, so the
+        // line loops would otherwise keep running until the game turns it back
+        // on, emulating several frames in one call and emitting a burst of
+        // audio that the pacing loop then has to absorb in one frame slot.
+        let mut head = 0;
+        while self.ioregs[RI_LY] <= 144 && head < 154 {
             cycles += 228;
             cycles -= self.cpu_emulate(cycles);
+            head += 1;
+        }
+        if self.ioregs[RI_LY] <= 144 {
+            return;
         }
 
         self.hw_vblank();
 
-        while self.ioregs[RI_LY] > 0 {
+        let mut tail = 0;
+        while self.ioregs[RI_LY] > 0 && tail < 9 {
             cycles += 228;
             cycles -= self.cpu_emulate(cycles);
+            tail += 1;
         }
     }
 

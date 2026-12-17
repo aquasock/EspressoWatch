@@ -2078,3 +2078,38 @@ Reduce the per-frame audio cost so `gbc` meets the 16.74 ms frame deadline with 
 - User Test: NOT RUN
 
 ---
+
+## 61 COMMIT Unreleased 2026-12-16T20:20:41-07:00
+
+#### Coming From:
+
+Unreleased f6cfd06
+
+#### Purpose:
+
+Rework Game Boy audio output for playable 48 kHz sound on the MAX98357A speaker after the first 16 kHz path sounded harsh and clicked.
+
+#### Outcome:
+
+`kernel/src/drivers/audio.rs` now runs `/dev/snd0` at 48000 Hz, a rate esp-hal 0.23.1's I2S clock calculator divides exactly (mclk divider 13 + 1/48) unlike 44100 or 16009, with a 6144-byte circular DMA buffer on `DMA_CH1`, a 24 KB ring allocated from the internal-SRAM kernel heap once in `init`, a full-buffer-plus-cushion prefill of 18432 bytes, and session ownership checks so a killed owner is dropped by the audio task and writes from a non-owner are refused with `Busy`. The descriptor refill no longer pads silence into a partial descriptor; the ring is refilled from what the writer has produced. `vendor/gnuboy/src/sound.rs` mixes the four APU channels in per-channel passes with a fixed-point sample period, updating length, envelope and sweep counters only on calls where a threshold is crossed; `vendor/gnuboy/src/lib.rs` caps `run_frame` at 154 line times when the game turns the LCD off mid-frame so one call no longer emulates several frames and emits a burst of audio. `userland/apps/src/bin/gbc.rs` uses samplerate parameter 47853 so the emulator's production matches the 48 kHz playback rate, and only enables audio and writes samples when `SND_IOC_START` succeeds; `tools/tests/gnuboy_host/main.rs` updates the 60-frame sample-count bound to the corrected frame clock. The host suite passed 688 of 688 tests with one skip, the release build passed, and image `/tmp/eswatch-audio48.bin` (sha256 `264b024296bcafb9caf2e3e369e723a8dab151d9010748b4b6c953ffec88b0a6`) flashed at `0x20000`, booted and ran 1200 frames with 1192 submitted and shown, 0 dropped frames, and 271 late frames; audio counters after that run read `snd_written_bytes: 3829932`, `snd_dropped_bytes: 0`, `snd_underruns: 13`, `snd_avail_bytes: 3829760`, `snd_restarts: 0`, `snd_errors: 0`. A diagnostic run logged the underruns as 800 to 2008 bytes of zero padding in 2048-byte descriptor refills between ticks 3970 and 4391 during the intro. The operator tested the build on the watch and reported that the audio quality is good while pops and crackles remain, and passed the cycle; the remaining crackle is recorded as open work in README's known issues. No full flash backup was taken this cycle. README's test count and `gbc` description and reference record DEV-019 were revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry sixty-one of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Find and remove the remaining pops and crackles: the diagnostic run shows the DMA descriptor refill running short and padding silence during the intro, so keep the ring and DMA buffer fed continuously across those windows, then retest on the watch and update README's known-issues entry when the crackle is gone.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/audio.rs
+- tools/tests/gnuboy_host/main.rs
+- userland/apps/src/bin/gbc.rs
+- vendor/gnuboy/src/lib.rs
+- vendor/gnuboy/src/sound.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
