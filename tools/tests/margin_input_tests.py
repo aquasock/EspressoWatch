@@ -73,6 +73,9 @@ class TestMarginInput(unittest.TestCase):
     def test_emu_volume(self):
         self.run_case("emu_volume")
 
+    def test_emu_hold(self):
+        self.run_case("emu_hold")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

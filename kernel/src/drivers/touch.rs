@@ -348,6 +348,8 @@ pub fn service() {
     st.last_block = b;
 
     let r = touch_report::decode(&b);
+    let emu_now = crate::drivers::wifi::emu_mode();
+    let mut hold_now = false;
     if r.contact {
         let prev_n = st.count;
         let first_down = prev_n == 0;
@@ -369,7 +371,14 @@ pub fn service() {
             st.presses = st.presses.saturating_add(1);
         }
 
-        let emu = crate::drivers::wifi::emu_mode();
+        let emu = emu_now;
+        if emu {
+            for i in 0..r.count as usize {
+                if crate::drivers::margins_geom::emu_hold_hit(r.x[i], r.y[i]) {
+                    hold_now = true;
+                }
+            }
+        }
         if first_down {
             if emu
                 && crate::drivers::margins_geom::emu_volume_hit(r.x[0], r.y[0])
@@ -396,6 +405,7 @@ pub fn service() {
                 let y = r.y[i];
                 if crate::drivers::gamepad_geom::hit_test(x, y).is_some()
                     || crate::drivers::margins_geom::emu_right_button(x, y).is_some()
+                    || crate::drivers::margins_geom::emu_hold_hit(x, y)
                 {
                     haptic_press = true;
                 }
@@ -409,6 +419,9 @@ pub fn service() {
         }
     }
     drop(st);
+    if emu_now {
+        crate::drivers::margins::set_emu_hold(hold_now);
+    }
     if emu_vol_tap {
         crate::drivers::margins::cycle_emu_volume();
         haptic_press = true;

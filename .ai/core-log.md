@@ -2314,3 +2314,38 @@ No work remains for this cycle.
 - User Test: PASS
 
 ---
+
+## 68 COMMIT Unreleased 2026-12-17T12:32:18-07:00
+
+#### Coming From:
+
+Unreleased 5f004d2
+
+#### Purpose:
+
+Add the emulator Hold key on the topmost right-margin button as an unlabelled lighter-grey face that clears the other five button labels while held and fires a haptic tap.
+
+#### Outcome:
+
+`kernel/src/drivers/margins_geom.rs` adds `EMU_HOLD_SLOT` (0) and `emu_hold_hit`. `kernel/src/drivers/margins.rs` adds `COL_FILL_HOLD` (`0x2985`, a lighter shade of the same grey tint as `COL_FILL` `0x10A2`), an `EMU_HOLD_DOWN` atomic, a per-slot fill parameter to `button_pixel`, and `set_emu_hold(held)` which repaints the visible emulator left and right columns when the state changes; while held, `emu_left_label` and `emu_right_label` return blank for the other five labelled slots (left ABCD/ABCD/volume and right SEL/STRT), and the Hold slot has no label at all. `kernel/src/drivers/touch.rs` tracks any active touch point on the Hold face across every contact report, calls `set_emu_hold`, and includes `emu_hold_hit` in the emulator haptic check so a fresh press buzzes. `tools/tests/margin_host/main.rs` and `tools/tests/margin_input_tests.py` add the `emu_hold` case for the face bounds and remaining Select/Start slots. The full host suite passed 690 of 690 tests with one skip, the release build passed, and image `/tmp/eswatch_holdbtn2.bin` (sha256 `6f802ee1a21a37a4e9d12576d0277343360a28164123cd30bde08e4f90ae2439`) flashed at `0x20000` ran the emulator and the operator tested the lighter unlabelled button, the five-label blanking while held and restoration on release, and the haptic tap, passing the cycle. README's margin description was updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry sixty-eight of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Wire the Hold key's blanked-slot inertness and any shifted duties (TinyDesk-style Save/Load during a hold) in a later cycle if the operator asks.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/margins_geom.rs
+- kernel/src/drivers/touch.rs
+- tools/tests/margin_host/main.rs
+- tools/tests/margin_input_tests.py
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

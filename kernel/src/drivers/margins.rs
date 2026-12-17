@@ -37,9 +37,10 @@
 use crate::drivers::co5300;
 use crate::drivers::margins_geom::{
     btn_face_x, col_face_y, emu_volume_next, MarginButton, BTN_N,
-    BTN_RADIUS, COL_N, EMU_SELECT_SLOT, EMU_START_SLOT, EMU_VOLUME_LABELS, EMU_VOLUME_SLOT,
+    BTN_RADIUS, COL_N, EMU_HOLD_SLOT, EMU_SELECT_SLOT,
+    EMU_START_SLOT, EMU_VOLUME_LABELS, EMU_VOLUME_SLOT,
 };
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use crate::prelude::*;
 
 const BTN_BORDER: i32 = 2;
@@ -51,6 +52,10 @@ const BTN_BORDER: i32 = 2;
 /// sitting in black margin rather than as one continuous band.
 const COL_EDGE: u16 = 0x58CB;
 const COL_FILL: u16 = 0x10A2;
+/// Lighter shade of the same grey tint (RGB565(5,12,5), same R:G:B ratio as
+/// `COL_FILL`) for the emulator Hold button face, so it stands out from the
+/// other five buttons without a label.
+const COL_FILL_HOLD: u16 = 0x2985;
 
 /// Label ink: full-brightness green.
 const COL_LABEL: u16 = 0x07E0;
@@ -70,14 +75,22 @@ const RIGHT_ARROWS: [Option<u16>; COL_N as usize] = [
     Some(0x2191), // upwards arrow
     Some(0x2193), // downwards arrow
 ];
-/// Right-column labels while the emulator owns the glass: Select on the
-/// second slot down, Start on the third. Shortened to fit the column at 2x,
-/// turned counter-clockwise like TinyDesk's app-mode right column.
+/// Whether the emulator Hold button is being held down. While set, the other
+/// five labelled buttons in the two columns show no label.
+static EMU_HOLD_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// Right-column labels while the emulator owns the glass: the top Hold slot
+/// stays blank and is told apart by its lighter fill; Select on the second,
+/// Start on the third. Shortened to fit the column at 2x, turned
+/// counter-clockwise like TinyDesk's app-mode right column. When Hold is down,
+/// Select and Start clear.
 fn emu_right_label(s: i32) -> Option<&'static str> {
-    if s == EMU_SELECT_SLOT {
-        Some("SEL")
+    if s == EMU_HOLD_SLOT {
+        None
+    } else if s == EMU_SELECT_SLOT {
+        if EMU_HOLD_DOWN.load(Ordering::Relaxed) { Some("") } else { Some("SEL") }
     } else if s == EMU_START_SLOT {
-        Some("STRT")
+        if EMU_HOLD_DOWN.load(Ordering::Relaxed) { Some("") } else { Some("STRT") }
     } else {
         None
     }
@@ -88,8 +101,12 @@ fn emu_right_label(s: i32) -> Option<&'static str> {
 static EMU_VOLUME_STATE: AtomicU8 = AtomicU8::new(0);
 
 /// Left-column label while the emulator owns the glass: the third button down
-/// shows the volume label, the two above it keep their ABCD labels.
+/// shows the volume label, the two above it keep their ABCD labels. All three
+/// clear while the Hold button is down.
 fn emu_left_label(s: i32) -> &'static str {
+    if EMU_HOLD_DOWN.load(Ordering::Relaxed) {
+        return "";
+    }
     if s == EMU_VOLUME_SLOT {
         let idx = (EMU_VOLUME_STATE.load(Ordering::Relaxed) as usize)
             .min(EMU_VOLUME_LABELS.len() - 1);
@@ -157,13 +174,14 @@ fn button_pixel(
     x1: i32,
     y1: i32,
     c: Corners,
+    fill: u16,
 ) -> u16 {
     if !button_has(x, y, x0, y0, x1, y1, BTN_RADIUS, c) {
         return 0x0000;
     }
     let r = BTN_RADIUS - BTN_BORDER;
     if x1 - x0 + 1 <= 2 * BTN_BORDER || y1 - y0 + 1 <= 2 * BTN_BORDER {
-        return COL_FILL;
+        return fill;
     }
     if !button_has(
         x,
@@ -177,7 +195,7 @@ fn button_pixel(
     ) {
         return COL_EDGE;
     }
-    COL_FILL
+    fill
 }
 
 fn bar_corners(s: i32) -> Corners {
@@ -216,9 +234,14 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, emu: bool) -
         if y < g0 || y > g1 {
             continue;
         }
-        let c = button_pixel(x, y, x0, g0, x1, g1, column_corners(s, desk_right));
+        let fill = if emu && !desk_right && s == EMU_HOLD_SLOT {
+            COL_FILL_HOLD
+        } else {
+            COL_FILL
+        };
+        let c = button_pixel(x, y, x0, g0, x1, g1, column_corners(s, desk_right), fill);
         // Gated on the face so ink never eats into the border.
-        if c == COL_FILL {
+        if c == fill {
             let ink = if emu {
                 if desk_right {
                     clockwise_label_pixel(emu_left_label(s), x, y, x0, x1, g0, g1)
@@ -377,7 +400,7 @@ fn bottom_pixel(x: i32, y: i32) -> u16 {
         if x < g0 || x > g1 {
             continue;
         }
-        let c = button_pixel(x, y, g0, BTN_Y0, g1, BTN_Y1, bar_corners(s));
+        let c = button_pixel(x, y, g0, BTN_Y0, g1, BTN_Y1, bar_corners(s), COL_FILL);
         // Gate on the face so glyph ink can never eat into the violet border.
         if c == COL_FILL {
             if let Some(col) = label_pixel(s, x, y) {
@@ -541,7 +564,19 @@ pub fn paint_emu_left() -> Result<(), esp_hal::spi::Error> {
 pub fn reset_emu_left() {
     EMU_VOLUME_STATE.store(0, Ordering::Relaxed);
     crate::drivers::audio::set_volume_step(0);
+    EMU_HOLD_DOWN.store(false, Ordering::Relaxed);
     let _ = paint_emu_left();
+}
+
+/// Records whether the emulator Hold button is held down. When the state
+/// changes, repaints both visible columns so the other five labels clear while
+/// held and return on release.
+pub fn set_emu_hold(held: bool) {
+    if EMU_HOLD_DOWN.swap(held, Ordering::Relaxed) == held {
+        return;
+    }
+    let _ = paint_emu_left();
+    let _ = paint_emu_right();
 }
 
 /// Advances the emulator volume label one step on a tap and repaints it:
@@ -557,6 +592,7 @@ pub fn cycle_emu_volume() -> u8 {
 
 /// Paints all three margin groups: the two side columns and the bottom strip.
 pub fn paint() -> Result<(), esp_hal::spi::Error> {
+    EMU_HOLD_DOWN.store(false, Ordering::Relaxed);
     if !co5300::is_ready() {
         return Ok(());
     }

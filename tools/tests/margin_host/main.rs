@@ -305,6 +305,30 @@ fn case_emu_volume() {
     assert_eq!(emu_volume_gain_q8(5), 256, "out of range clamps to unity");
 }
 
+fn case_emu_hold() {
+    // The topmost right-column button is the emulator Hold key.
+    assert_eq!(EMU_HOLD_SLOT, 0);
+    let (g0, g1) = col_face_y(EMU_HOLD_SLOT);
+    for &(x, y) in &[
+        (RIGHT_X0, g0),
+        (RIGHT_X1, g1),
+        ((RIGHT_X0 + RIGHT_X1) / 2, (g0 + g1) / 2),
+    ] {
+        assert!(emu_hold_hit(x, y), "hold face at {x},{y}");
+    }
+    for s in 1..COL_N {
+        let (a, b) = col_face_y(s);
+        assert!(!emu_hold_hit((RIGHT_X0 + RIGHT_X1) / 2, (a + b) / 2), "right slot {s}");
+    }
+    assert!(!emu_hold_hit(LEFT_X0, (g0 + g1) / 2), "left column");
+    assert!(!emu_hold_hit(200, (g0 + g1) / 2), "framebuffer");
+    assert!(!emu_hold_hit(RIGHT_X0, g0 - 1), "above hold slot");
+    assert!(!emu_hold_hit(RIGHT_X0, g1 + 1), "separator after hold slot");
+    // Select and Start remain the next two slots down.
+    assert_eq!(EMU_SELECT_SLOT, 1);
+    assert_eq!(EMU_START_SLOT, 2);
+}
+
 fn main() {
     let name = std::env::args().nth(1).expect("case name");
     match name.as_str() {
@@ -317,6 +341,7 @@ fn main() {
         "emu_hidden" => case_emu_hidden(),
         "emu_controls" => case_emu_controls(),
         "emu_volume" => case_emu_volume(),
+        "emu_hold" => case_emu_hold(),
         other => panic!("unknown case {other}"),
     }
 }

@@ -149,6 +149,19 @@ pub fn emu_right_button(x: i32, y: i32) -> Option<EmuMarginButton> {
     None
 }
 
+/// The right-column slot repurposed as the emulator Hold key: the topmost
+/// button on the right margin (0-based slot 0).
+pub const EMU_HOLD_SLOT: i32 = 0;
+
+/// Whether a panel coordinate lands on the emulator Hold button face.
+pub fn emu_hold_hit(x: i32, y: i32) -> bool {
+    if x < RIGHT_X0 || x > RIGHT_X1 || y < COL_Y0 || y > COL_Y1 {
+        return false;
+    }
+    let (g0, g1) = col_face_y(EMU_HOLD_SLOT);
+    y >= g0 && y <= g1
+}
+
 /// The left-column slot repurposed as the emulator volume button: the third
 /// button down (0-based slot 2).
 pub const EMU_VOLUME_SLOT: i32 = 2;
