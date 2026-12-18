@@ -2380,3 +2380,34 @@ No work remains for this cycle.
 - User Test: PASS
 
 ---
+
+## 70 COMMIT Unreleased 2026-12-17T20:16:15-07:00
+
+#### Coming From:
+
+Unreleased 937aa64
+
+#### Purpose:
+
+Try the exact label-green colour on the emulator Hold button face at the operator's direction.
+
+#### Outcome:
+
+`kernel/src/drivers/margins.rs` changes `COL_FILL_HOLD` from dark teal `0x0904` to `COL_LABEL` (`0x07E0`), the exact brightness-63 green used for the button label ink, keeping the unlabelled Hold face, the haptic tap and the five-label blanking while held unchanged. The host suite passed 690 of 690 tests with one skip, the release build passed, and image `/tmp/eswatch_holdgreen.bin` (sha256 `f8c8b78a22b8e97e39509d1a9c25a9e4aeed1c9582e9855360b3bdbd66d5d0e2`) flashed at `0x20000` ran the emulator and the operator reported the green Hold face looks good and passed the cycle. README's margin description was updated to the green face. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seventy of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/margins.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
