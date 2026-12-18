@@ -73,6 +73,31 @@ const LEVEL_SMOOTH: i32 = 16;
 /// 0..100% ramp in about 2.7 ms at 48 kHz, enough to avoid a click on a tap.
 const GAIN_SLEW_Q8: i32 = 2;
 
+/// Copies one 4-byte-aligned, 4-byte-multiple slice to another with 32-bit
+/// moves. The ROM and compiler-builtins byte memcpy costs tens of cycles per
+/// byte when the destination is the PSRAM ring, and this runs every frame.
+/// Volatile keeps the optimizer from folding the loop back into that memcpy.
+#[inline]
+fn copy_fast(dst: &mut [u8], src: &[u8]) {
+    let n = dst.len();
+    if n == 0 {
+        return;
+    }
+    let aligned = ((dst.as_ptr() as usize) | (src.as_ptr() as usize)) & 3 == 0;
+    if aligned && n & 3 == 0 {
+        let mut i = 0usize;
+        while i < n {
+            unsafe {
+                let v = core::ptr::read_volatile(src.as_ptr().add(i) as *const u32);
+                core::ptr::write_volatile(dst.as_mut_ptr().add(i) as *mut u32, v);
+            }
+            i += 4;
+        }
+    } else {
+        dst.copy_from_slice(src);
+    }
+}
+
 /// Scales one signed sample by an 8.8 fixed-point gain, clamped to i16.
 #[inline]
 fn apply_gain(v: i32, gain_q8: i32) -> i16 {
@@ -253,9 +278,9 @@ impl SndState {
             return 0;
         }
         let first = core::cmp::min(n, cap - self.head);
-        ring[self.head..self.head + first].copy_from_slice(&buf[..first]);
+        copy_fast(&mut ring[self.head..self.head + first], &buf[..first]);
         if n > first {
-            ring[..n - first].copy_from_slice(&buf[first..n]);
+            copy_fast(&mut ring[..n - first], &buf[first..n]);
         }
         self.head = (self.head + n) % cap;
         self.count += n;
@@ -264,6 +289,7 @@ impl SndState {
 
     /// Takes one stereo frame off the ring, or `None` when it holds less than
     /// four bytes.
+    #[inline(always)]
     fn pop_frame(&mut self) -> Option<(i32, i32)> {
         if self.count < 4 {
             return None;
@@ -314,10 +340,17 @@ impl SndState {
 
         let frames = dst.len() / 4;
         let mut starved = false;
-        for i in 0..frames {
+        // One 32-bit store per stereo frame: dst is 4-byte aligned and a whole
+        // number of frames, and this loop runs ~1023 times per DMA descriptor
+        // while the audio task holds the state lock the emulator's write needs.
+        let outp = dst.as_mut_ptr() as *mut u32;
+        let mut i = 0usize;
+        while i < frames {
             // Ramp the gain toward the selected volume in small steps so a
             // button tap changes level without an audible click.
-            self.gain_q8 += (target_gain - self.gain_q8).clamp(-GAIN_SLEW_Q8, GAIN_SLEW_Q8);
+            if self.gain_q8 != target_gain {
+                self.gain_q8 += (target_gain - self.gain_q8).clamp(-GAIN_SLEW_Q8, GAIN_SLEW_Q8);
+            }
             let gain = self.gain_q8;
             if !self.have_prev {
                 match self.pop_frame() {
@@ -329,9 +362,9 @@ impl SndState {
                     None => starved = true,
                 }
             }
-            let p = i * 4;
             if !self.have_prev {
-                dst[p..p + 4].fill(0);
+                unsafe { *outp.add(i) = 0 };
+                i += 1;
                 continue;
             }
             if !self.have_next {
@@ -344,35 +377,34 @@ impl SndState {
                     None => starved = true,
                 }
             }
-            if !self.have_next {
+            let (l, r) = if !self.have_next {
                 // Starved: hold the last sample and keep the phase, so the
                 // stream resumes where it stopped instead of jumping to zero.
-                let l = apply_gain(self.prev_l, gain);
-                let r = apply_gain(self.prev_r, gain);
-                dst[p..p + 2].copy_from_slice(&l.to_le_bytes());
-                dst[p + 2..p + 4].copy_from_slice(&r.to_le_bytes());
-                continue;
-            }
-            let f = self.frac as i32;
-            let l = self.prev_l + (((self.next_l - self.prev_l) * f) >> 16);
-            let r = self.prev_r + (((self.next_r - self.prev_r) * f) >> 16);
-            let l = apply_gain(l, gain);
-            let r = apply_gain(r, gain);
-            dst[p..p + 2].copy_from_slice(&l.to_le_bytes());
-            dst[p + 2..p + 4].copy_from_slice(&r.to_le_bytes());
-            self.frac += step;
-            while self.frac >= 65536 {
-                self.frac -= 65536;
-                self.prev_l = self.next_l;
-                self.prev_r = self.next_r;
-                self.have_next = false;
-                match self.pop_frame() {
-                    Some((l, r)) => {
-                        self.next_l = l;
-                        self.next_r = r;
-                        self.have_next = true;
+                (apply_gain(self.prev_l, gain), apply_gain(self.prev_r, gain))
+            } else {
+                let f = self.frac as i32;
+                let l = self.prev_l + (((self.next_l - self.prev_l) * f) >> 16);
+                let r = self.prev_r + (((self.next_r - self.prev_r) * f) >> 16);
+                (apply_gain(l, gain), apply_gain(r, gain))
+            };
+            let packed = (l as u16 as u32) | ((r as u16 as u32) << 16);
+            unsafe { *outp.add(i) = packed };
+            i += 1;
+            if self.have_next {
+                self.frac += step;
+                while self.frac >= 65536 {
+                    self.frac -= 65536;
+                    self.prev_l = self.next_l;
+                    self.prev_r = self.next_r;
+                    self.have_next = false;
+                    match self.pop_frame() {
+                        Some((l, r)) => {
+                            self.next_l = l;
+                            self.next_r = r;
+                            self.have_next = true;
+                        }
+                        None => {}
                     }
-                    None => {}
                 }
             }
         }
@@ -465,7 +497,7 @@ pub fn init(
         if rail_ok { "ok" } else { "MISMATCH" }
     );
 
-    match scheduler::spawn("audio", task, tx_ptr, crate::layout::DEFAULT_STACK_SIZE, 42, false) {
+    match scheduler::spawn("audio", task, tx_ptr, crate::layout::DEFAULT_STACK_SIZE, 40, false) {
         Ok(tid) => {
             println!("[kernel] task 'audio' created (tid={})", tid);
             true

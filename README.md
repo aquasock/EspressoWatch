@@ -178,15 +178,15 @@ Memory layout defined in `kernel/src/prelude.rs` (`layout`).
 
 - **Kernel Heap** (`kernel/src/mm/heap.rs`): Uses `esp_alloc::HEAP` combining 128 KB internal SRAM and ~6 MB external PSRAM. Heap stats are exposed via `/bin/free` and `/proc/meminfo`. Opted-in userland processes can also allocate from a separate 100 KB internal-SRAM pool (`kernel/src/mm/sram_pool.rs`, 52 KB in `.dram2_uninit` and 48 KB in `.bss`) through the internal-placement form of the `Heap` syscall, falling back to PSRAM when it does not fit; the pool resets when its last process exits. The same `.dram2_uninit` section holds one 16 KB internal-SRAM task-stack slot.
 - **PSRAM Executable Slot Pool** (`kernel/src/mm/psram_exec.rs`): Reserved 2 MB region split into two independently sized regions:
-  - 1.375 MB text region (32 x 44 KB, mapped on the instruction bus at `0x43800000`; `0x42800000` collides with the data cache's own PSRAM entries).
-  - 625 KB data region (32 x 20 KB), directly above the text region in physical PSRAM.
-  - Assigned as 32 independent slots of 44 KB ITEXT + 20 KB UDATA each, sized by what the binaries need (`gbc` is text-heavy, `sh`/`gzip` are data-heavy). Managed via lock-free atomic bitmasks (`AtomicU32`).
+  - 1.5 MB text region (32 x 48 KB, mapped on the instruction bus at `0x43800000`; `0x42800000` collides with the data cache's own PSRAM entries).
+  - 512 KB data region (32 x 16 KB), directly above the text region in physical PSRAM.
+  - Assigned as 32 independent slots of 48 KB ITEXT + 16 KB UDATA each, sized by what the binaries need (`gbc` is text-heavy, `sh`/`gzip` are data-heavy). Managed via lock-free atomic bitmasks (`AtomicU32`).
   - Code is written through data alias and executed through instruction bus alias, maintaining cache coherence via `Cache_WriteBack_All` and `Cache_Invalidate_ICache_All`.
 - **Memory Model & Architecture (NOMMU)**:
   - Operates on a single flat physical address space without MMU virtual paging.
   - Task stacks are dynamically allocated from the kernel heap and monitored for stack overflow via the hardware `ASSIST_DEBUG` peripheral (`core_0_sp_min` and `core_0_sp_max` registers); the `gbc` task may take a 16 KB internal-SRAM stack slot (`mm::sram_pool`) instead of the heap, falling back to PSRAM if the slot is busy.
   - Task stacks are painted with `0xDEADBEEF` at creation; `stack_high_water()` monitors peak stack usage, requiring at least a 25% free margin.
-  - **PSRAM-Exec Slot Isolation**: 32 independent slots of 44 KB text + 20 KB data in PSRAM enforce execution boundaries for userland ELF binaries.
+  - **PSRAM-Exec Slot Isolation**: 32 independent slots of 48 KB text + 16 KB data in PSRAM enforce execution boundaries for userland ELF binaries.
   - **Syscall Pointer Validation**: The `validate_user(ptr, len)` routine validates every pointer crossing the syscall boundary, guaranteeing user processes can only read and write within their designated stack range or their process PSRAM data slot.
 - **Hardware PMS (Experimental)** (`kernel/src/mm/mpu.rs`):
   - Optional feature gated under `--features pms` for experimenting with Permission Management System / World Controller privilege separation.
@@ -900,7 +900,7 @@ Flash layout defined in `kernel/src/prelude.rs` and `partitions.csv`:
   - 2 MB reserved for userland execution pool (`psram_exec`):
     - Executable text mapping on instruction bus: `0x43800000` (1.375 MB).
     - Data mapping directly above the text region (625 KB).
-    - 32 slots of 44 KB text + 20 KB data.
+    - 32 slots of 48 KB text + 16 KB data.
 
 ---
 
@@ -918,7 +918,7 @@ These describe the board as it is today, not as it once was, and each was establ
 5. **Fixed: a driven pin's readback now waits for the pad to settle.** GPIO 37 is the panel's reset line and has an RC load: measured on this board, its pad takes about 90 to 130 consecutive reads to follow the output latch, while pins 38 and 40 follow immediately. A tight drive-then-read self-test therefore read GPIO 37 as stuck high even though the pad was driving low; the reader was reading the pad correctly, just before it had settled. `gpio::read` now waits a bounded number of reads for a driven pad to match its latch and still returns the real pad state if it never does, so a genuinely stuck pad stays visible. The self-test in `co5300_bb::pin_selftest` now gets the correct answer without a separate delay.
 6. **Both on-board time parts are now driven.** The MIA-M10Q on UART1 is read by `drivers::gnss` once BLDO1 is raised to 3.3 V, and the PCF85063A at `0x51` is read at boot and written back once a minute by `drivers::pcf85063a`. Wall time survives a boot with no network, and GPS outranks SNTP when it has a fix. The clock ladder that ranks them (`drivers::clock`) gained `Source::Rtc` at the bottom and moved the three existing ranks up by one.
 7. **Fixed: the littlefs region is in the partition table.** The 60 KB region at `0x11000` between `otadata` and `factory` was previously only claimed by the kernel's layout constants; it is now a `littlefs` data partition row in `partitions.csv` (type `data`, subtype `littlefs` 0x83), visible to partition tooling and still matching `layout::AUX_LFS_OFFSET`/`AUX_LFS_SIZE`.
-8. **Game Boy audio pops and crackles are under re-test.** The operator heard pops and crackles on the 24 KB ring and 6144-byte circular DMA build, where the audio task's 100 Hz wake could let three 10.7 ms descriptors drain; the driver now runs a 32 KB ring into a 16368-byte circular DMA buffer of four 4092-byte descriptors at priority 42, and the emulator runs at its natural 48000 Hz with the driver resampling by ring fill level. A 1200-frame watch run showed 0 dropped frames, `snd_errors: 0`, and 1 underrun at end of stream; the operator's listening test is pending.
+8. **Game Boy audio pops and crackles are under re-test.** The operator heard pops and crackles on the 24 KB ring and 6144-byte circular DMA build, where the audio task's 100 Hz wake could let three 10.7 ms descriptors drain; the driver now runs a 32 KB ring into a 16368-byte circular DMA buffer of four 4092-byte descriptors at priority 40, and the emulator runs at its natural 48000 Hz with the driver resampling by ring fill level. A 1200-frame watch run showed 0 dropped frames, `snd_errors: 0`, and 1 underrun at end of stream; the operator's listening test is pending.
 
 ### Fixed on the previous board
 

@@ -2651,3 +2651,41 @@ None.
 - User Test: N/A
 
 ---
+
+## 78 COMMIT Unreleased 2026-12-18T00:20:39-07:00
+
+#### Coming From:
+
+Unreleased 7729890
+
+#### Purpose:
+
+Reduce the emulator's per-frame cost so the Game Boy keeps its frame rate with less audio pitch wobble, and document the work for the next session.
+
+#### Outcome:
+
+`vendor/gnuboy/src/cpu.rs` now runs the interpreter's inner loop on a local `Cpu` copy written back once per batch instead of reading and writing `self.cpu` fields through `&mut self` on every instruction, with the CPU helpers (`fetch`, `push`, `pop`, `get_r8`, `set_r8`, `alu`, `exec_cb`, `timer_advance`, `serial_advance`) turned into free functions taking `gb` and `cpu` and `hw.rs`/`lcd.rs` threading the local `Cpu` through `writeb`, `writew`, `hw_write`, `hw_write_reg`, `write_io`, `hw_hdma`, `hw_hdma_cont`, `lcd_emulate`, `lcd_emulate_slow`, `lcd_stat_trigger`, `stat_change`, `lcd_lcdc_change`, `pad_refresh` and a new `hw_interrupt_fields`; `timer_advance` also skips the `DIV` register read-modify-write when its increment is zero. `kernel/src/drivers/audio.rs` lowers the audio task from priority 42 to 40 so it can no longer preempt the priority-41 frame sender mid-panel-transfer, replaces the per-sample slice writes in `fill_resampled` with one packed 32-bit store per stereo frame and skips the gain ramp once it reaches target, marks `pop_frame` inline, and adds a word-wide `copy_fast` for `push_bytes`; `kernel/src/mm/psram_exec.rs` and `kernel/build.rs` rebalance the pool to 48 KB text and 16 KB data per slot (32 slots, both 4096 multiples, same 2 MB region) because `gbc` had only reached the edge of its old 44 KB text slot, and `kernel/build.rs` drops `-C force-frame-pointers` from the userland link flags. `userland/apps/src/bin/gbc.rs` keeps an opt-in third argument `stats` that reports per-frame emulation, submit, sound-write and over-budget timings, and otherwise prints nothing new. On the watch with `gbc /mnt/sd/zelda_dx.gbc 1200 stats` before the interpreter change the run averaged 14950 us per frame with 711 over the 16.74 ms budget, and after the changes and cleanup the same ROM ran 600 frames at 14550 us average, 17414 us max, 142 over budget, with `snd_avg_us` around 650 and a kernel diagnostic that showed the `/dev/snd0` write's ~400 us body was dominated by the PSRAM ring copy that `copy_fast` now addresses; emulation itself (CPU plus PPU) is about 13.9 ms per frame and the PPU is about 2.8 ms of that, with sprite scan ~0.54 ms, tile drawing ~1.95 ms and sprite enumeration ~0.63 ms, while the full 16 MiB backup of the preceding savestate image remains `backups/espressowatch-2026-12-17T2322.bin`. The host suite passed 693 of 693 tests with one skip and the release build passed; image `/tmp/eswatch_perf_final.bin` (sha256 `0144acf493acf8a55b87481073fc49056a1b8783db6300004e8e52c422843a63`) was flashed at `0x20000` with hash verification and booted, and the operator ended the session before listening to it, so the listening test is pending. README and SOC-002 and DEV-019 in `.ai/core-reference.md` were updated; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seventy-eight of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator should run a game with audio on the flashed image and judge frame pacing and pitch; the next optimization targets, in order of measured size, are the CPU interpreter's per-opcode dispatch cost (opcode histogram for Zelda DX is dominated by LDH/LD (`0xF0`), AND A (`0xA7`) and JR Z (`0x28`), and an instruction cache or decoded dispatch table was not tried), the PPU `spr_scan`/`draw_tiles` bitmap loops, the APU mixing loop (`~0.85 ms/frame`), and the remaining per-frame syscalls (`WLAN_EMU_STOP` and `WLAN_EMU_STATE` could merge into one ioctl). The `/dev/snd0` write is ~650 us per frame, of which about 400 us was the ring copy; measure after `copy_fast` on the next session before changing it. The watch is running the final image with the shell up.
+
+#### Files Modified:
+
+- README.md
+- kernel/build.rs
+- kernel/src/drivers/audio.rs
+- kernel/src/mm/psram_exec.rs
+- userland/apps/src/bin/gbc.rs
+- vendor/gnuboy/src/cpu.rs
+- vendor/gnuboy/src/hw.rs
+- vendor/gnuboy/src/lcd.rs
+- vendor/gnuboy/src/lib.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

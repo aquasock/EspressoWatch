@@ -142,9 +142,9 @@ pub fn ibus_addr(offset: u32) -> u32 {
 // ---------------------------------------------------------------------------
 
 /// Code budget of one slot.
-pub const TEXT_SLOT_SIZE: u32 = 44 * 1024;
+pub const TEXT_SLOT_SIZE: u32 = 48 * 1024;
 /// Data budget of one slot (rodata, data, bss and the argv blob).
-pub const DATA_SLOT_SIZE: u32 = 20 * 1024;
+pub const DATA_SLOT_SIZE: u32 = 16 * 1024;
 
 pub const SLOT_COUNT: u32 = 32;
 

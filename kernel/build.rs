@@ -60,8 +60,8 @@ const LINK_TEXT: u32 = 0x4380_0000; // == psram_exec::slot_text_exec(0)
 // base depends on how many flash pages the image maps. The loader biases data by
 // slot_data(slot) - LINK_DATA, which is why a fixed origin is still correct here.
 const LINK_DATA: u32 = 0x3c17_0000;
-const TEXT_SLOT_SIZE: u32 = 44 * 1024; // == psram_exec::TEXT_SLOT_SIZE
-const DATA_SLOT_SIZE: u32 = 20 * 1024; // == psram_exec::DATA_SLOT_SIZE
+const TEXT_SLOT_SIZE: u32 = 48 * 1024; // == psram_exec::TEXT_SLOT_SIZE
+const DATA_SLOT_SIZE: u32 = 16 * 1024; // == psram_exec::DATA_SLOT_SIZE
 
 // ---------------------------------------------------------------------------
 // Fixup extraction
@@ -535,7 +535,7 @@ SECTIONS {{\n\
         // how a checked-in userland/user.x silently beat the generated script and
         // linked everything 64 KB away from where the slot pool expects it. With a
         // slash, the file is used as given and never searched for.
-        let rustflags = "-C link-arg=-nostartfiles -C force-frame-pointers \
+        let rustflags = "-C link-arg=-nostartfiles \
              -C link-arg=-T.slots/espresso.x -C link-arg=-Wl,--emit-relocs"
             .to_string();
         let status = Command::new("cargo")

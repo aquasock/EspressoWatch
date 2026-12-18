@@ -2,6 +2,49 @@
 
 use crate::*;
 
+#[inline(always)]
+pub(crate) fn hw_interrupt_fields(
+    ilines: &mut u8,
+    ioregs: &mut [u8; 256],
+    cpu: &mut crate::Cpu,
+    i: u8,
+    level: bool,
+) {
+    if !level {
+        *ilines &= !i;
+    } else if (*ilines & i) == 0 {
+        *ilines |= i;
+        ioregs[RI_IF] |= i;
+        if (cpu.ie & i) != 0 {
+            cpu.halted = false;
+        }
+    }
+}
+
+#[inline(always)]
+fn pad_refresh_fields(
+    ioregs: &mut [u8; 256],
+    pad: u8,
+    ilines: &mut u8,
+    cpu: &mut crate::Cpu,
+) {
+    let oldp1 = ioregs[RI_P1];
+    let mut p1 = oldp1 & 0x30;
+    p1 |= 0xC0;
+    if p1 & 0x10 == 0 {
+        p1 |= pad & 0x0F;
+    }
+    if p1 & 0x20 == 0 {
+        p1 |= pad >> 4;
+    }
+    p1 ^= 0x0F;
+    ioregs[RI_P1] = p1;
+    if oldp1 & !p1 & 0x0F != 0 {
+        hw_interrupt_fields(ilines, ioregs, cpu, IF_PAD, true);
+        hw_interrupt_fields(ilines, ioregs, cpu, IF_PAD, false);
+    }
+}
+
 impl Gnuboy {
     // The map entries are stored pre-biased by the page's base address, as in
     // gnuboy's C core: a mapped access is p[a] with the full 16-bit address, so
@@ -17,10 +60,10 @@ impl Gnuboy {
     }
 
     #[inline(always)]
-    pub(crate) fn writeb(&mut self, a: u16, b: u8) {
+    pub(crate) fn writeb(&mut self, cpu: &mut crate::Cpu, a: u16, b: u8) {
         let p = self.wmap[(a >> 12) as usize];
         if p.is_null() {
-            self.hw_write(a, b);
+            self.hw_write(cpu, a, b);
         } else {
             unsafe {
                 *p.add(a as usize) = b;
@@ -41,11 +84,11 @@ impl Gnuboy {
     }
 
     #[inline(always)]
-    pub(crate) fn writew(&mut self, a: u16, w: u16) {
+    pub(crate) fn writew(&mut self, cpu: &mut crate::Cpu, a: u16, w: u16) {
         let p = self.wmap[(a >> 12) as usize];
         if (a & 0x0FFF) == 0x0FFF || p.is_null() {
-            self.writeb(a, w as u8);
-            self.writeb(a.wrapping_add(1), (w >> 8) as u8);
+            self.writeb(cpu, a, w as u8);
+            self.writeb(cpu, a.wrapping_add(1), (w >> 8) as u8);
         } else {
             unsafe {
                 (p.add(a as usize) as *mut u16).write_unaligned(w);
@@ -54,15 +97,8 @@ impl Gnuboy {
     }
 
     pub(crate) fn hw_interrupt(&mut self, i: u8, level: bool) {
-        if !level {
-            self.ilines &= !i;
-        } else if (self.ilines & i) == 0 {
-            self.ilines |= i;
-            self.ioregs[RI_IF] |= i;
-            if (self.cpu.ie & i) != 0 {
-                self.cpu.halted = false;
-            }
-        }
+        let Self { ilines, ioregs, cpu, .. } = self;
+        hw_interrupt_fields(ilines, ioregs, cpu, i, level);
     }
 
     fn rtc_latch(&mut self, b: u8) {
@@ -145,7 +181,7 @@ impl Gnuboy {
         }
     }
 
-    fn hw_hdma(&mut self, c: u8) {
+    fn hw_hdma(&mut self, cpu: &mut crate::Cpu, c: u8) {
         if ((self.hdma as u8) | c) & 0x80 != 0 {
             self.hdma = c as i32;
             self.ioregs[RI_HDMA5] = c & 0x7f;
@@ -162,7 +198,7 @@ impl Gnuboy {
         while cnt > 0 {
             cnt -= 1;
             let v = self.readb(src as u16);
-            self.writeb(dst as u16, v);
+            self.writeb(cpu, dst as u16, v);
             src += 1;
             dst += 1;
         }
@@ -174,7 +210,7 @@ impl Gnuboy {
         self.ioregs[RI_HDMA5] = 0xFF;
     }
 
-    pub(crate) fn hw_hdma_cont(&mut self) {
+    pub(crate) fn hw_hdma_cont(&mut self, cpu: &mut crate::Cpu) {
         let mut src = ((self.ioregs[RI_HDMA1] as usize) << 8)
             | (self.ioregs[RI_HDMA2] as usize & 0xF0);
         let mut dst = 0x8000
@@ -185,7 +221,7 @@ impl Gnuboy {
         while cnt > 0 {
             cnt -= 1;
             let v = self.readb(src as u16);
-            self.writeb(dst as u16, v);
+            self.writeb(cpu, dst as u16, v);
             src += 1;
             dst += 1;
         }
@@ -199,27 +235,14 @@ impl Gnuboy {
         self.hdma = self.hdma.wrapping_sub(1);
     }
 
-    fn pad_refresh(&mut self) {
-        let oldp1 = self.ioregs[RI_P1];
-        let mut p1 = oldp1 & 0x30;
-        p1 |= 0xC0;
-        if p1 & 0x10 == 0 {
-            p1 |= self.pad & 0x0F;
-        }
-        if p1 & 0x20 == 0 {
-            p1 |= self.pad >> 4;
-        }
-        p1 ^= 0x0F;
-        self.ioregs[RI_P1] = p1;
-        if oldp1 & !p1 & 0x0F != 0 {
-            self.hw_interrupt(IF_PAD, true);
-            self.hw_interrupt(IF_PAD, false);
-        }
+    fn pad_refresh(&mut self, cpu: &mut crate::Cpu) {
+        pad_refresh_fields(&mut self.ioregs, self.pad, &mut self.ilines, cpu);
     }
 
     pub(crate) fn hw_setpad(&mut self, new_pad: u8) {
         self.pad = new_pad;
-        self.pad_refresh();
+        let Self { ioregs, ilines, cpu, pad, .. } = self;
+        pad_refresh_fields(ioregs, *pad, ilines, cpu);
     }
 
     pub(crate) fn hw_reset(&mut self, hard: bool) {
@@ -404,7 +427,7 @@ impl Gnuboy {
         self.hw_updatemap();
     }
 
-    pub(crate) fn hw_write(&mut self, a: u16, b: u8) {
+    pub(crate) fn hw_write(&mut self, cpu: &mut crate::Cpu, a: u16, b: u8) {
         // The high I/O page is the common unmapped write; route it before the
         // region switch so LDH writes skip the memory-map dispatch.
         if a >= 0xFF00 {
@@ -412,12 +435,12 @@ impl Gnuboy {
                 if a <= 0xFFFE {
                     self.ioregs[(a & 0xFF) as usize] = b;
                 } else {
-                    self.hw_write_reg(a, b);
+                    self.hw_write_reg(cpu, a, b);
                 }
             } else if a >= 0xFF10 && a <= 0xFF3F {
                 self.sound_write((a & 0xFF) as u8, b);
             } else {
-                self.hw_write_reg(a, b);
+                self.hw_write_reg(cpu, a, b);
             }
             return;
         }
@@ -466,13 +489,13 @@ impl Gnuboy {
         }
     }
 
-    fn hw_write_reg(&mut self, a: u16, b: u8) {
+    fn hw_write_reg(&mut self, cpu: &mut crate::Cpu, a: u16, b: u8) {
         {
             let r = (a & 0xFF) as usize;
             match r {
                         RI_P1 => {
                             self.ioregs[r] = b;
-                            self.pad_refresh();
+                            self.pad_refresh(cpu);
                         }
                         RI_SB => self.ioregs[r] = b,
                         RI_SC => {
@@ -486,19 +509,25 @@ impl Gnuboy {
                         RI_DIV => self.ioregs[r] = 0,
                         RI_TIMA | RI_TMA | RI_TAC => self.ioregs[r] = b,
                         RI_IF => self.ioregs[r] = b & 0x1F,
-                        RI_LCDC => self.lcd_lcdc_change(b),
+                        RI_LCDC => self.lcd_lcdc_change(cpu, b),
                         RI_STAT => {
                             self.ioregs[r] =
                                 (self.ioregs[r] & 0x07) | (b & 0x78);
                             if !self.is_cgb() && (self.ioregs[r] & 2) == 0 {
-                                self.hw_interrupt(IF_STAT, true);
+                                hw_interrupt_fields(
+                                    &mut self.ilines,
+                                    &mut self.ioregs,
+                                    cpu,
+                                    IF_STAT,
+                                    true,
+                                );
                             }
-                            self.lcd_stat_trigger();
+                            self.lcd_stat_trigger(cpu);
                         }
                         RI_SCY | RI_SCX => self.ioregs[r] = b,
                         RI_LYC => {
                             self.ioregs[r] = b;
-                            self.lcd_stat_trigger();
+                            self.lcd_stat_trigger(cpu);
                         }
                         RI_DMA => self.hw_dma(b),
                         RI_BGP | RI_OBP0 | RI_OBP1 => {
@@ -515,7 +544,7 @@ impl Gnuboy {
                         RI_IE => {
                             let v = b & 0x1F;
                             self.ioregs[r] = v;
-                            self.cpu.ie = v;
+                            cpu.ie = v;
                         }
                         _ => {
                             if !self.is_cgb() {
@@ -533,7 +562,7 @@ impl Gnuboy {
                                 RI_HDMA1 | RI_HDMA2 | RI_HDMA3 | RI_HDMA4 => {
                                     self.ioregs[r] = b;
                                 }
-                                RI_HDMA5 => self.hw_hdma(b),
+                                RI_HDMA5 => self.hw_hdma(cpu, b),
                                 RI_BCPS => {
                                     self.ioregs[RI_BCPS] = b & 0xBF;
                                     self.ioregs[RI_BCPD] =
@@ -589,13 +618,13 @@ impl Gnuboy {
     /// Writes an I/O register by its low byte, keeping the register side
     /// effects of `hw_write` while bypassing the page map.
     #[inline(always)]
-    pub(crate) fn write_io(&mut self, reg: u8, b: u8) {
+    pub(crate) fn write_io(&mut self, cpu: &mut crate::Cpu, reg: u8, b: u8) {
         if reg >= 0x10 && reg <= 0x3F {
             self.sound_write(reg, b);
         } else if reg >= 0x80 && reg < 0xFF {
             self.ioregs[reg as usize] = b;
         } else {
-            self.hw_write_reg(0xFF00 | reg as u16, b);
+            self.hw_write_reg(cpu, 0xFF00 | reg as u16, b);
         }
     }
 

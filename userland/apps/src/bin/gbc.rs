@@ -108,7 +108,7 @@ impl Fb {
     fn present(&self) { let _ = ioctl(self.fd, FBIO_PRESENT, 0); }
     /// Hands a frame to the sender, waiting while the previous one is still
     /// going out. On success the previous frame's buffer is free.
-    fn submit(&self, frame: &Frame, x: usize, y: usize) -> bool {
+    fn submit(&self, frame: &Frame, x: usize, y: usize, spin: &mut u32) -> bool {
         let req = FbIndexed {
             pixels: frame.pixels.as_ptr() as u32,
             rows: frame.row_palette.as_ptr() as u32,
@@ -121,10 +121,12 @@ impl Fb {
             scale: SCALE as u32,
         };
         loop {
+            let w = cycles();
             let r = ioctl(self.fd, FBIO_SUBMIT_INDEXED, &req as *const FbIndexed as usize);
             if r != -EBUSY {
                 return r >= 0;
             }
+            *spin = spin.wrapping_add(cycles().wrapping_sub(w));
             pause();
         }
     }
@@ -634,6 +636,14 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     } else {
         0
     };
+    let stats_on = argc > 3 && unsafe { arg(argv, 3) } == "stats";
+    let mut st_emu = 0u32;
+    let mut st_emu_max = 0u32;
+    let mut st_ovh = 0u32;
+    let mut st_sub = 0u32;
+    let mut st_spin = 0u32;
+    let mut st_snd = 0u32;
+    let mut st_over = 0u32;
 
     // Allocated before the switch below, to leave the internal pool for pixels.
     let palettes = new_palettes();
@@ -809,6 +819,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let mut due = cycles().wrapping_add(FRAME_CYCLES);
 
     loop {
+        let t0 = cycles();
         // Pusher A sets a cooperative stop request on /dev/wlan0 so the
         // emulator can save its battery RAM and tear down cleanly.
         if emu_fd >= 0 && ioctl(emu_fd, WLAN_EMU_STOP, 0) > 0 {
@@ -874,23 +885,47 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             }
         }
         gb.set_pad(poll_touch(touch_fd));
+        let t1 = cycles();
         gb.run_frame(true);
+        let t2 = cycles();
         if gb.finish_frame(&spare) {
-            if !fb.submit(gb.frame(), x0, y0) {
+            let mut spin = 0u32;
+            if !fb.submit(gb.frame(), x0, y0, &mut spin) {
                 out("gbc: frame sender refused a frame\n");
                 break;
+            }
+            if stats_on {
+                st_spin = st_spin.wrapping_add(spin / CYCLES_PER_US);
             }
             gb.swap_frame(&mut spare);
             submitted += 1;
         }
+        let t3 = cycles();
+        let mut t3b = t3;
         frames += 1;
         if snd_ok {
             let samples = gb.audio_samples();
             let bytes = unsafe {
                 core::slice::from_raw_parts(samples.as_ptr() as *const u8, samples.len() * 2)
             };
+            t3b = cycles();
             let _ = write(snd_fd, bytes);
             gb.clear_audio();
+        }
+        let t4 = cycles();
+        if stats_on {
+            let emu = t2.wrapping_sub(t1);
+            st_emu = st_emu.wrapping_add(emu / CYCLES_PER_US);
+            if emu > st_emu_max {
+                st_emu_max = emu;
+            }
+            st_ovh = st_ovh.wrapping_add(t1.wrapping_sub(t0) / CYCLES_PER_US);
+            st_sub = st_sub.wrapping_add(t3.wrapping_sub(t2) / CYCLES_PER_US);
+            st_snd = st_snd.wrapping_add(t4.wrapping_sub(t3b) / CYCLES_PER_US);
+            st_spin = st_spin.wrapping_add(t3b.wrapping_sub(t3) / CYCLES_PER_US);
+            if t4.wrapping_sub(t0) > FRAME_CYCLES {
+                st_over += 1;
+            }
         }
 
         if max_frames != 0 && frames >= max_frames {
@@ -947,6 +982,12 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     if emu_fd >= 0 {
         let _ = ioctl(emu_fd, WLAN_EMU_MODE, 0);
         close(emu_fd);
+    }
+    if stats_on && frames > 0 {
+        out_line("gbc: stats frames ", frames, " emu_avg_us ", st_emu / frames, "");
+        out_line(" emu_max_us ", st_emu_max / CYCLES_PER_US, " ovh_avg_us ", st_ovh / frames, "");
+        out_line(" sub_avg_us ", st_sub / frames, " spin_avg_us ", st_spin / frames, "");
+        out_line(" snd_avg_us ", st_snd / frames, " over ", st_over, "\n");
     }
     let elapsed = uptime_ms().saturating_sub(start);
     out_line("gbc: done ", frames, " frames in ", elapsed as u32, " ms\n");

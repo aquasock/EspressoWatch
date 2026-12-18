@@ -726,6 +726,7 @@ impl Gnuboy {
         self.cart.sram_dirty = 0;
     }
 
+
     /// The cartridge's save RAM for loading a battery save into, marked clean.
     /// Bytes not written stay 0xFF after `reset(true)`.
     pub fn sram_mut(&mut self) -> &mut [u8] {

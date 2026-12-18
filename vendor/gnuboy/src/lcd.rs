@@ -452,7 +452,7 @@ impl Gnuboy {
         self.lcd_cycles = 40;
     }
 
-    pub(crate) fn lcd_stat_trigger(&mut self) {
+    pub(crate) fn lcd_stat_trigger(&mut self, cpu: &mut crate::Cpu) {
         let condbits: [u8; 4] = [0x08, 0x10, 0x20, 0x00];
         let stat = self.ioregs[RI_STAT];
         let mask = condbits[(stat & 3) as usize];
@@ -464,23 +464,29 @@ impl Gnuboy {
         let stat = self.ioregs[RI_STAT];
         let level = (self.ioregs[RI_LCDC] & 0x80) != 0
             && ((stat & 0x44) == 0x44 || (stat & mask) != 0);
-        self.hw_interrupt(IF_STAT, level);
+        crate::hw::hw_interrupt_fields(&mut self.ilines, &mut self.ioregs, cpu, IF_STAT, level);
     }
 
-    fn stat_change(&mut self, stat: u8) {
+    fn stat_change(&mut self, cpu: &mut crate::Cpu, stat: u8) {
         self.ioregs[RI_STAT] = (self.ioregs[RI_STAT] & 0x7C) | (stat & 3);
         if stat != 1 {
-            self.hw_interrupt(IF_VBLANK, false);
+            crate::hw::hw_interrupt_fields(
+                &mut self.ilines,
+                &mut self.ioregs,
+                cpu,
+                IF_VBLANK,
+                false,
+            );
         }
-        self.lcd_stat_trigger();
+        self.lcd_stat_trigger(cpu);
     }
 
-    pub(crate) fn lcd_lcdc_change(&mut self, b: u8) {
+    pub(crate) fn lcd_lcdc_change(&mut self, cpu: &mut crate::Cpu, b: u8) {
         let old = self.ioregs[RI_LCDC];
         self.ioregs[RI_LCDC] = b;
         if ((b ^ old) & 0x80) != 0 {
             self.ioregs[RI_LY] = 0;
-            self.stat_change(2);
+            self.stat_change(cpu, 2);
             self.lcd_cycles = 40;
             self.lcd_wy = self.ioregs[RI_WY] as i32;
         }
@@ -641,29 +647,29 @@ impl Gnuboy {
     /// still several CPU batches away -- decrements and returns inline; only an
     /// expired counter pays the call into the slow state machine.
     #[inline(always)]
-    pub(crate) fn lcd_emulate(&mut self, cycles: i32) {
+    pub(crate) fn lcd_emulate(&mut self, cpu: &mut crate::Cpu, cycles: i32) {
         self.lcd_cycles -= cycles;
         if self.lcd_cycles <= 0 {
-            self.lcd_emulate_slow();
+            self.lcd_emulate_slow(cpu);
         }
     }
 
     #[inline(never)]
-    fn lcd_emulate_slow(&mut self) {
+    fn lcd_emulate_slow(&mut self, cpu: &mut crate::Cpu) {
         if self.ioregs[RI_LCDC] & 0x80 == 0 {
             match self.ioregs[RI_STAT] & 3 {
                 0 | 1 => {
-                    self.stat_change(2);
+                    self.stat_change(cpu, 2);
                     self.lcd_cycles += 40;
                 }
                 2 => {
-                    self.stat_change(3);
+                    self.stat_change(cpu, 3);
                     self.lcd_cycles += 86;
                 }
                 _ => {
-                    self.stat_change(0);
+                    self.stat_change(cpu, 0);
                     if (self.hdma & 0x80) != 0 {
-                        self.hw_hdma_cont();
+                        self.hw_hdma_cont(cpu);
                     } else {
                         self.lcd_cycles += 102;
                     }
@@ -678,28 +684,46 @@ impl Gnuboy {
                     let ly = self.ioregs[RI_LY].wrapping_add(1);
                     self.ioregs[RI_LY] = ly;
                     if ly >= 144 {
-                        if self.cpu.halted {
-                            self.hw_interrupt(IF_VBLANK, true);
+                        if cpu.halted {
+                            crate::hw::hw_interrupt_fields(
+                                &mut self.ilines,
+                                &mut self.ioregs,
+                                cpu,
+                                IF_VBLANK,
+                                true,
+                            );
                             self.lcd_cycles += 228;
                         } else {
                             self.lcd_cycles += 10;
                         }
-                        self.stat_change(1);
+                        self.stat_change(cpu, 1);
                     } else {
                         if self.ioregs[RI_STAT] == 0x48 {
-                            self.hw_interrupt(IF_STAT, false);
+                            crate::hw::hw_interrupt_fields(
+                                &mut self.ilines,
+                                &mut self.ioregs,
+                                cpu,
+                                IF_STAT,
+                                false,
+                            );
                         }
-                        self.stat_change(2);
+                        self.stat_change(cpu, 2);
                         self.lcd_cycles += 40;
                     }
                 }
                 1 => {
                     if (self.ilines & IF_VBLANK) == 0 {
-                        self.hw_interrupt(IF_VBLANK, true);
+                        crate::hw::hw_interrupt_fields(
+                            &mut self.ilines,
+                            &mut self.ioregs,
+                            cpu,
+                            IF_VBLANK,
+                            true,
+                        );
                         self.lcd_cycles += 218;
                     } else if self.ioregs[RI_LY] == 0 {
                         self.lcd_wy = self.ioregs[RI_WY] as i32;
-                        self.stat_change(2);
+                        self.stat_change(cpu, 2);
                         self.lcd_cycles += 40;
                     } else {
                         if self.ioregs[RI_LY] < 152 {
@@ -711,18 +735,18 @@ impl Gnuboy {
                             self.lcd_cycles += 200;
                         }
                         self.ioregs[RI_LY] = self.ioregs[RI_LY].wrapping_add(1);
-                        self.lcd_stat_trigger();
+                        self.lcd_stat_trigger(cpu);
                     }
                 }
                 2 => {
                     self.lcd_renderline();
-                    self.stat_change(3);
+                    self.stat_change(cpu, 3);
                     self.lcd_cycles += 86;
                 }
                 _ => {
-                    self.stat_change(0);
+                    self.stat_change(cpu, 0);
                     if (self.hdma & 0x80) != 0 {
-                        self.hw_hdma_cont();
+                        self.hw_hdma_cont(cpu);
                     }
                     self.lcd_cycles += 102;
                 }
