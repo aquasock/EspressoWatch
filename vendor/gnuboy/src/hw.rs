@@ -71,8 +71,9 @@ impl Gnuboy {
             self.cart.rtc.regs[0] = self.cart.rtc.s;
             self.cart.rtc.regs[1] = self.cart.rtc.m;
             self.cart.rtc.regs[2] = self.cart.rtc.h;
-            self.cart.rtc.regs[3] = self.cart.rtc.d;
-            self.cart.rtc.regs[4] = self.cart.rtc.flags;
+            self.cart.rtc.regs[3] = self.cart.rtc.d & 0xFF;
+            self.cart.rtc.regs[4] = ((self.cart.rtc.d >> 8) & 1)
+                | (self.cart.rtc.flags & 0xC0);
         }
         self.cart.rtc.latch = bi & 1;
     }
@@ -82,25 +83,25 @@ impl Gnuboy {
         let v = b as i32;
         match rtc.sel & 0xf {
             0x8 => {
-                rtc.regs[0] = v;
                 rtc.s = v % 60;
+                rtc.regs[0] = rtc.s;
             }
             0x9 => {
-                rtc.regs[1] = v;
                 rtc.m = v % 60;
+                rtc.regs[1] = rtc.m;
             }
             0xA => {
-                rtc.regs[2] = v;
                 rtc.h = v % 24;
+                rtc.regs[2] = rtc.h;
             }
             0xB => {
-                rtc.regs[3] = v;
-                rtc.d = ((rtc.d & 0x100) | v) % 365;
+                rtc.d = (rtc.d & 0x100) | (v & 0xFF);
+                rtc.regs[3] = v & 0xFF;
             }
             0xC => {
-                rtc.regs[4] = v;
-                rtc.flags = v;
-                rtc.d = ((rtc.d & 0xff) | ((v & 1) << 9)) % 365;
+                rtc.d = (rtc.d & 0xFF) | ((v & 1) << 8);
+                rtc.flags = v & 0xC0;
+                rtc.regs[4] = v & 0xC1;
             }
             _ => {}
         }
@@ -121,7 +122,7 @@ impl Gnuboy {
                     rtc.h += 1;
                     if rtc.h >= 24 {
                         rtc.d += 1;
-                        if rtc.d >= 365 {
+                        if rtc.d >= 512 {
                             rtc.d = 0;
                             rtc.flags |= 0x80;
                         }
@@ -431,7 +432,7 @@ impl Gnuboy {
                 if self.cart.enableram == 0 {
                     return;
                 }
-                if self.cart.rtc.sel & 8 != 0 {
+                if matches!(self.cart.rtc.sel & 0xf, 0x8..=0xC) {
                     self.rtc_write(b);
                 } else {
                     let idx = self.cart.rambank as usize * 0x2000
@@ -622,7 +623,7 @@ impl Gnuboy {
                 if self.cart.enableram == 0 {
                     return 0xFF;
                 }
-                if self.cart.rtc.sel & 8 != 0 {
+                if matches!(self.cart.rtc.sel & 0xf, 0x8..=0xC) {
                     return self.cart.rtc.regs[(self.cart.rtc.sel & 7) as usize] as u8;
                 }
                 let idx =

@@ -262,15 +262,56 @@ impl Cpu {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Rtc {
     pub sel: i32,
+    /// Bits 6 (halt) and 7 (day-counter carry) of RTC register 0x0C.
     pub flags: i32,
     pub latch: i32,
     pub dirty: i32,
     pub ticks: i32,
+    /// 9-bit day counter, 0..=511.
     pub d: i32,
     pub h: i32,
     pub m: i32,
     pub s: i32,
     pub regs: [i32; 5],
+}
+
+/// The MBC3 real-time clock's live state, as the cartridge pins see it.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct RtcState {
+    pub seconds: u8,
+    pub minutes: u8,
+    pub hours: u8,
+    /// 9-bit day counter, 0..=511.
+    pub days: u16,
+    /// Halt flag (register 0x0C bit 6): stops the clock.
+    pub halted: bool,
+    /// Day-counter overflow carry (register 0x0C bit 7), sticky until cleared.
+    pub carry: bool,
+}
+
+impl RtcState {
+    /// Advances the clock by `secs` seconds of elapsed time. A halted clock
+    /// does not move, and crossing 512 days wraps the counter and sets the
+    /// carry flag, which stays set until the cartridge program clears it.
+    pub fn advance(&mut self, secs: u64) {
+        if self.halted || secs == 0 {
+            return;
+        }
+        let total = self.days as u64 * 86_400
+            + self.hours as u64 * 3_600
+            + self.minutes as u64 * 60
+            + self.seconds as u64
+            + secs;
+        let days = total / 86_400;
+        if days >= 512 {
+            self.carry = true;
+        }
+        let rem = total % 86_400;
+        self.days = (days % 512) as u16;
+        self.hours = (rem / 3_600) as u8;
+        self.minutes = ((rem % 3_600) / 60) as u8;
+        self.seconds = (rem % 60) as u8;
+    }
 }
 
 pub(crate) struct Cart {
@@ -689,5 +730,46 @@ impl Gnuboy {
     pub fn sram_mut(&mut self) -> &mut [u8] {
         self.cart.sram_dirty = 0;
         &mut self.ram
+    }
+
+    /// Whether the cartridge carries an MBC3 real-time clock.
+    pub fn has_rtc(&self) -> bool {
+        self.cart.has_rtc
+    }
+
+    /// The live RTC state.
+    pub fn rtc_state(&self) -> RtcState {
+        let rtc = &self.cart.rtc;
+        RtcState {
+            seconds: rtc.s.clamp(0, 59) as u8,
+            minutes: rtc.m.clamp(0, 59) as u8,
+            hours: rtc.h.clamp(0, 23) as u8,
+            days: (rtc.d & 0x1FF) as u16,
+            halted: (rtc.flags & 0x40) != 0,
+            carry: (rtc.flags & 0x80) != 0,
+        }
+    }
+
+    /// Installs a live RTC state without touching the latched read registers or
+    /// the game-write dirty flag. `ticks` restarts so the core's own per-frame
+    /// tick does not double-count time a caller is driving externally.
+    pub fn set_rtc_state(&mut self, st: RtcState) {
+        let rtc = &mut self.cart.rtc;
+        rtc.s = (st.seconds % 60) as i32;
+        rtc.m = (st.minutes % 60) as i32;
+        rtc.h = (st.hours % 24) as i32;
+        rtc.d = (st.days & 0x1FF) as i32;
+        rtc.flags = (if st.halted { 0x40 } else { 0 }) | (if st.carry { 0x80 } else { 0 });
+        rtc.ticks = 0;
+    }
+
+    /// True when the game wrote the RTC registers since the last clear.
+    pub fn rtc_dirty(&self) -> bool {
+        self.cart.rtc.dirty != 0
+    }
+
+    /// Clears the game-write dirty flag.
+    pub fn clear_rtc_dirty(&mut self) {
+        self.cart.rtc.dirty = 0;
     }
 }

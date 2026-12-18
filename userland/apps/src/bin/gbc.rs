@@ -14,10 +14,10 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use gnuboy_core::{new_palettes, Frame, Gnuboy, HwType, VideoFormat};
+use gnuboy_core::{new_palettes, Frame, Gnuboy, HwType, RtcState, VideoFormat};
 use libc::{
-    arg, close, cycles, ioctl, mkdir, open, prefer_internal_heap, read, rename, seek,
-    sleep_ms, unlink, uptime_ms, write, CYCLES_PER_US, O_CREATE, O_RDONLY, O_TRUNC,
+    arg, close, cycles, gettimeofday, ioctl, mkdir, open, prefer_internal_heap, read, rename, seek,
+    sleep_ms, timeval, unlink, uptime_ms, write, CYCLES_PER_US, O_CREATE, O_RDONLY, O_TRUNC,
     O_WRONLY,
 };
 
@@ -383,6 +383,167 @@ fn save_stem_range(rom_path: &str) -> (usize, usize) {
     (base, end)
 }
 
+/// The watch's wall clock in UTC seconds, or None while it is unset (1970).
+fn wall_now() -> Option<u64> {
+    let mut tv = timeval { tv_sec: 0, tv_usec: 0 };
+    if gettimeofday(&mut tv) != 0 {
+        return None;
+    }
+    let sec = tv.tv_sec as i64;
+    if sec < 1_577_836_800 {
+        return None;
+    }
+    Some(sec as u64)
+}
+
+/// The configured timezone's offset from UTC in seconds, read from
+/// `/proc/statusbar`'s `statusbar_utc_offset` field. An MBC3 RTC holds local
+/// time, so seeding it from the watch's clock uses local time, not raw UTC.
+fn local_offset_secs() -> i64 {
+    let fd = open("/proc/statusbar", O_RDONLY);
+    if fd < 0 {
+        return 0;
+    }
+    let mut buf = [0u8; 512];
+    let n = read(fd as i32, &mut buf);
+    close(fd as i32);
+    if n <= 0 {
+        return 0;
+    }
+    let text = &buf[..n as usize];
+    let key = b"statusbar_utc_offset: ";
+    let mut i = 0usize;
+    while i + key.len() <= text.len() {
+        if &text[i..i + key.len()] == key {
+            let mut j = i + key.len();
+            let mut neg = false;
+            if j < text.len() && text[j] == b'-' {
+                neg = true;
+                j += 1;
+            }
+            let mut v: i64 = 0;
+            let mut any = false;
+            while j < text.len() && text[j] >= b'0' && text[j] <= b'9' {
+                v = v * 10 + (text[j] - b'0') as i64;
+                j += 1;
+                any = true;
+            }
+            if any {
+                return if neg { -v } else { v };
+            }
+            return 0;
+        }
+        i += 1;
+    }
+    0
+}
+
+/// Sidecar RTC file: 16 bytes next to the `.sav`.
+const RTC_FILE_LEN: usize = 16;
+
+fn encode_rtc(st: RtcState, saved_wall: u32) -> [u8; RTC_FILE_LEN] {
+    let mut b = [0u8; RTC_FILE_LEN];
+    b[0..4].copy_from_slice(b"ERTC");
+    b[4] = 1;
+    b[5] = st.seconds;
+    b[6] = st.minutes;
+    b[7] = st.hours;
+    b[8] = st.days as u8;
+    b[9] = ((st.days >> 8) & 1) as u8
+        | (if st.halted { 2 } else { 0 })
+        | (if st.carry { 4 } else { 0 });
+    b[12..16].copy_from_slice(&saved_wall.to_le_bytes());
+    b
+}
+
+fn decode_rtc(b: &[u8]) -> Option<(RtcState, u32)> {
+    if b.len() < RTC_FILE_LEN || &b[0..4] != b"ERTC" || b[4] != 1 {
+        return None;
+    }
+    let st = RtcState {
+        seconds: b[5] % 60,
+        minutes: b[6] % 60,
+        hours: b[7] % 24,
+        days: (b[8] as u16 | (((b[9] & 1) as u16) << 8)) & 0x1FF,
+        halted: b[9] & 2 != 0,
+        carry: b[9] & 4 != 0,
+    };
+    let saved_wall = u32::from_le_bytes([b[12], b[13], b[14], b[15]]);
+    Some((st, saved_wall))
+}
+
+/// Writes `data` to `<dir>/<stem><ext>` through a `.tmp` file and a rename.
+/// FAT32's rename refuses an existing target, so the old file is unlinked and
+/// the rename retried.
+fn write_save_atomic(
+    save_path: &mut [u8; SAVE_PATH_MAX],
+    save_len: usize,
+    ext: &[u8; 4],
+    data: &[u8],
+) -> bool {
+    save_path[save_len - 4..save_len].copy_from_slice(ext);
+    save_path[save_len..save_len + 4].copy_from_slice(b".tmp");
+    let tp = unsafe { core::str::from_utf8_unchecked(&save_path[..save_len + 4]) };
+    let fd = open(tp, O_WRONLY | O_CREATE | O_TRUNC);
+    if fd < 0 {
+        return false;
+    }
+    let mut off = 0usize;
+    let mut ok = true;
+    while off < data.len() {
+        let w = write(fd as i32, &data[off..]);
+        if w <= 0 {
+            ok = false;
+            break;
+        }
+        off += w as usize;
+    }
+    close(fd as i32);
+    let fp = unsafe { core::str::from_utf8_unchecked(&save_path[..save_len]) };
+    let mut saved = ok && rename(tp, fp) == 0;
+    if ok && !saved {
+        let _ = unlink(fp);
+        saved = rename(tp, fp) == 0;
+    }
+    if !saved {
+        let _ = unlink(tp);
+    }
+    saved
+}
+
+fn load_rtc_file(save_path: &mut [u8; SAVE_PATH_MAX], save_len: usize) -> Option<(RtcState, u32)> {
+    save_path[save_len - 4..save_len].copy_from_slice(b".rtc");
+    let p = unsafe { core::str::from_utf8_unchecked(&save_path[..save_len]) };
+    let fd = open(p, O_RDONLY);
+    if fd < 0 {
+        return None;
+    }
+    let mut b = [0u8; RTC_FILE_LEN];
+    let mut off = 0usize;
+    while off < RTC_FILE_LEN {
+        let n = read(fd as i32, &mut b[off..]);
+        if n <= 0 {
+            break;
+        }
+        off += n as usize;
+    }
+    close(fd as i32);
+    if off < RTC_FILE_LEN {
+        return None;
+    }
+    decode_rtc(&b)
+}
+
+fn save_rtc_file(
+    save_path: &mut [u8; SAVE_PATH_MAX],
+    save_len: usize,
+    st: RtcState,
+    saved_wall: u32,
+) -> bool {
+    let b = encode_rtc(st, saved_wall);
+    write_save_atomic(save_path, save_len, b".rtc", &b)
+}
+
 fn load_file(path: &str) -> Result<Vec<u8>, ()> {
     let fd = open(path, O_RDONLY);
     if fd < 0 {
@@ -504,6 +665,50 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         }
     }
 
+    // MBC3 RTC: persist the cartridge clock next to the save and steer it from
+    // the watch's wall clock, which the kernel keeps synced from GNSS, SNTP
+    // and the PCF85063A. The cartridge RTC is local time, so a new cartridge
+    // starts from the watch's local date and time.
+    let has_rtc = gb.has_rtc();
+    let mut rtc_base = RtcState::default();
+    let mut rtc_base_wall: u64 = 0;
+    let mut rtc_wall = false;
+    let mut rtc_active = false;
+    if has_rtc && save_len != 0 {
+        let mut loaded = false;
+        if let Some((mut st, saved_wall)) = load_rtc_file(&mut save_path, save_len) {
+            if let Some(now) = wall_now() {
+                if saved_wall != 0 && now > saved_wall as u64 {
+                    st.advance(now - saved_wall as u64);
+                }
+                rtc_base = st;
+                rtc_base_wall = now;
+                rtc_wall = true;
+            }
+            gb.set_rtc_state(st);
+            loaded = true;
+            rtc_active = true;
+        }
+        if !loaded {
+            if let Some(now) = wall_now() {
+                let local = (now as i64 + local_offset_secs()).max(0) as u64;
+                let st = RtcState {
+                    seconds: (local % 60) as u8,
+                    minutes: ((local / 60) % 60) as u8,
+                    hours: ((local / 3600) % 24) as u8,
+                    days: ((local / 86400) % 512) as u16,
+                    halted: false,
+                    carry: false,
+                };
+                gb.set_rtc_state(st);
+                rtc_base = st;
+                rtc_base_wall = now;
+                rtc_wall = true;
+                rtc_active = true;
+            }
+        }
+    }
+
     let fb = match Fb::open() {
         Some(f) => f,
         None => {
@@ -563,6 +768,28 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         if emu_fd >= 0 && ioctl(emu_fd, WLAN_EMU_STOP, 0) > 0 {
             break;
         }
+        // Keep the cartridge RTC on the watch's wall clock. A game write to
+        // the RTC registers becomes the new anchor; otherwise the live state
+        // follows elapsed wall seconds from the anchor, at the real rate.
+        if has_rtc {
+            if gb.rtc_dirty() {
+                rtc_base = gb.rtc_state();
+                if let Some(now) = wall_now() {
+                    rtc_base_wall = now;
+                    rtc_wall = true;
+                }
+                gb.clear_rtc_dirty();
+                rtc_active = true;
+            } else if rtc_wall {
+                if let Some(now) = wall_now() {
+                    if now > rtc_base_wall {
+                        let mut st = rtc_base;
+                        st.advance(now - rtc_base_wall);
+                        gb.set_rtc_state(st);
+                    }
+                }
+            }
+        }
         gb.set_pad(poll_touch(touch_fd));
         gb.run_frame(true);
         if gb.finish_frame(&spare) {
@@ -615,42 +842,24 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     if snd_fd >= 0 {
         close(snd_fd);
     }
-    // Save battery-backed cartridge RAM on a clean exit through a .tmp file
-    // and an atomic rename so a reset mid-write cannot leave half a save.
-    if gb.has_battery() && gb.sram_dirty() && save_len != 0 && save_len + 4 <= SAVE_PATH_MAX {
+    // Save battery-backed cartridge RAM and the MBC3 clock on a clean exit
+    // through .tmp files and atomic renames so a reset mid-write cannot leave
+    // half a save.
+    let need_sram = gb.has_battery() && gb.sram_dirty() && save_len != 0;
+    let need_rtc = has_rtc && rtc_active && save_len != 0;
+    if (need_sram || need_rtc) && save_len + 4 <= SAVE_PATH_MAX {
         let _ = mkdir(&SAVE_DIR[..13]);
         let _ = mkdir(SAVE_DIR);
-        let data = gb.sram();
-        save_path[save_len..save_len + 4].copy_from_slice(b".tmp");
-        let tp = unsafe { core::str::from_utf8_unchecked(&save_path[..save_len + 4]) };
-        let fd = open(tp, O_WRONLY | O_CREATE | O_TRUNC);
-        if fd >= 0 {
-            let mut off = 0usize;
-            let mut ok = true;
-            while off < data.len() {
-                let w = write(fd as i32, &data[off..]);
-                if w <= 0 {
-                    ok = false;
-                    break;
-                }
-                off += w as usize;
-            }
-            close(fd as i32);
-            let fp = unsafe { core::str::from_utf8_unchecked(&save_path[..save_len]) };
-            // FAT32's rename refuses an existing target (AlreadyExists), so the
-            // first save succeeds but every later one would leave the old file
-            // in place. Drop the old save and retry the rename.
-            let mut saved = ok && rename(tp, fp) == 0;
-            if ok && !saved {
-                let _ = unlink(fp);
-                saved = rename(tp, fp) == 0;
-            }
-            if saved {
-                gb.clear_sram_dirty();
-            } else {
-                let _ = unlink(tp);
-            }
+    }
+    if need_sram && save_len + 4 <= SAVE_PATH_MAX {
+        if write_save_atomic(&mut save_path, save_len, b".sav", gb.sram()) {
+            gb.clear_sram_dirty();
         }
+    }
+    if need_rtc && save_len + 4 <= SAVE_PATH_MAX {
+        let st = gb.rtc_state();
+        let saved_wall = wall_now().unwrap_or(0) as u32;
+        let _ = save_rtc_file(&mut save_path, save_len, st, saved_wall);
     }
     if emu_fd >= 0 {
         let _ = ioctl(emu_fd, WLAN_EMU_MODE, 0);

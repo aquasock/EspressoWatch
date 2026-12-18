@@ -5,7 +5,7 @@
 //! The expected results are written out here from the documented instruction
 //! set and display hardware, not taken from the core.
 
-use gnuboy_core::{new_palettes, Frame, Gnuboy, HwType, VideoFormat};
+use gnuboy_core::{new_palettes, Frame, Gnuboy, HwType, RtcState, VideoFormat};
 
 const Z: u8 = 0x80;
 const N: u8 = 0x40;
@@ -608,6 +608,194 @@ fn battery_sram() -> u32 {
     failed
 }
 
+fn rtc() -> u32 {
+    let mut failed = 0;
+
+    // Elapsed-time arithmetic: halt stops the clock and 512 days wraps with carry.
+    let mut st = RtcState {
+        seconds: 59,
+        minutes: 59,
+        hours: 23,
+        days: 511,
+        halted: false,
+        carry: false,
+    };
+    st.advance(1);
+    if st.seconds != 0 || st.minutes != 0 || st.hours != 0 || st.days != 0 || !st.carry {
+        eprintln!("rtc advance across 512 days: {st:?}");
+        failed += 1;
+    }
+    let mut halted = RtcState {
+        seconds: 10,
+        minutes: 20,
+        hours: 3,
+        days: 5,
+        halted: true,
+        carry: false,
+    };
+    halted.advance(86_400);
+    if halted.seconds != 10 || halted.minutes != 20 || halted.hours != 3 || halted.days != 5 {
+        eprintln!("halted rtc advanced: {halted:?}");
+        failed += 1;
+    }
+    let mut stepped = RtcState {
+        seconds: 10,
+        minutes: 20,
+        hours: 3,
+        days: 5,
+        halted: false,
+        carry: false,
+    };
+    stepped.advance(3_661);
+    if stepped.seconds != 11 || stepped.minutes != 21 || stepped.hours != 4 || stepped.days != 5 {
+        eprintln!("rtc advance 3661s: {stepped:?}");
+        failed += 1;
+    }
+
+    // MBC3 RTC cartridge: the program writes the five RTC registers, latches
+    // them, and copies the latched values into save RAM.
+    let mut code = Vec::new();
+    let mut ld_a = |code: &mut Vec<u8>, n: u8| {
+        code.push(0x3E);
+        code.push(n);
+    };
+    let mut ld_nn_a = |code: &mut Vec<u8>, a: u16| {
+        code.push(0xEA);
+        code.push(a as u8);
+        code.push((a >> 8) as u8);
+    };
+    let ld_a_nn = |code: &mut Vec<u8>, a: u16| {
+        code.push(0xFA);
+        code.push(a as u8);
+        code.push((a >> 8) as u8);
+    };
+    ld_a(&mut code, 0x0A);
+    ld_nn_a(&mut code, 0x0000); // enable RAM and RTC
+    for (reg, val) in [(0x08u8, 0x2Au8), (0x09, 0x11), (0x0A, 0x05), (0x0B, 0x34), (0x0C, 0x41)] {
+        ld_a(&mut code, reg);
+        ld_nn_a(&mut code, 0x4000);
+        ld_a(&mut code, val);
+        ld_nn_a(&mut code, 0xA000);
+    }
+    ld_a(&mut code, 0x00);
+    ld_nn_a(&mut code, 0x6000);
+    ld_a(&mut code, 0x01);
+    ld_nn_a(&mut code, 0x6000); // 0 -> 1 latches the clock
+    for (i, reg) in [0x08u8, 0x09, 0x0A, 0x0B, 0x0C].iter().enumerate() {
+        ld_a(&mut code, *reg);
+        ld_nn_a(&mut code, 0x4000);
+        ld_a_nn(&mut code, 0xA000);
+        ld_nn_a(&mut code, 0xC000 + i as u16); // stash while RTC is selected
+    }
+    ld_a(&mut code, 0x00);
+    ld_nn_a(&mut code, 0x4000); // back to save RAM bank 0
+    for i in 0..5u16 {
+        ld_a_nn(&mut code, 0xC000 + i);
+        ld_nn_a(&mut code, 0xA010 + i);
+    }
+    code.extend([0x18, 0xFE]); // JR self
+
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x147] = 0x10; // MBC3 + timer + RAM + battery
+    rom[0x149] = 0x03; // 32 KiB of RAM
+    rom[0x150..0x150 + code.len()].copy_from_slice(&code);
+
+    let mut gb = boot(rom);
+    if !gb.has_rtc() || !gb.has_battery() {
+        eprintln!("cart 0x10: has_rtc={} has_battery={}", gb.has_rtc(), gb.has_battery());
+        failed += 1;
+    }
+    if gb.rtc_dirty() {
+        eprintln!("fresh MBC3 RTC reported dirty");
+        failed += 1;
+    }
+    for _ in 0..4 {
+        gb.run_frame(false);
+    }
+    let st = gb.rtc_state();
+    if st.seconds != 42 || st.minutes != 17 || st.hours != 5 || st.days != 0x134
+        || !st.halted || st.carry
+    {
+        eprintln!("rtc write state wrong: {st:?}");
+        failed += 1;
+    }
+    if !gb.rtc_dirty() {
+        eprintln!("game RTC write did not mark dirty");
+        failed += 1;
+    }
+    let want = [42u8, 17, 5, 0x34, 0x41];
+    if gb.sram()[0x10..0x15] != want {
+        eprintln!("latched RTC readback {:02x?} != {:02x?}", &gb.sram()[0x10..0x15], &want);
+        failed += 1;
+    }
+    gb.clear_rtc_dirty();
+    if gb.rtc_dirty() {
+        eprintln!("clear_rtc_dirty left dirty set");
+        failed += 1;
+    }
+    gb.set_rtc_state(RtcState {
+        seconds: 1,
+        minutes: 2,
+        hours: 3,
+        days: 4,
+        halted: false,
+        carry: false,
+    });
+    if gb.rtc_dirty() {
+        eprintln!("set_rtc_state marked dirty");
+        failed += 1;
+    }
+
+    // The core's own tick advances the same registers and wraps 511 -> 0.
+    gb.set_rtc_state(RtcState {
+        seconds: 59,
+        minutes: 59,
+        hours: 23,
+        days: 511,
+        halted: false,
+        carry: false,
+    });
+    for _ in 0..61 {
+        gb.run_frame(false);
+    }
+    let st = gb.rtc_state();
+    if st.seconds != 0 || st.minutes != 0 || st.hours != 0 || st.days != 0 || !st.carry {
+        eprintln!("rtc tick wrap wrong: {st:?}");
+        failed += 1;
+    }
+
+    // A halted clock stands still across frames.
+    gb.set_rtc_state(RtcState {
+        seconds: 5,
+        minutes: 6,
+        hours: 7,
+        days: 8,
+        halted: true,
+        carry: false,
+    });
+    for _ in 0..120 {
+        gb.run_frame(false);
+    }
+    let st = gb.rtc_state();
+    if st.seconds != 5 || st.minutes != 6 || st.hours != 7 || st.days != 8 || !st.halted {
+        eprintln!("halted rtc moved: {st:?}");
+        failed += 1;
+    }
+
+    // A cartridge without MBC3 RTC says so.
+    let mut plain = vec![0u8; 0x8000];
+    plain[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    plain[0x147] = 0x03; // MBC1+RAM+BATTERY
+    plain[0x150..0x152].copy_from_slice(&[0x18, 0xFE]);
+    let gb2 = boot(plain);
+    if gb2.has_rtc() {
+        eprintln!("cart 0x03 reported has_rtc=true");
+        failed += 1;
+    }
+    failed
+}
+
 fn main() {
     let which = std::env::args().nth(1).unwrap_or_default();
     match which.as_str() {
@@ -616,6 +804,7 @@ fn main() {
         "two_buffers" => std::process::exit((two_buffers() != 0) as i32),
         "audio" => std::process::exit((audio() != 0) as i32),
         "battery_sram" => std::process::exit((battery_sram() != 0) as i32),
+        "rtc" => std::process::exit((rtc() != 0) as i32),
         _ => {}
     }
     let mut failed = 0;

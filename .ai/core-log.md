@@ -2516,3 +2516,38 @@ The `SAVE`/`LOAD` emulator margin labels and the emulator's own savestate featur
 - User Test: PASS
 
 ---
+
+## 74 COMMIT Unreleased 2026-12-17T22:47:14-07:00
+
+#### Coming From:
+
+Unreleased 942f0c0
+
+#### Purpose:
+
+Persist the MBC3 cartridge real-time clock across sessions and keep it synced to the watch's wall clock.
+
+#### Outcome:
+
+`vendor/gnuboy/src/hw.rs` and `vendor/gnuboy/src/lib.rs` now model the MBC3 RTC as the cartridge hardware defines it: the day counter is the full 9 bits and wraps at 512 days setting the sticky carry bit rather than wrapping at 365, the halt flag stops the tick, register 0x0C carries day bit 8 with halt and carry, only selects 0x08..=0x0C reach the RTC registers, and the core exposes `RtcState` with `advance(secs)`, `has_rtc()`, `rtc_state()`, `set_rtc_state()`, `rtc_dirty()` and `clear_rtc_dirty()`. `userland/apps/src/bin/gbc.rs` seeds a new RTC cartridge from the watch's local time (`gettimeofday` plus `/proc/statusbar`'s `statusbar_utc_offset`), re-anchors on a game write to the RTC registers, advances the live state from elapsed wall seconds each frame while running, and on clean exit writes a 16-byte `ERTC` sidecar at `/mnt/sd/saves/gbc/<rom stem>.rtc` through the same `.tmp` rename path as the SRAM save, which the next run uses to advance the clock for the time the watch spent off. The SRAM save path was factored into `write_save_atomic` with no behaviour change. `tools/tests/gnuboy_host/main.rs` and `tools/tests/gnuboy_core_tests.py` add the `rtc` case covering elapsed-time arithmetic, halt, 512-day carry, MBC3 register writes, latch readback, tick wrap and non-RTC cartridges; the host suite passed 692 of 692 tests with one skip and the release build passed, with `gbc` at 40679 B text inside the 44 KB slot. Image `/tmp/eswatch_rtc.bin` (sha256 `53d8967fadf2c20344ed10f0a6253c341065c5df5a685de93ce932d50571a2d4`) was flashed at `0x20000`; the Crystal ROM was copied to `/mnt/sd/crystal.gbc` (sha256 `fdcc3c8c43813cf8731fc037d2a6d191bac75439c34b24ba1c27526e6acdc8a2`), a 120-frame run produced `crystal.sav` and a 16-byte `crystal.rtc` starting `ERTC` with a valid wall timestamp, and the operator made an in-game save, exited with Pusher A and reloaded with the clock at the saved time and reported pass. A blank-save Crystal resets the cartridge RTC to 00:00 during its own startup, so the watch-time seed only holds once a real in-game save exists. README was updated; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seventy-four of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The emulator's own savestate feature remains unimplemented; the remaining MBC3 games with RTC and any future RTC sidecar migration can be exercised on the watch.
+
+#### Files Modified:
+
+- README.md
+- tools/tests/gnuboy_core_tests.py
+- tools/tests/gnuboy_host/main.rs
+- userland/apps/src/bin/gbc.rs
+- vendor/gnuboy/src/hw.rs
+- vendor/gnuboy/src/lib.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
