@@ -2689,3 +2689,33 @@ The operator should run a game with audio on the flashed image and judge frame p
 - User Test: NOT RUN
 
 ---
+
+## 79 COMMIT Unreleased 2026-12-18T14:43:23-07:00
+
+#### Coming From:
+
+Unreleased 91ffa2e
+
+#### Purpose:
+
+Restore the missing DEV-019 speaker-amplifier record and correct the stale audio buffer description in the reference and README.
+
+#### Outcome:
+
+`.ai/core-reference.md` had no `- record_id: DEV-019` record in section 5 even though the fast lookup index, README and core-log entries 61 onward cited it, so the full record was restored after DEV-018 with kind DEVICE, topic DEV, status VERIFIED, verified_date 2026-12-16, a statement covering the MAX98357A on I2S0 BCLK GPIO 9, WS GPIO 10 and DOUT GPIO 11, its AXP2101 BLDO2 3.3 V supply, the exact 48000 Hz clock divider and DMA_CH1, and consequence, sources and verification covering `/dev/snd0` ioctls, the PSRAM ring, internal-SRAM circular DMA buffer, resampler, priority 40 and volume gain; a routing row was added for the speaker and audio path, the fast lookup line was corrected from an internal-SRAM ring to the PSRAM ring that entry 64 moved, and a missing closing quote in DEV-014's verification was repaired so the section parses as YAML. README's `gbc` command description was corrected to match the same PSRAM ring and internal-SRAM circular DMA buffer. The section 5 YAML parsed, the fast lookup and section 5 record-id sets matched, and the routing references resolved; no firmware, build or deployment was involved, so all Status values are N/A. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seventy-nine of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this documentation-only cycle; the operator's listening test of the performance image from entry 78 is still pending.
+
+#### Files Modified:
+
+- README.md
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
