@@ -10,8 +10,9 @@
 //!
 //! The three bottom-strip buttons are labelled \"Next\", \"Enter\" and \"Quit\" in
 //! Lumen at 2x, bright green, centred in the button faces; the left column's
-//! five buttons are labelled \"ABCD\" at 2x rotated 90 degrees clockwise so the
-//! text reads top to bottom (TinyDesk's LABEL_CW); and the right column carries
+//! top button is labelled \"OPT\" and the four below it \"ABCD\", all at 2x
+//! rotated 90 degrees clockwise so the text reads top to bottom (TinyDesk's
+//! LABEL_CW); and the right column carries
 //! the arrow keys from top to bottom -- empty, left, right, up, down -- drawn
 //! upright at 2x from the custom arrow table in `font_symbol`, because rotating
 //! an arrow turns it into a different arrow (TinyDesk's right_label). The
@@ -66,7 +67,8 @@ use crate::drivers::font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FON
 /// The bottom-strip labels, left to right, all at 2x.
 const BTN_LABELS: [&str; BTN_N as usize] = ["Next", "Enter", "Quit"];
 /// The left-column labels, top to bottom, all at 2x and rotated clockwise.
-const LEFT_LABELS: [&str; COL_N as usize] = ["ABCD", "ABCD", "ABCD", "ABCD", "ABCD"];
+/// The top button reads `OPT` and stays inert like the four `ABCD` ones.
+const LEFT_LABELS: [&str; COL_N as usize] = ["OPT", "ABCD", "ABCD", "ABCD", "ABCD"];
 /// The right-column labels, top to bottom: the reserved blank slot, then the
 /// four arrow keys. Upright, not rotated.
 const RIGHT_ARROWS: [Option<u16>; COL_N as usize] = [
@@ -103,8 +105,8 @@ static EMU_VOLUME_STATE: AtomicU8 = AtomicU8::new(0);
 
 /// Left-column label while the emulator owns the glass: the second button
 /// down is `LOAD` normally and switches to `SAVE` while the Hold button is
-/// down; the third shows the volume label; the others keep their ABCD labels
-/// except while Hold is down, when they clear.
+/// down; the third shows the volume label; the others keep their OPT/ABCD
+/// labels except while Hold is down, when they clear.
 fn emu_left_label(s: i32) -> &'static str {
     let held = EMU_HOLD_DOWN.load(Ordering::Relaxed);
     if s == EMU_LOAD_SLOT {
@@ -549,7 +551,8 @@ pub fn paint_emu_right() -> Result<(), esp_hal::spi::Error> {
 }
 
 /// Repaints the visible left-column slots with the emulator's labels: the
-/// third slot down carries the volume label, the two above it keep ABCD.
+/// third slot down carries the volume label, the two above it keep OPT and
+/// ABCD.
 pub fn paint_emu_left() -> Result<(), esp_hal::spi::Error> {
     if !co5300::is_ready() {
         return Ok(());

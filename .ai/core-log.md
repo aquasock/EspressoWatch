@@ -2551,3 +2551,34 @@ The emulator's own savestate feature remains unimplemented; the remaining MBC3 g
 - User Test: PASS
 
 ---
+
+## 75 COMMIT Unreleased 2026-12-17T22:57:30-07:00
+
+#### Coming From:
+
+Unreleased ad19e03
+
+#### Purpose:
+
+Label the top button on the left margin OPT while leaving it inactive.
+
+#### Outcome:
+
+`kernel/src/drivers/margins.rs` changed `LEFT_LABELS[0]` from `ABCD` to `OPT`, keeping the 2x clockwise-rotated green label and the inert `Noop` mapping in `margins_geom`, and the emulator-mode left column still shows OPT in the top slot and clears all left labels while Hold is down. README was updated to describe the OPT label and that it does nothing, along with the four ABCD buttons and the blank right slot. The host suite passed 692 of 692 tests, the release build passed, and image `/tmp/eswatch_opt.bin` (sha256 `7cff693049d2f406108b9f8b5920dd84e00de561844ff81f4ac5d1b0d69f443d`) was flashed at `0x20000`; the watch rebooted and associated to Wi-Fi, and the operator checked the glass and reported pass. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seventy-five of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle; the OPT button has no action yet.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/margins.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
