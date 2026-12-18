@@ -140,7 +140,7 @@ fn user_region_end(ptr: usize) -> KResult<Option<usize>> {
     }
     if let Some(slot) = crate::scheduler::process::current_slot() {
         let lo = crate::mm::psram_exec::slot_data(slot) as usize;
-        let hi = lo + crate::mm::psram_exec::SLOT_SIZE as usize;
+        let hi = lo + crate::mm::psram_exec::DATA_SLOT_SIZE as usize;
         if ptr >= lo && ptr < hi {
             return Ok(Some(hi));
         }

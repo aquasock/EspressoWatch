@@ -80,8 +80,8 @@ fn main() -> ! {
 
     let (psram_base, psram_len) = esp_hal::psram::psram_raw_parts(&peripherals.PSRAM);
 
-    // 2 MB: 32 slots of 32 KB, text half on the instruction bus and data half
-    // direct. See mm::psram_exec for why this is the size and not 1 MB.
+    // 2 MB: 32 slots of 44 KB text on the instruction bus and 20 KB data
+    // direct. See mm::psram_exec for the split and why it is not 1 MB.
     let user_psram_size = mm::psram_exec::USER_REGION_SIZE as usize;
     let heap_psram_base = unsafe { psram_base.add(user_psram_size) };
     let heap_psram_len = psram_len - user_psram_size;

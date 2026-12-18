@@ -66,6 +66,9 @@ class TestGnuboyCore(unittest.TestCase):
     def test_audio(self):
         self.run_case("audio")
 
+    def test_battery_sram(self):
+        self.run_case("battery_sram")
+
 
 if __name__ == "__main__":
     unittest.main()

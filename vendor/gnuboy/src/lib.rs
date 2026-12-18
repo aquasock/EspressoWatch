@@ -663,4 +663,31 @@ impl Gnuboy {
     pub fn sram_dirty(&self) -> bool {
         self.cart.sram_dirty != 0
     }
+
+    /// Whether the cartridge has battery-backed save RAM.
+    pub fn has_battery(&self) -> bool {
+        self.cart.has_battery
+    }
+
+    /// Replaces the cartridge's save RAM with `data`, padding the remainder
+    /// with 0xFF (the erased state real SRAM powers up in), and clears the
+    /// dirty flag. Call this after `reset(true)`, which fills RAM with 0xFF.
+    pub fn load_sram(&mut self, data: &[u8]) {
+        let n = core::cmp::min(data.len(), self.ram.len());
+        self.ram[..n].copy_from_slice(&data[..n]);
+        self.ram[n..].fill(0xFF);
+        self.cart.sram_dirty = 0;
+    }
+
+    /// Clears the dirty flag tracked for save RAM writes.
+    pub fn clear_sram_dirty(&mut self) {
+        self.cart.sram_dirty = 0;
+    }
+
+    /// The cartridge's save RAM for loading a battery save into, marked clean.
+    /// Bytes not written stay 0xFF after `reset(true)`.
+    pub fn sram_mut(&mut self) -> &mut [u8] {
+        self.cart.sram_dirty = 0;
+        &mut self.ram
+    }
 }

@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use crate::mm::psram_exec::{self, SlotIndex, SLOT_SIZE};
+use crate::mm::psram_exec::{self, SlotIndex, DATA_SLOT_SIZE, TEXT_SLOT_SIZE};
 use crate::prelude::*;
 use crate::vfs::{self, OpenFlags, SeekFrom};
 use alloc::vec;
@@ -60,7 +60,7 @@ pub struct LoadedElf {
     pub text_base: u32,
     pub data_base: *mut u8,
     /// Bytes of the data slot the image itself occupies. Everything from here to
-    /// SLOT_SIZE is free for the caller -- argv goes there.
+    /// DATA_SLOT_SIZE is free for the caller -- argv goes there.
     pub data_size: u32,
 }
 
@@ -98,7 +98,7 @@ fn load_inner(fd: vfs::Fd) -> KResult<LoadedElf> {
     let phs = read_phdrs(fd, &eh)?;
     let (text, data) = measure(&phs)?;
 
-    if text.size > SLOT_SIZE || data.size > SLOT_SIZE {
+    if text.size > TEXT_SLOT_SIZE || data.size > DATA_SLOT_SIZE {
         return Err(KError::NoSpace);
     }
 
@@ -251,7 +251,7 @@ fn place(
     // to pass, and therefore no way to pass the wrong one. It costs a full icache
     // invalidate per exec, which is the right trade for a path that runs once per
     // program launch.
-    psram_exec::sync_caches_text(text_exec, psram_exec::SLOT_SIZE);
+    psram_exec::sync_caches_text(text_exec, psram_exec::TEXT_SLOT_SIZE);
 
     Ok(LoadedElf {
         entry: eh.e_entry.wrapping_add(text_bias),
@@ -292,7 +292,8 @@ fn apply_fixups(
         // The trailer comes from our own build, but it arrives via the filesystem
         // and nothing has authenticated it. A corrupt offset would otherwise patch
         // whatever sits past the slot -- the next slot's code, or the heap.
-        if off.checked_add(4).ok_or(KError::Fault)? > region.size.min(SLOT_SIZE) {
+        let limit = if word_in_data { DATA_SLOT_SIZE } else { TEXT_SLOT_SIZE };
+        if off.checked_add(4).ok_or(KError::Fault)? > region.size.min(limit) {
             return Err(KError::Fault);
         }
 
@@ -331,7 +332,7 @@ pub fn write_argv(loaded: &LoadedElf, argv: &[&str]) -> KResult<usize> {
     let strs_len = argv.iter().map(|a| a.len() + 1).sum::<usize>();
     let blob_len = (ptrs_len + strs_len + 3) & !3;
 
-    let slot = SLOT_SIZE as usize;
+    let slot = DATA_SLOT_SIZE as usize;
     if blob_len > slot {
         return Err(KError::NoSpace);
     }

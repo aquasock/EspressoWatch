@@ -87,13 +87,10 @@ pub fn poll() {
     // latch is polled over I2C on every pass, before the GPIO0 level logic
     // below (whose early returns would otherwise skip it whenever Pusher B has
     // not moved). Only the emulator consumes a press; on the normal console it
-    // sends nothing. A long press cuts power in PMU hardware, so short presses
-    // are the usable gesture.
+    // sends nothing. A short press requests a cooperative stop so the emulator
+    // can save and exit cleanly; a long press cuts power in PMU hardware.
     if crate::drivers::axp2101::poll_power_key() && crate::drivers::wifi::emu_mode() {
-        let pid = crate::drivers::wifi::emu_owner();
-        if pid != 0 {
-            let _ = crate::scheduler::process::deliver_signal_to_pid(pid, crate::session::SIGINT);
-        }
+        crate::drivers::wifi::request_emu_stop();
     }
 
     let raw = match crate::drivers::gpio::read(BTN_GPIO) {

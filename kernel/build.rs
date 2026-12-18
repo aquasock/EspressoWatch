@@ -60,7 +60,8 @@ const LINK_TEXT: u32 = 0x4380_0000; // == psram_exec::slot_text_exec(0)
 // base depends on how many flash pages the image maps. The loader biases data by
 // slot_data(slot) - LINK_DATA, which is why a fixed origin is still correct here.
 const LINK_DATA: u32 = 0x3c17_0000;
-const SLOT_SIZE: u32 = 32 * 1024; // == psram_exec::SLOT_SIZE
+const TEXT_SLOT_SIZE: u32 = 44 * 1024; // == psram_exec::TEXT_SLOT_SIZE
+const DATA_SLOT_SIZE: u32 = 20 * 1024; // == psram_exec::DATA_SLOT_SIZE
 
 // ---------------------------------------------------------------------------
 // Fixup extraction
@@ -494,8 +495,8 @@ fn main() {
     let script = format!(
         "ENTRY(_start)\n\
 MEMORY {{\n\
-\x20 ITEXT (rx) : ORIGIN = 0x{LINK_TEXT:08x}, LENGTH = {slot_k}K\n\
-\x20 UDATA (rw) : ORIGIN = 0x{LINK_DATA:08x}, LENGTH = {slot_k}K\n\
+\x20 ITEXT (rx) : ORIGIN = 0x{LINK_TEXT:08x}, LENGTH = {text_k}K\n\
+\x20 UDATA (rw) : ORIGIN = 0x{LINK_DATA:08x}, LENGTH = {data_k}K\n\
 }}\n\
 SECTIONS {{\n\
 \x20 .text : {{ *(.literal._start) *(.text._start) *(.literal .literal.*) *(.text .text.*) }} > ITEXT\n\
@@ -503,7 +504,8 @@ SECTIONS {{\n\
 \x20 .data : {{ *(.data .data.*) }} > UDATA\n\
 \x20 .bss : {{ *(.bss .bss.*) }} > UDATA\n\
 }}\n",
-        slot_k = SLOT_SIZE / 1024
+        text_k = TEXT_SLOT_SIZE / 1024,
+        data_k = DATA_SLOT_SIZE / 1024
     );
     // cargo does not treat a linker script as an input to anything, so changing the
     // slot geometry regenerates this file and relinks nothing -- every binary would
@@ -562,7 +564,8 @@ SECTIONS {{\n\
          // than overflowing into the next slot at run time.\n\
          pub const USERLAND_LINK_TEXT: u32 = 0x{LINK_TEXT:08x};\n\
          pub const USERLAND_LINK_DATA: u32 = 0x{LINK_DATA:08x};\n\
-         pub const USERLAND_SLOT_SIZE: u32 = {SLOT_SIZE};\n"
+         pub const USERLAND_TEXT_SLOT_SIZE: u32 = {TEXT_SLOT_SIZE};\n\
+         pub const USERLAND_DATA_SLOT_SIZE: u32 = {DATA_SLOT_SIZE};\n"
     )
     .unwrap();
     writeln!(f, "pub const USERLAND_BINARIES: &[(&str, &[u8])] = &[").unwrap();

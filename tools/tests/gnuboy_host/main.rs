@@ -495,6 +495,119 @@ fn audio() -> u32 {
     failed
 }
 
+/// Battery-backed save RAM: a cartridge declaring a battery exposes its RAM,
+/// a game write marks it dirty, `load_sram` replaces it (padding with 0xFF)
+/// and clears the dirty flag, and the game reads back what was loaded.
+fn battery_sram() -> u32 {
+    let mut failed = 0;
+    let make_rom = |code: &[u8], cart: u8| -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+        rom[0x147] = cart;
+        rom[0x149] = 0x02; // 8 KiB
+        rom[0x150..0x150 + code.len()].copy_from_slice(code);
+        rom
+    };
+    // Enable RAM, write 0x5A to 0xA000, loop.
+    let write_code = [
+        0x3E, 0x0A, 0xEA, 0x00, 0x00, // LD A,0x0A; LD (0x0000),A
+        0x3E, 0x5A, 0xEA, 0x00, 0xA0, // LD A,0x5A; LD (0xA000),A
+        0x18, 0xFE, // JR self
+    ];
+    let mut gb = boot(make_rom(&write_code, 0x03)); // MBC1, RAM, battery
+    if !gb.has_battery() {
+        eprintln!("battery cart reported has_battery=false");
+        failed += 1;
+    }
+    if gb.sram().len() != 0x2000 {
+        eprintln!("sram len {} != 0x2000", gb.sram().len());
+        failed += 1;
+    }
+    if gb.sram_dirty() {
+        eprintln!("fresh reset reported dirty sram");
+        failed += 1;
+    }
+    for _ in 0..4 {
+        gb.run_frame(false);
+    }
+    if gb.sram()[0] != 0x5A {
+        eprintln!("sram[0] {:02x} != 5a after game write", gb.sram()[0]);
+        failed += 1;
+    }
+    if !gb.sram_dirty() {
+        eprintln!("game write did not mark sram dirty");
+        failed += 1;
+    }
+
+    // Disable RAM: the same write must not reach SRAM.
+    let disabled = [
+        0x3E, 0x00, 0xEA, 0x00, 0x00, // LD A,0; LD (0x0000),A
+        0x3E, 0x5A, 0xEA, 0x00, 0xA0,
+        0x18, 0xFE,
+    ];
+    let mut gb2 = boot(make_rom(&disabled, 0x03));
+    for _ in 0..4 {
+        gb2.run_frame(false);
+    }
+    if gb2.sram()[0] != 0xFF || gb2.sram_dirty() {
+        eprintln!("write with RAM disabled reached sram");
+        failed += 1;
+    }
+
+    // Copy 0xA000 to 0xA001, loop.
+    let copy_code = [
+        0x3E, 0x0A, 0xEA, 0x00, 0x00, // LD A,0x0A; LD (0x0000),A
+        0xFA, 0x00, 0xA0, // LD A,(0xA000)
+        0xEA, 0x01, 0xA0, // LD (0xA001),A
+        0x18, 0xFE,
+    ];
+    let rom = make_rom(&copy_code, 0x03);
+    let mut pattern = vec![0u8; 0x2000];
+    for (i, b) in pattern.iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(7).wrapping_add(3);
+    }
+    let mut gb3 = boot(rom.clone());
+    gb3.load_sram(&pattern);
+    if gb3.sram_dirty() {
+        eprintln!("load_sram did not clear dirty flag");
+        failed += 1;
+    }
+    if gb3.sram() != &pattern[..] {
+        eprintln!("load_sram did not copy the pattern");
+        failed += 1;
+    }
+    for _ in 0..4 {
+        gb3.run_frame(false);
+    }
+    if gb3.sram()[1] != pattern[0] {
+        eprintln!("game read {:02x} from 0xA000, want {:02x}", gb3.sram()[1], pattern[0]);
+        failed += 1;
+    }
+    if !gb3.sram_dirty() {
+        eprintln!("write after load did not mark dirty");
+        failed += 1;
+    }
+
+    // Short data keeps its bytes and pads the rest with 0xFF.
+    let mut gb4 = boot(rom.clone());
+    gb4.load_sram(&[0x11, 0x22]);
+    if gb4.sram()[0] != 0x11 || gb4.sram()[1] != 0x22
+        || gb4.sram()[2] != 0xFF || gb4.sram()[0x1FFF] != 0xFF
+    {
+        eprintln!("load_sram padding wrong: {:02x} {:02x} {:02x} {:02x}",
+                  gb4.sram()[0], gb4.sram()[1], gb4.sram()[2], gb4.sram()[0x1FFF]);
+        failed += 1;
+    }
+
+    // A cartridge without a battery says so.
+    let gb5 = boot(make_rom(&copy_code, 0x01)); // MBC1, no RAM
+    if gb5.has_battery() {
+        eprintln!("cart 0x01 reported has_battery=true");
+        failed += 1;
+    }
+    failed
+}
+
 fn main() {
     let which = std::env::args().nth(1).unwrap_or_default();
     match which.as_str() {
@@ -502,6 +615,7 @@ fn main() {
         "sprite_priority" => std::process::exit((sprite_priority() != 0) as i32),
         "two_buffers" => std::process::exit((two_buffers() != 0) as i32),
         "audio" => std::process::exit((audio() != 0) as i32),
+        "battery_sram" => std::process::exit((battery_sram() != 0) as i32),
         _ => {}
     }
     let mut failed = 0;

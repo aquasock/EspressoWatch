@@ -141,6 +141,9 @@ pub fn request_disconnect() {
 /// they stop waking the CPU; the net task keeps only BLE alive.
 static EMU_MODE: AtomicBool = AtomicBool::new(false);
 static EMU_OWNER: AtomicU32 = AtomicU32::new(0);
+/// Cooperative stop request from Pusher A, consumed by the emulator through
+/// `WLAN_EMU_STOP` so it can save and exit cleanly instead of being killed.
+static EMU_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 pub fn emu_mode() -> bool {
     EMU_MODE.load(Ordering::Relaxed)
@@ -149,6 +152,16 @@ pub fn emu_mode() -> bool {
 /// Pid that owns emulator mode, or 0 when no emulator is running.
 pub fn emu_owner() -> u32 {
     EMU_OWNER.load(Ordering::Relaxed)
+}
+
+/// Asks the emulator owning emulator mode to stop cleanly (Pusher A).
+pub fn request_emu_stop() {
+    EMU_STOP_REQUESTED.store(true, Ordering::Release);
+}
+
+/// Returns true once after a stop was requested, clearing the request.
+pub fn take_emu_stop() -> bool {
+    EMU_STOP_REQUESTED.swap(false, Ordering::AcqRel)
 }
 
 /// Parks the network side for the calling process. Idempotent for its owner.
@@ -163,6 +176,7 @@ pub fn enter_emu_mode() -> KResult<()> {
     EMU_OWNER.store(pid, Ordering::Relaxed);
     EMU_MODE.store(true, Ordering::Release);
     if !was {
+        EMU_STOP_REQUESTED.store(false, Ordering::Release);
         let _ = crate::drivers::margins::hide_for_emu();
         let _ = crate::drivers::margins::paint_emu_right();
         crate::drivers::margins::reset_emu_left();
@@ -178,6 +192,7 @@ pub fn leave_emu_mode() -> KResult<()> {
     if EMU_OWNER.load(Ordering::Relaxed) == pid {
         EMU_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
+        EMU_STOP_REQUESTED.store(false, Ordering::Release);
         let _ = crate::drivers::margins::paint();
         crate::drivers::panelterm::request_redraw();
     }
@@ -190,6 +205,7 @@ pub fn emu_process_exit(pid: u32) {
     if EMU_OWNER.load(Ordering::Relaxed) == pid {
         EMU_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
+        EMU_STOP_REQUESTED.store(false, Ordering::Release);
         let _ = crate::drivers::margins::paint();
         crate::drivers::panelterm::request_redraw();
     }
@@ -217,6 +233,9 @@ pub const WLAN_FORGET: u32 = 4;
 /// Suspends Wi-Fi, the network stack and Reticulum for an emulator; BLE stays
 /// up. `arg` 1 enters, 0 leaves. Root only.
 pub const WLAN_EMU_MODE: u32 = 5;
+/// Cooperative stop request set by Pusher A; reading it returns 1 once when
+/// the emulator should exit, 0 otherwise. Root only.
+pub const WLAN_EMU_STOP: u32 = 6;
 
 /// Límites de campo (D-2), impuestos aquí en el kernel: SSID ≤ 32 (802.11), pass WPA ≤ 64.
 const WLAN_SSID_MAX: usize = 32;
@@ -311,6 +330,12 @@ impl crate::vfs::devfs::Device for WlanDevice {
                     leave_emu_mode()?;
                 }
                 Ok(0)
+            }
+            WLAN_EMU_STOP => {
+                if crate::scheduler::process::caller_creds().0 != 0 {
+                    return Err(KError::PermissionDenied);
+                }
+                Ok(take_emu_stop() as usize)
             }
             _ => Err(KError::InvalidArgument),
         }

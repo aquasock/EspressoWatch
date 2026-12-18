@@ -16,8 +16,9 @@ use alloc::vec::Vec;
 
 use gnuboy_core::{new_palettes, Frame, Gnuboy, HwType, VideoFormat};
 use libc::{
-    arg, close, cycles, ioctl, open, prefer_internal_heap, read, seek, sleep_ms,
-    uptime_ms, write, CYCLES_PER_US, O_RDONLY,
+    arg, close, cycles, ioctl, mkdir, open, prefer_internal_heap, read, rename, seek,
+    sleep_ms, unlink, uptime_ms, write, CYCLES_PER_US, O_CREATE, O_RDONLY, O_TRUNC,
+    O_WRONLY,
 };
 
 const FBIO_GET_VSCREENINFO: u32 = 0x4600;
@@ -28,6 +29,12 @@ const FBIO_SUBMIT_INDEXED: u32 = 0x460A;
 const FBIO_SEND_STATS: u32 = 0x460B;
 const EBUSY: isize = 16;
 const WLAN_EMU_MODE: u32 = 5;
+const WLAN_EMU_STOP: u32 = 6;
+
+/// Battery-save directory on the SD card, matching TinyDesk's layout
+/// (`<sd root>/saves/gbc`, the SD card mounted at `/mnt/sd` here).
+const SAVE_DIR: &str = "/mnt/sd/saves/gbc";
+const SAVE_PATH_MAX: usize = 128;
 
 // /dev/snd0 ioctls (kernel/src/drivers/audio.rs).
 const SND_IOC_START: u32 = 0x5001;
@@ -353,6 +360,29 @@ fn poll_touch(fd: i32) -> u8 {
     bits
 }
 
+/// Byte range of the ROM's basename without its extension inside `rom_path`:
+/// TinyDesk's save name, e.g. `/mnt/sd/zelda_dx.gbc` -> `zelda_dx`.
+fn save_stem_range(rom_path: &str) -> (usize, usize) {
+    let b = rom_path.as_bytes();
+    let mut base = 0usize;
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b'/' {
+            base = i + 1;
+        }
+        i += 1;
+    }
+    let mut end = b.len();
+    while i > base {
+        i -= 1;
+        if b[i] == b'.' && i > base {
+            end = i;
+            break;
+        }
+    }
+    (base, end)
+}
+
 fn load_file(path: &str) -> Result<Vec<u8>, ()> {
     let fd = open(path, O_RDONLY);
     if fd < 0 {
@@ -412,12 +442,11 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // RAM still fall back to PSRAM.
     prefer_internal_heap();
 
-    let load_start = uptime_ms();
     let rom = match load_file(path) {
         Ok(r) => r,
         Err(()) => return 1,
     };
-    out_line("gbc: loaded ", rom.len() as u32, " bytes in ", (uptime_ms() - load_start) as u32, " ms\n");
+    out("gbc: loaded "); out_num(rom.len() as u32); out(" bytes\n");
 
     // The emulator's natural rate: one frame's worth of samples is 48 kHz times
     // the Game Boy's 16.742 ms frame clock. The kernel's /dev/snd0 driver
@@ -438,6 +467,42 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     }
     gb.reset(true);
     let mode = gb.hwtype();
+
+    // Battery-save path: <SAVE_DIR>/<rom stem>.sav, TinyDesk's layout.
+    let mut save_path = [0u8; SAVE_PATH_MAX];
+    let mut save_len = 0usize;
+    {
+        let (sb, se) = save_stem_range(path);
+        let bytes = path.as_bytes();
+        let dir = SAVE_DIR.as_bytes();
+        let stem = &bytes[sb..se];
+        if dir.len() + 1 + stem.len() + 4 <= SAVE_PATH_MAX {
+            save_path[..dir.len()].copy_from_slice(dir);
+            let mut n = dir.len();
+            save_path[n] = b'/';
+            n += 1;
+            save_path[n..n + stem.len()].copy_from_slice(stem);
+            n += stem.len();
+            save_path[n..n + 4].copy_from_slice(b".sav");
+            save_len = n + 4;
+        }
+    }
+    if gb.has_battery() && save_len != 0 {
+        let p = unsafe { core::str::from_utf8_unchecked(&save_path[..save_len]) };
+        let fd = open(p, O_RDONLY);
+        if fd >= 0 {
+            let sram = gb.sram_mut();
+            let mut off = 0usize;
+            while off < sram.len() {
+                let got = read(fd as i32, &mut sram[off..]);
+                if got <= 0 {
+                    break;
+                }
+                off += got as usize;
+            }
+            close(fd as i32);
+        }
+    }
 
     let fb = match Fb::open() {
         Some(f) => f,
@@ -468,11 +533,11 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         }
     }
 
-    out(if mode == HwType::Cgb as u8 { "gbc: CGB mode, image " } else { "gbc: DMG mode, image " });
-    out_num(DST_W as u32);
-    out("x");
-    out_num(DST_H as u32);
-    out("\n");
+    out(if mode == HwType::Cgb as u8 {
+        "gbc: CGB mode, image 320x288\n"
+    } else {
+        "gbc: DMG mode, image 320x288\n"
+    });
 
     // Clear the console text out of the frame and push the whole frame once,
     // so the top and bottom letterbox rows do not keep showing the old console.
@@ -493,6 +558,11 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let mut due = cycles().wrapping_add(FRAME_CYCLES);
 
     loop {
+        // Pusher A sets a cooperative stop request on /dev/wlan0 so the
+        // emulator can save its battery RAM and tear down cleanly.
+        if emu_fd >= 0 && ioctl(emu_fd, WLAN_EMU_STOP, 0) > 0 {
+            break;
+        }
         gb.set_pad(poll_touch(touch_fd));
         gb.run_frame(true);
         if gb.finish_frame(&spare) {
@@ -544,6 +614,43 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     }
     if snd_fd >= 0 {
         close(snd_fd);
+    }
+    // Save battery-backed cartridge RAM on a clean exit through a .tmp file
+    // and an atomic rename so a reset mid-write cannot leave half a save.
+    if gb.has_battery() && gb.sram_dirty() && save_len != 0 && save_len + 4 <= SAVE_PATH_MAX {
+        let _ = mkdir(&SAVE_DIR[..13]);
+        let _ = mkdir(SAVE_DIR);
+        let data = gb.sram();
+        save_path[save_len..save_len + 4].copy_from_slice(b".tmp");
+        let tp = unsafe { core::str::from_utf8_unchecked(&save_path[..save_len + 4]) };
+        let fd = open(tp, O_WRONLY | O_CREATE | O_TRUNC);
+        if fd >= 0 {
+            let mut off = 0usize;
+            let mut ok = true;
+            while off < data.len() {
+                let w = write(fd as i32, &data[off..]);
+                if w <= 0 {
+                    ok = false;
+                    break;
+                }
+                off += w as usize;
+            }
+            close(fd as i32);
+            let fp = unsafe { core::str::from_utf8_unchecked(&save_path[..save_len]) };
+            // FAT32's rename refuses an existing target (AlreadyExists), so the
+            // first save succeeds but every later one would leave the old file
+            // in place. Drop the old save and retry the rename.
+            let mut saved = ok && rename(tp, fp) == 0;
+            if ok && !saved {
+                let _ = unlink(fp);
+                saved = rename(tp, fp) == 0;
+            }
+            if saved {
+                gb.clear_sram_dirty();
+            } else {
+                let _ = unlink(tp);
+            }
+        }
     }
     if emu_fd >= 0 {
         let _ = ioctl(emu_fd, WLAN_EMU_MODE, 0);

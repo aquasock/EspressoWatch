@@ -2474,3 +2474,45 @@ No work remains for this cycle.
 - User Test: PASS
 
 ---
+
+## 73 COMMIT Unreleased 2026-12-17T22:14:53-07:00
+
+#### Coming From:
+
+Unreleased 278b85e
+
+#### Purpose:
+
+Persist battery-backed Game Boy cartridge save RAM across runs and exit the emulator cleanly from Pusher A, which also required splitting the userland slot geometry because `gbc` had five bytes of text headroom left.
+
+#### Outcome:
+
+`vendor/gnuboy/src/lib.rs` exposes `has_battery()`, `load_sram()`, `sram_mut()` and `clear_sram_dirty()`. `userland/apps/src/bin/gbc.rs` loads `/mnt/sd/saves/gbc/<rom stem>.sav` into SRAM after `reset(true)` when the header has a battery, writes the SRAM back through a `.tmp` file and a rename on clean exit only when SRAM was written, and fixes the FAT32 `rename_child` refusal to overwrite an existing target by unlinking the old `.sav` and retrying (previously only the first save succeeded and later saves silently left the stale file). Pusher A (`kernel/src/drivers/button.rs`) no longer queues `SIGINT`; it calls `wifi::request_emu_stop()`, and `gbc` polls `WLAN_EMU_STOP` (6) on `/dev/wlan0` once per frame to leave the loop, save, stop audio and call `WLAN_EMU_MODE 0` (the flag resets on emulator entry and exit). The slot pool (`kernel/src/mm/psram_exec.rs`, `kernel/build.rs`, `kernel/src/fs/elf.rs`, `kernel/src/fs/procfs.rs`, `kernel/src/syscall/handler.rs`, `kernel/src/main.rs`) now uses independent 44 KB text and 20 KB data slots (32 each, 45056 and 20480 bytes, both 4096 multiples, same 2 MB region and same 6 MB PSRAM heap), with the linker script emitting separate ITEXT and UDATA lengths and the assertions checking both strides. `tools/tests/gnuboy_host/main.rs` and `tools/tests/gnuboy_core_tests.py` add the `battery_sram` case. The host suite passed 691 of 691 tests with one skip, the release build passed, image `/tmp/eswatch_savefix.bin` (sha256 `752cc48fb896633fa17b092a93e7a1349eb4c60733df964c7c46d84950bb95bc`) flashed at `0x20000` showed `/proc/self/maps` with 44 KB text and 20 KB data ranges, `free` at 6422528 bytes and 32 slots, `gbc` running normally, and a 7-byte marker save replaced with the full 32768-byte SRAM on exit; the operator tested the save across a relaunch and passed the cycle. README and SOC-002 in `.ai/core-reference.md` were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seventy-three of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The `SAVE`/`LOAD` emulator margin labels and the emulator's own savestate feature remain unimplemented; RTC registers for MBC3 time carts and a savestate file remain later work.
+
+#### Files Modified:
+
+- README.md
+- kernel/build.rs
+- kernel/src/drivers/button.rs
+- kernel/src/drivers/wifi.rs
+- kernel/src/fs/elf.rs
+- kernel/src/fs/procfs.rs
+- kernel/src/main.rs
+- kernel/src/mm/psram_exec.rs
+- kernel/src/syscall/handler.rs
+- tools/tests/gnuboy_core_tests.py
+- tools/tests/gnuboy_host/main.rs
+- userland/apps/src/bin/gbc.rs
+- vendor/gnuboy/src/lib.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

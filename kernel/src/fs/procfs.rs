@@ -1195,9 +1195,9 @@ type         : rng\n"
                 let mut out = alloc::string::String::new();
                 if let Some(s) = slot {
                     let t_lo = crate::mm::psram_exec::slot_text_exec(s);
-                    let t_hi = t_lo + crate::mm::psram_exec::SLOT_SIZE;
+                    let t_hi = t_lo + crate::mm::psram_exec::TEXT_SLOT_SIZE;
                     let d_lo = crate::mm::psram_exec::slot_data(s) as u32;
-                    let d_hi = d_lo + crate::mm::psram_exec::SLOT_SIZE;
+                    let d_hi = d_lo + crate::mm::psram_exec::DATA_SLOT_SIZE;
                     out.push_str(&alloc::format!(
                         "{:08x}-{:08x} r-xp 00000000 1f:00 0          {}\n\
                          {:08x}-{:08x} rw-p 00000000 1f:00 0          [udata:slot{}]\n",

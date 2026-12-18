@@ -110,36 +110,30 @@ pub fn ibus_addr(offset: u32) -> u32 {
 // ---------------------------------------------------------------------------
 // Slot pool
 //
-// The reserved 2 MB is split in half: the low 1 MB is the text image, reachable
-// for execution through the instruction-bus alias at USER_IBUS_BASE, and the high
-// 1 MB is the data image, addressed directly. A slot is one index into both
-// halves at once.
+// The reserved 2 MB is split into two regions: the lower part is the text image,
+// reachable for execution through the instruction-bus alias at USER_IBUS_BASE, and
+// the upper part is the data image, addressed directly. A slot is one index into
+// both regions at once. The two region sizes are independent: text and data never
+// needed to be the same size, and the binaries are very asymmetric (gbc is all
+// text, while gzip and sh are mostly data). 44 KB of text and 20 KB of data per
+// slot keeps 32 slots inside the same 2 MB reserved region.
 //
-// 32 KB per slot: the slot is split into a 32 KB text image and a 32 KB data
-// image, and the two halves must each be exactly half of USER_REGION_SIZE, so the
-// slot size has to divide the text region evenly on a 4096 boundary. With a 2 MB
-// region that allows 32 x 32 KB, which is what is armed here.
+// Both strides are multiples of 4096, which is the largest p_align any binary
+// declares, so slot bases stay aligned for the loader's placement. They are also
+// multiples of 4, which L32R needs: a slot bias of i * stride must be word-aligned
+// because L32R addresses its literal pool as (label - ((PC + 3) & !3)) >> 2 and an
+// unaligned bias would shift that rounding and break every literal load.
 //
 // The region was raised from 1 MB to 2 MB on 2026-12-10 for concurrency, after
-// measuring the alternative. At 1 MB the pool was 16 slots of 32 KB, which is the
-// only size that fits every binary: under the 32 x 16 KB layout the linker
-// overflows ITEXT by 55 bytes on sh, and sh is the one binary that would have to
-// be trimmed to reach it. It was briefly doubled to 4 MB (32 slots of 64 KB) on
-// 2026-12-14 for the ratatui TUI demos, and returned to 2 MB on 2026-12-15 when
-// ratatui was dropped from the tree; every remaining binary fits the 32 KB slot
-// and the reclaimed 2 MB goes back to the kernel PSRAM heap (about 6 MB total).
-// The MMU has room: the instruction-bus window is 32 MB of 64 KB pages and this
-// maps 32 of 512 entries at 0x43800000, entries 384..415, whose data-side
-// aliases begin at 0x3D800000 and end at 0x3DC00000 -- past the end of the 8 MB
-// part, so nothing else claims them. SLOT_COUNT is bounded at 32 by SLOTS_USED
-// being one u32, so a wider pool needs a wider bitmap before it needs more
-// silicon.
-//
-// The largest p_align any binary declares is 4096, which 32768 is a multiple of.
-// The bias a slot implies is i * 32768, so it is always a multiple of 4 -- which
-// L32R needs, because it addresses its literal pool as
-// (label - ((PC + 3) & !3)) >> 2 and a bias that is not word-aligned would shift
-// that rounding and break every literal load.
+// measuring the alternative. At 1 MB the pool was 16 slots, which was the only
+// count that fit every binary at the time. It was briefly doubled to 4 MB (32 slots
+// of 64 KB) on 2026-12-14 for the ratatui TUI demos, and returned to 2 MB on
+// 2026-12-15 when ratatui was dropped from the tree. The MMU has room: the
+// instruction-bus window is 32 MB of 64 KB pages and this maps 32 of 512 entries
+// at 0x43800000, entries 384..415, whose data-side aliases begin at 0x3D800000
+// and end at 0x3DC00000 -- past the end of the 8 MB part, so nothing else claims
+// them. SLOT_COUNT is bounded at 32 by SLOTS_USED being one u32, so a wider pool
+// needs a wider bitmap before it needs more silicon.
 //
 // A binary can run in ANY slot, which is the whole point: two instances of the
 // same program can coexist. That works because the loader relocates with the
@@ -147,23 +141,35 @@ pub fn ibus_addr(offset: u32) -> u32 {
 // LLVM Xtensa backend refuses to emit it.
 // ---------------------------------------------------------------------------
 
-pub const SLOT_SIZE: u32 = 32 * 1024;
+/// Code budget of one slot.
+pub const TEXT_SLOT_SIZE: u32 = 44 * 1024;
+/// Data budget of one slot (rodata, data, bss and the argv blob).
+pub const DATA_SLOT_SIZE: u32 = 20 * 1024;
 
 pub const SLOT_COUNT: u32 = 32;
 
-/// Half the reserved region; the other half is the data image.
-const TEXT_REGION_SIZE: u32 = SLOT_SIZE * SLOT_COUNT;
+/// Size of the text region and of the data region; their sum is the reserved region.
+const TEXT_REGION_SIZE: u32 = TEXT_SLOT_SIZE * SLOT_COUNT;
+const DATA_REGION_SIZE: u32 = DATA_SLOT_SIZE * SLOT_COUNT;
 
-const _: () = assert!(TEXT_REGION_SIZE * 2 == USER_REGION_SIZE);
+const _: () = assert!(TEXT_REGION_SIZE + DATA_REGION_SIZE == USER_REGION_SIZE);
 const _: () = assert!(SLOT_COUNT <= 32, "the free bitmap is one u32");
-const _: () = assert!(SLOT_SIZE % 4 == 0, "slot bias must keep L32R literals valid");
+const _: () = assert!(
+    TEXT_SLOT_SIZE % 4096 == 0 && DATA_SLOT_SIZE % 4096 == 0,
+    "slot strides must keep the ELFs' 4096 p_align"
+);
+const _: () = assert!(TEXT_SLOT_SIZE % 4 == 0 && DATA_SLOT_SIZE % 4 == 0);
 
 // The linker script kernel/build.rs writes has to describe the same geometry this
 // pool hands out. If it does not, a binary that outgrows a slot links fine and
 // overflows into the neighbouring one on the board.
 const _: () = assert!(
-    SLOT_SIZE == crate::userland_bin::USERLAND_SLOT_SIZE,
-    "userland linker script slot size disagrees with the pool"
+    TEXT_SLOT_SIZE == crate::userland_bin::USERLAND_TEXT_SLOT_SIZE,
+    "userland linker script text slot size disagrees with the pool"
+);
+const _: () = assert!(
+    DATA_SLOT_SIZE == crate::userland_bin::USERLAND_DATA_SLOT_SIZE,
+    "userland linker script data slot size disagrees with the pool"
 );
 const _: () = assert!(
     USER_IBUS_BASE == crate::userland_bin::USERLAND_LINK_TEXT,
@@ -228,7 +234,7 @@ pub fn slots_in_use() -> u32 {
 /// the binary was linked for`), and the value to jump to. It is NOT writable --
 /// the mapping is for instruction fetch. Use `slot_text_write` to put bytes there.
 pub fn slot_text_exec(idx: SlotIndex) -> u32 {
-    USER_IBUS_BASE + idx.0 * SLOT_SIZE
+    USER_IBUS_BASE + idx.0 * TEXT_SLOT_SIZE
 }
 
 /// Where this slot's code is WRITTEN: the data alias of the very same bytes.
@@ -245,7 +251,7 @@ pub fn slot_text_write(idx: SlotIndex) -> *mut u8 {
 /// Where this slot's data lives. One address for both writing and access; the
 /// data image needs no alias.
 pub fn slot_data(idx: SlotIndex) -> *mut u8 {
-    (user_data_base() + TEXT_REGION_SIZE + idx.0 * SLOT_SIZE) as *mut u8
+    (user_data_base() + TEXT_REGION_SIZE + idx.0 * DATA_SLOT_SIZE) as *mut u8
 }
 
 /// Writes the whole data cache back with the cache frozen, so the other core
