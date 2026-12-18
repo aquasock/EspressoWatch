@@ -327,6 +327,12 @@ fn case_emu_hold() {
     // Select and Start remain the next two slots down.
     assert_eq!(EMU_SELECT_SLOT, 1);
     assert_eq!(EMU_START_SLOT, 2);
+    // Left column second button down is the Load/Save label.
+    assert_eq!(EMU_LOAD_SLOT, 1);
+    assert_eq!(EMU_LOAD_LABEL, "LOAD");
+    assert_eq!(EMU_SAVE_LABEL, "SAVE");
+    assert_eq!(col_face_y(EMU_LOAD_SLOT), (127, 204));
+    assert_eq!(EMU_VOLUME_SLOT, 2);
 }
 
 fn main() {

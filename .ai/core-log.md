@@ -2441,3 +2441,36 @@ No work remains for this cycle.
 - User Test: PASS
 
 ---
+
+## 72 COMMIT Unreleased 2026-12-17T20:48:22-07:00
+
+#### Coming From:
+
+Unreleased 3671fd7
+
+#### Purpose:
+
+Label the second button down in the left margin during the emulator `LOAD` normally and `SAVE` while the Hold button is held.
+
+#### Outcome:
+
+`kernel/src/drivers/margins_geom.rs` adds `EMU_LOAD_SLOT` (1), `EMU_LOAD_LABEL` (`LOAD`) and `EMU_SAVE_LABEL` (`SAVE`). `kernel/src/drivers/margins.rs` changes `emu_left_label` so the second left-column slot returns `LOAD` when Hold is up and `SAVE` when Hold is down, while the other left/right labels continue to clear during a hold and restore on release. `tools/tests/margin_host/main.rs` extends the `emu_hold` case with the Load/Save slot and face bounds. The host suite passed 690 of 690 tests with one skip, the release build passed, and image `/tmp/eswatch_loadsave.bin` (sha256 `47fd79524f67a1f8f51eee8dbbc5fec678d5b2e7cc958d7189f953adba1d31e4`) flashed at `0x20000` ran the emulator and the operator verified the Load-to-Save switch and passed the cycle. README's margin description was updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seventy-two of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/margins_geom.rs
+- tools/tests/margin_host/main.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

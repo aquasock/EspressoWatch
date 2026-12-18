@@ -37,8 +37,9 @@
 use crate::drivers::co5300;
 use crate::drivers::margins_geom::{
     btn_face_x, col_face_y, emu_volume_next, MarginButton, BTN_N,
-    BTN_RADIUS, COL_N, EMU_HOLD_SLOT, EMU_SELECT_SLOT,
-    EMU_START_SLOT, EMU_VOLUME_LABELS, EMU_VOLUME_SLOT,
+    BTN_RADIUS, COL_N, EMU_HOLD_SLOT, EMU_LOAD_LABEL, EMU_LOAD_SLOT,
+    EMU_SAVE_LABEL, EMU_SELECT_SLOT, EMU_START_SLOT, EMU_VOLUME_LABELS,
+    EMU_VOLUME_SLOT,
 };
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use crate::prelude::*;
@@ -100,11 +101,16 @@ fn emu_right_label(s: i32) -> Option<&'static str> {
 /// begins and advanced by each tap on the left-column volume button.
 static EMU_VOLUME_STATE: AtomicU8 = AtomicU8::new(0);
 
-/// Left-column label while the emulator owns the glass: the third button down
-/// shows the volume label, the two above it keep their ABCD labels. All three
-/// clear while the Hold button is down.
+/// Left-column label while the emulator owns the glass: the second button
+/// down is `LOAD` normally and switches to `SAVE` while the Hold button is
+/// down; the third shows the volume label; the others keep their ABCD labels
+/// except while Hold is down, when they clear.
 fn emu_left_label(s: i32) -> &'static str {
-    if EMU_HOLD_DOWN.load(Ordering::Relaxed) {
+    let held = EMU_HOLD_DOWN.load(Ordering::Relaxed);
+    if s == EMU_LOAD_SLOT {
+        return if held { EMU_SAVE_LABEL } else { EMU_LOAD_LABEL };
+    }
+    if held {
         return "";
     }
     if s == EMU_VOLUME_SLOT {

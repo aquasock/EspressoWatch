@@ -162,6 +162,15 @@ pub fn emu_hold_hit(x: i32, y: i32) -> bool {
     y >= g0 && y <= g1
 }
 
+/// The left-column slot repurposed as the emulator Load/Save button: the
+/// second button down (0-based slot 1).
+pub const EMU_LOAD_SLOT: i32 = 1;
+
+/// Labels shown on the emulator Load/Save button: `LOAD` normally, `SAVE`
+/// while the Hold button is down.
+pub const EMU_LOAD_LABEL: &str = "LOAD";
+pub const EMU_SAVE_LABEL: &str = "SAVE";
+
 /// The left-column slot repurposed as the emulator volume button: the third
 /// button down (0-based slot 2).
 pub const EMU_VOLUME_SLOT: i32 = 2;
