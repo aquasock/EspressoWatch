@@ -488,23 +488,13 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
 
     let start = uptime_ms();
     let sent_before = fb.send_stats();
-    let mut last = sent_before;
     let mut frames: u32 = 0;
     let mut submitted: u32 = 0;
-    // Frames in which the game rendered nothing, so the picture stays.
-    let mut unchanged: u32 = 0;
-    // Frames that were not ready by the end of their slot.
-    let mut late: u32 = 0;
-    let mut emu_us: u32 = 0;
-    let mut emu_max: u32 = 0;
-    let mut wait_us: u32 = 0;
     let mut due = cycles().wrapping_add(FRAME_CYCLES);
 
     loop {
         gb.set_pad(poll_touch(touch_fd));
-        let t0 = cycles();
         gb.run_frame(true);
-        let t1 = cycles();
         if gb.finish_frame(&spare) {
             if !fb.submit(gb.frame(), x0, y0) {
                 out("gbc: frame sender refused a frame\n");
@@ -512,10 +502,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             }
             gb.swap_frame(&mut spare);
             submitted += 1;
-        } else {
-            unchanged += 1;
         }
-        let t2 = cycles();
         frames += 1;
         if snd_ok {
             let samples = gb.audio_samples();
@@ -526,24 +513,6 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             gb.clear_audio();
         }
 
-        let emu = t1.wrapping_sub(t0) / CYCLES_PER_US;
-        emu_us = emu_us.wrapping_add(emu);
-        emu_max = emu_max.max(emu);
-        wait_us = wait_us.wrapping_add(t2.wrapping_sub(t1) / CYCLES_PER_US);
-
-        if frames % 120 == 0 {
-            let now = fb.send_stats();
-            out_line("gbc: f=", frames, " emu_us=", emu_us, "");
-            out_line(" emu_max=", emu_max, " wait_us=", wait_us, "\n");
-            out_line("gbc: sent=", now.sent.wrapping_sub(last.sent),
-                " send_us=", now.send_us.wrapping_sub(last.send_us), "");
-            out_line(" late=", late, " unchanged=", unchanged, "\n");
-            last = now;
-            emu_us = 0;
-            emu_max = 0;
-            wait_us = 0;
-        }
-
         if max_frames != 0 && frames >= max_frames {
             break;
         }
@@ -552,9 +521,6 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         // more than is left, and this process has its core to itself, so it waits
         // on the cycle counter.
         let left = due.wrapping_sub(cycles()) as i32 / CYCLES_PER_US as i32;
-        if left < 0 {
-            late += 1;
-        }
         if left < -RESYNC_US {
             due = cycles();
         }
@@ -585,9 +551,6 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     }
     let elapsed = uptime_ms().saturating_sub(start);
     out_line("gbc: done ", frames, " frames in ", elapsed as u32, " ms\n");
-    out_line("gbc: submitted ", submitted, ", shown ", end.sent.wrapping_sub(sent_before.sent), "");
-    out_line(", failed ", end.failed.wrapping_sub(sent_before.failed), ", unchanged ", unchanged, "");
-    out_line(", late ", late, ", longest send ", end.send_max_us, "");
-    out_line(" us, longest wake ", end.wake_max_us, " us, dropped ", submitted.saturating_sub(end.sent.wrapping_sub(sent_before.sent)), "\n");
+    let _ = end;
     0
 }

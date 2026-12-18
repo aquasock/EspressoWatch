@@ -2411,3 +2411,33 @@ No work remains for this cycle.
 - User Test: PASS
 
 ---
+
+## 71 COMMIT Unreleased 2026-12-17T20:27:03-07:00
+
+#### Coming From:
+
+Unreleased f7a4b6c
+
+#### Purpose:
+
+Stop `gbc` from dumping diagnostic timing and frame statistics to the console on exit.
+
+#### Outcome:
+
+`userland/apps/src/bin/gbc.rs` removes the every-120-frame progress block (`gbc: f=`, `emu_us`, `emu_max`, `wait_us`, `sent=`, `send_us=`, `late=`, `unchanged=`), the per-frame `late` counter, and the detailed post-run summary lines (submitted, shown, failed, unchanged, late, longest send, longest wake, dropped); it now prints only the startup lines and a single `gbc: done N frames in T ms` line, and keeps `unchanged`/`late`/`emu_us` accounting out of the hot loop. The host suite passed 690 of 690 tests with one skip, the release build passed, and image `/tmp/eswatch_gbclog.bin` (sha256 `6a34c6129c837923e556b40bca6f9d71e25c2b62395c352c327b6e555612c151`) flashed at `0x20000` ran the emulator with no periodic console output and the operator started and exited it with Pusher A and passed the cycle. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seventy-one of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle.
+
+#### Files Modified:
+
+- userland/apps/src/bin/gbc.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
