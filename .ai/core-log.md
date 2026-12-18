@@ -2582,3 +2582,42 @@ No work remains for this cycle; the OPT button has no action yet.
 - User Test: PASS
 
 ---
+
+## 76 COMMIT Unreleased 2026-12-17T23:09:46-07:00
+
+#### Coming From:
+
+Unreleased 96ec156
+
+#### Purpose:
+
+Make the emulator's LOAD/SAVE margin button save and load a single savestate slot.
+
+#### Outcome:
+
+`vendor/gnuboy/src/state.rs` now serializes the live cartridge mapper state, CPU registers, IO registers, WRAM, VRAM and cartridge SRAM, OAM/palettes/LCD state, APU channels and the MBC3 RTC into a versioned `EGBS` snapshot with `save_state()` and `load_state()`, leaving the ROM and frame buffers out and rejecting malformed, truncated or foreign-cartridge snapshots (checked by ROM length and header name); the load rebuilds the memory map and clears the cached palette, and `vendor/gnuboy/src/lib.rs` declares the module. `kernel/src/drivers/wifi.rs` adds a pending save-state command (1 load, 2 save) cleared on emulator enter/leave and read once through a new `WLAN_EMU_STATE` (7) ioctl on `/dev/wlan0`, root only; `kernel/src/drivers/margins_geom.rs` adds `emu_state_hit` for the left column's second button, and `kernel/src/drivers/touch.rs` queues SAVE when that button is tapped while Hold is down and LOAD otherwise, with a haptic tap. `userland/apps/src/bin/gbc.rs` polls `WLAN_EMU_STATE` between frames, writes `/mnt/sd/saves/gbc/<rom stem>.state` through the shared `.tmp` + rename path, loads it back and re-anchors the cartridge RTC to the loaded time. The serialization helpers were outlined to shrink `gbc` text after the savestate code initially overflowed the 44 KB ITEXT slot by 1807 bytes; the final binary is 49115 B text and 4200 B data. `tools/tests/gnuboy_host/main.rs` and `tools/tests/gnuboy_core_tests.py` add the `savestate` case (snapshot/run/restore equality, game continuation after load, rejection of truncated, mis-magiced and foreign-cartridge snapshots), and `tools/tests/margin_host/main.rs` checks `emu_state_hit` on the LOAD/SAVE face only; the full host suite passed 693 of 693 tests with one skip and the release build passed. Image `/tmp/eswatch_state.bin` (sha256 `a26e1dba8b4e5e9fc98801c73e695e717c639141f5db78bf06ded3b287ece58c`) was flashed at `0x20000`, the watch rebooted and ran `gbc /mnt/sd/zelda_dx.gbc 60` cleanly, and the operator tested save and load on the glass and reported pass. README was updated; the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seventy-six of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle; the one dedicated savestate slot is the whole state feature.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/margins_geom.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/drivers/wifi.rs
+- tools/tests/gnuboy_core_tests.py
+- tools/tests/gnuboy_host/main.rs
+- tools/tests/margin_host/main.rs
+- userland/apps/src/bin/gbc.rs
+- vendor/gnuboy/src/lib.rs
+- vendor/gnuboy/src/state.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

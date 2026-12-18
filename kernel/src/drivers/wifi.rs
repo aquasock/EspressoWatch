@@ -144,6 +144,11 @@ static EMU_OWNER: AtomicU32 = AtomicU32::new(0);
 /// Cooperative stop request from Pusher A, consumed by the emulator through
 /// `WLAN_EMU_STOP` so it can save and exit cleanly instead of being killed.
 static EMU_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Pending emulator save-state action from the margin LOAD/SAVE button:
+/// 0 none, 1 load, 2 save. Consumed by the emulator via `WLAN_EMU_STATE`.
+static EMU_STATE_CMD: AtomicU8 = AtomicU8::new(0);
+pub const EMU_STATE_LOAD: u8 = 1;
+pub const EMU_STATE_SAVE: u8 = 2;
 
 pub fn emu_mode() -> bool {
     EMU_MODE.load(Ordering::Relaxed)
@@ -164,6 +169,16 @@ pub fn take_emu_stop() -> bool {
     EMU_STOP_REQUESTED.swap(false, Ordering::AcqRel)
 }
 
+/// Queues a save-state action for the emulator: 1 load, 2 save.
+pub fn request_emu_state(cmd: u8) {
+    EMU_STATE_CMD.store(cmd, Ordering::Release);
+}
+
+/// Returns the pending save-state action once, clearing it; 0 when none.
+pub fn take_emu_state() -> u8 {
+    EMU_STATE_CMD.swap(0, Ordering::AcqRel)
+}
+
 /// Parks the network side for the calling process. Idempotent for its owner.
 pub fn enter_emu_mode() -> KResult<()> {
     let pid = crate::scheduler::process::get_current_pid()
@@ -177,6 +192,7 @@ pub fn enter_emu_mode() -> KResult<()> {
     EMU_MODE.store(true, Ordering::Release);
     if !was {
         EMU_STOP_REQUESTED.store(false, Ordering::Release);
+        EMU_STATE_CMD.store(0, Ordering::Release);
         let _ = crate::drivers::margins::hide_for_emu();
         let _ = crate::drivers::margins::paint_emu_right();
         crate::drivers::margins::reset_emu_left();
@@ -193,6 +209,7 @@ pub fn leave_emu_mode() -> KResult<()> {
         EMU_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
         EMU_STOP_REQUESTED.store(false, Ordering::Release);
+        EMU_STATE_CMD.store(0, Ordering::Release);
         let _ = crate::drivers::margins::paint();
         crate::drivers::panelterm::request_redraw();
     }
@@ -236,6 +253,9 @@ pub const WLAN_EMU_MODE: u32 = 5;
 /// Cooperative stop request set by Pusher A; reading it returns 1 once when
 /// the emulator should exit, 0 otherwise. Root only.
 pub const WLAN_EMU_STOP: u32 = 6;
+/// Pending save-state action from the emulator LOAD/SAVE button: reading it
+/// returns 0 for none, 1 for load, 2 for save, once. Root only.
+pub const WLAN_EMU_STATE: u32 = 7;
 
 /// Límites de campo (D-2), impuestos aquí en el kernel: SSID ≤ 32 (802.11), pass WPA ≤ 64.
 const WLAN_SSID_MAX: usize = 32;
@@ -336,6 +356,12 @@ impl crate::vfs::devfs::Device for WlanDevice {
                     return Err(KError::PermissionDenied);
                 }
                 Ok(take_emu_stop() as usize)
+            }
+            WLAN_EMU_STATE => {
+                if crate::scheduler::process::caller_creds().0 != 0 {
+                    return Err(KError::PermissionDenied);
+                }
+                Ok(take_emu_state() as usize)
             }
             _ => Err(KError::InvalidArgument),
         }

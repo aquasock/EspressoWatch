@@ -30,6 +30,9 @@ const FBIO_SEND_STATS: u32 = 0x460B;
 const EBUSY: isize = 16;
 const WLAN_EMU_MODE: u32 = 5;
 const WLAN_EMU_STOP: u32 = 6;
+const WLAN_EMU_STATE: u32 = 7;
+const EMU_STATE_LOAD: usize = 1;
+const EMU_STATE_SAVE: usize = 2;
 
 /// Battery-save directory on the SD card, matching TinyDesk's layout
 /// (`<sd root>/saves/gbc`, the SD card mounted at `/mnt/sd` here).
@@ -472,18 +475,15 @@ fn decode_rtc(b: &[u8]) -> Option<(RtcState, u32)> {
     Some((st, saved_wall))
 }
 
-/// Writes `data` to `<dir>/<stem><ext>` through a `.tmp` file and a rename.
+/// Writes `data` to `path[..plen]` through a `.tmp` file and a rename.
 /// FAT32's rename refuses an existing target, so the old file is unlinked and
 /// the rename retried.
-fn write_save_atomic(
-    save_path: &mut [u8; SAVE_PATH_MAX],
-    save_len: usize,
-    ext: &[u8; 4],
-    data: &[u8],
-) -> bool {
-    save_path[save_len - 4..save_len].copy_from_slice(ext);
-    save_path[save_len..save_len + 4].copy_from_slice(b".tmp");
-    let tp = unsafe { core::str::from_utf8_unchecked(&save_path[..save_len + 4]) };
+fn write_file_atomic(path: &mut [u8; SAVE_PATH_MAX], plen: usize, data: &[u8]) -> bool {
+    if plen + 4 > SAVE_PATH_MAX {
+        return false;
+    }
+    path[plen..plen + 4].copy_from_slice(b".tmp");
+    let tp = unsafe { core::str::from_utf8_unchecked(&path[..plen + 4]) };
     let fd = open(tp, O_WRONLY | O_CREATE | O_TRUNC);
     if fd < 0 {
         return false;
@@ -499,7 +499,7 @@ fn write_save_atomic(
         off += w as usize;
     }
     close(fd as i32);
-    let fp = unsafe { core::str::from_utf8_unchecked(&save_path[..save_len]) };
+    let fp = unsafe { core::str::from_utf8_unchecked(&path[..plen]) };
     let mut saved = ok && rename(tp, fp) == 0;
     if ok && !saved {
         let _ = unlink(fp);
@@ -509,6 +509,17 @@ fn write_save_atomic(
         let _ = unlink(tp);
     }
     saved
+}
+
+/// Writes `data` to `<dir>/<stem><ext>` through a `.tmp` file and a rename.
+fn write_save_atomic(
+    save_path: &mut [u8; SAVE_PATH_MAX],
+    save_len: usize,
+    ext: &[u8; 4],
+    data: &[u8],
+) -> bool {
+    save_path[save_len - 4..save_len].copy_from_slice(ext);
+    write_file_atomic(save_path, save_len, data)
 }
 
 fn load_rtc_file(save_path: &mut [u8; SAVE_PATH_MAX], save_len: usize) -> Option<(RtcState, u32)> {
@@ -542,6 +553,36 @@ fn save_rtc_file(
 ) -> bool {
     let b = encode_rtc(st, saved_wall);
     write_save_atomic(save_path, save_len, b".rtc", &b)
+}
+
+fn load_state_file(path: &[u8]) -> Option<Vec<u8>> {
+    let p = unsafe { core::str::from_utf8_unchecked(path) };
+    let fd = open(p, O_RDONLY);
+    if fd < 0 {
+        return None;
+    }
+    let end = seek(fd as i32, 0, 2);
+    if end < 0 || end as usize > 256 * 1024 {
+        close(fd as i32);
+        return None;
+    }
+    let size = end as usize;
+    if seek(fd as i32, 0, 0) < 0 {
+        close(fd as i32);
+        return None;
+    }
+    let mut data = vec![0u8; size];
+    let mut off = 0usize;
+    while off < size {
+        let n = read(fd as i32, &mut data[off..]);
+        if n <= 0 {
+            close(fd as i32);
+            return None;
+        }
+        off += n as usize;
+    }
+    close(fd as i32);
+    Some(data)
 }
 
 fn load_file(path: &str) -> Result<Vec<u8>, ()> {
@@ -632,12 +673,14 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // Battery-save path: <SAVE_DIR>/<rom stem>.sav, TinyDesk's layout.
     let mut save_path = [0u8; SAVE_PATH_MAX];
     let mut save_len = 0usize;
+    let mut state_path = [0u8; SAVE_PATH_MAX];
+    let mut state_len = 0usize;
     {
         let (sb, se) = save_stem_range(path);
         let bytes = path.as_bytes();
         let dir = SAVE_DIR.as_bytes();
         let stem = &bytes[sb..se];
-        if dir.len() + 1 + stem.len() + 4 <= SAVE_PATH_MAX {
+        if dir.len() + 1 + stem.len() + 10 <= SAVE_PATH_MAX {
             save_path[..dir.len()].copy_from_slice(dir);
             let mut n = dir.len();
             save_path[n] = b'/';
@@ -646,6 +689,9 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             n += stem.len();
             save_path[n..n + 4].copy_from_slice(b".sav");
             save_len = n + 4;
+            state_path[..n].copy_from_slice(&save_path[..n]);
+            state_path[n..n + 6].copy_from_slice(b".state");
+            state_len = n + 6;
         }
     }
     if gb.has_battery() && save_len != 0 {
@@ -788,6 +834,43 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
                         gb.set_rtc_state(st);
                     }
                 }
+            }
+        }
+        // The margin LOAD/SAVE button queues one action at a time on
+        // /dev/wlan0: 1 load, 2 save. Save snapshots the live emulator state;
+        // load restores it and re-anchors the cartridge RTC to the loaded time.
+        let state_cmd = if emu_fd >= 0 {
+            ioctl(emu_fd, WLAN_EMU_STATE, 0)
+        } else {
+            0
+        };
+        if state_cmd == EMU_STATE_LOAD as isize && state_len != 0 {
+            if let Some(data) = load_state_file(&state_path[..state_len]) {
+                if gb.load_state(&data) {
+                    if has_rtc {
+                        let now = wall_now();
+                        rtc_base = gb.rtc_state();
+                        rtc_base_wall = now.unwrap_or(0);
+                        rtc_wall = now.is_some();
+                        gb.clear_rtc_dirty();
+                        rtc_active = true;
+                    }
+                    gb.clear_audio();
+                    out("gbc: state loaded\n");
+                } else {
+                    out("gbc: state rejected\n");
+                }
+            } else {
+                out("gbc: no state\n");
+            }
+        } else if state_cmd == EMU_STATE_SAVE as isize && state_len != 0 {
+            let _ = mkdir(&SAVE_DIR[..13]);
+            let _ = mkdir(SAVE_DIR);
+            let data = gb.save_state();
+            if write_file_atomic(&mut state_path, state_len, &data) {
+                out("gbc: state saved\n");
+            } else {
+                out("gbc: state save failed\n");
             }
         }
         gb.set_pad(poll_touch(touch_fd));

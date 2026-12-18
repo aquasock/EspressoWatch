@@ -72,6 +72,9 @@ class TestGnuboyCore(unittest.TestCase):
     def test_rtc(self):
         self.run_case("rtc")
 
+    def test_savestate(self):
+        self.run_case("savestate")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -796,6 +796,95 @@ fn rtc() -> u32 {
     failed
 }
 
+/// One-slot savestate: snapshot, run on, restore and get the same state back;
+/// malformed or foreign snapshots are refused without changing anything.
+fn savestate() -> u32 {
+    let mut failed = 0;
+    let code = [
+        0x3E, 0x0A, 0xEA, 0x00, 0x00, // LD A,0x0A; LD (0x0000),A
+        0x3E, 0x42, 0xEA, 0x00, 0xA0, // LD A,0x42; LD (0xA000),A
+        0xFA, 0x00, 0xA0, // LD A,(0xA000)
+        0x3C, // INC A
+        0xEA, 0x01, 0xA0, // LD (0xA001),A
+        0xFA, 0x01, 0xC0, // LD A,(0xC001)
+        0x3C, // INC A
+        0xEA, 0x01, 0xC0, // LD (0xC001),A
+        0x18, 0xF4, // JR back to the SRAM read
+    ];
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x147] = 0x03; // MBC1, RAM, battery
+    rom[0x149] = 0x02; // 8 KiB
+    rom[0x150..0x150 + code.len()].copy_from_slice(&code);
+
+    let mut gb = boot(rom.clone());
+    for _ in 0..5 {
+        gb.run_frame(false);
+    }
+    let a = gb.save_state();
+    if a.len() < 40 * 1024 {
+        eprintln!("state unexpectedly small: {} bytes", a.len());
+        failed += 1;
+    }
+    let a_sram = gb.sram().to_vec();
+    for _ in 0..30 {
+        gb.run_frame(false);
+    }
+    let mid = gb.save_state();
+    if mid == a || gb.sram() == &a_sram[..] {
+        eprintln!("state did not advance between snapshots");
+        failed += 1;
+    }
+    if !gb.load_state(&a) {
+        eprintln!("load_state refused its own snapshot");
+        failed += 1;
+    }
+    let b = gb.save_state();
+    if a != b {
+        eprintln!("state after load differs from snapshot (len {} vs {})", a.len(), b.len());
+        failed += 1;
+    }
+    if gb.sram() != &a_sram[..] {
+        eprintln!("SRAM after load differs from snapshot");
+        failed += 1;
+    }
+    // A game step after the load works from the restored state.
+    let before = gb.sram().to_vec();
+    for _ in 0..3 {
+        gb.run_frame(false);
+    }
+    if gb.sram() == &before[..] {
+        eprintln!("game did not continue after load");
+        failed += 1;
+    }
+
+    // Truncated, mis-magiced and foreign states are refused, leaving the
+    // current state untouched.
+    let keep = gb.save_state();
+    if gb.load_state(&a[..a.len() - 1]) {
+        eprintln!("truncated state accepted");
+        failed += 1;
+    }
+    let mut bad = a.clone();
+    bad[0] = b'X';
+    if gb.load_state(&bad) {
+        eprintln!("bad-magic state accepted");
+        failed += 1;
+    }
+    let mut other = rom.clone();
+    other[0x134] = b'Z';
+    let mut gb2 = boot(other);
+    if gb2.load_state(&a) {
+        eprintln!("state from another cartridge accepted");
+        failed += 1;
+    }
+    if gb.save_state() != keep {
+        eprintln!("rejected loads changed the live state");
+        failed += 1;
+    }
+    failed
+}
+
 fn main() {
     let which = std::env::args().nth(1).unwrap_or_default();
     match which.as_str() {
@@ -805,6 +894,7 @@ fn main() {
         "audio" => std::process::exit((audio() != 0) as i32),
         "battery_sram" => std::process::exit((battery_sram() != 0) as i32),
         "rtc" => std::process::exit((rtc() != 0) as i32),
+        "savestate" => std::process::exit((savestate() != 0) as i32),
         _ => {}
     }
     let mut failed = 0;

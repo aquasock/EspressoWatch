@@ -332,6 +332,23 @@ fn case_emu_hold() {
     assert_eq!(EMU_LOAD_LABEL, "LOAD");
     assert_eq!(EMU_SAVE_LABEL, "SAVE");
     assert_eq!(col_face_y(EMU_LOAD_SLOT), (127, 204));
+    let (l0, l1) = col_face_y(EMU_LOAD_SLOT);
+    for &(x, y) in &[
+        (LEFT_X0, l0),
+        (LEFT_X1, l1),
+        ((LEFT_X0 + LEFT_X1) / 2, (l0 + l1) / 2),
+    ] {
+        assert!(emu_state_hit(x, y), "load/save face at {x},{y}");
+    }
+    for s in 0..COL_N {
+        if s != EMU_LOAD_SLOT {
+            let (a, b) = col_face_y(s);
+            assert!(!emu_state_hit((LEFT_X0 + LEFT_X1) / 2, (a + b) / 2), "left slot {s}");
+        }
+    }
+    assert!(!emu_state_hit((RIGHT_X0 + RIGHT_X1) / 2, (l0 + l1) / 2), "right column");
+    assert!(!emu_state_hit(LEFT_X0, l0 - 1), "above load/save slot");
+    assert!(!emu_state_hit(LEFT_X0, l1 + 1), "separator after load/save slot");
     assert_eq!(EMU_VOLUME_SLOT, 2);
 }
 

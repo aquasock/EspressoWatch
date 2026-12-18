@@ -21,6 +21,7 @@ mod cpu;
 mod hw;
 mod lcd;
 mod sound;
+mod state;
 mod tables;
 
 pub const GB_WIDTH: usize = 160;

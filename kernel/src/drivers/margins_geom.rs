@@ -171,6 +171,16 @@ pub const EMU_LOAD_SLOT: i32 = 1;
 pub const EMU_LOAD_LABEL: &str = "LOAD";
 pub const EMU_SAVE_LABEL: &str = "SAVE";
 
+/// Whether a panel coordinate lands on the emulator Load/Save button face
+/// (left column, second button down).
+pub fn emu_state_hit(x: i32, y: i32) -> bool {
+    if x < LEFT_X0 || x > LEFT_X1 || y < COL_Y0 || y > COL_Y1 {
+        return false;
+    }
+    let (g0, g1) = col_face_y(EMU_LOAD_SLOT);
+    y >= g0 && y <= g1
+}
+
 /// The left-column slot repurposed as the emulator volume button: the third
 /// button down (0-based slot 2).
 pub const EMU_VOLUME_SLOT: i32 = 2;
