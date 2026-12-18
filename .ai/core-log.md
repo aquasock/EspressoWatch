@@ -2621,3 +2621,33 @@ No work remains for this cycle; the one dedicated savestate slot is the whole st
 - User Test: PASS
 
 ---
+
+## 77 COMMIT Unreleased 2026-12-17T23:29:39-07:00
+
+#### Coming From:
+
+Unreleased ec9f747
+
+#### Purpose:
+
+Take a verified full 16 MiB flash backup of the watch after the savestate cycle.
+
+#### Outcome:
+
+The full 16 MiB flash was read with `esptool --chip esp32s3 -p /dev/ttyACM0 -b 1500000 --before default_reset --after no_reset read_flash 0x0 0x1000000` into `backups/espressowatch-2026-12-17T2322.bin`, 16777216 bytes in 362.3 seconds at 370.4 kbit/s, sha256 `a05cfaf4b4ab0f363defffcb905586d62ae4135769ec582e91f8034841ed82ec`; the rate was the slow stub state seen before, roughly half the 743.2 kbit/s measured on another run. The app region at 0x20000 compared byte for byte with the last flashed image `/tmp/eswatch_state.bin` (2843520 bytes, sha256 `a26e1dba8b4e5e9fc98801c73e695e717c639141f5db78bf06ded3b287ece58c`), the partition table at 0x8000 began with the `aa50` magic, and `git check-ignore` confirmed the dump is excluded by the `backups/` rule. The board was hard-reset out of the bootloader afterwards and the serial console answered `echo ALIVE`. No firmware was built, deployed or tested in this diagnostic-only cycle, so Files Modified is None and the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seventy-seven of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, no Files Modified entries, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle; the verified backup is kept locally and untracked, and the watch is running the savestate image with the console up.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
