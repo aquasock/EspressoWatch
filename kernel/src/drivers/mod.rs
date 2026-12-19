@@ -30,6 +30,7 @@ pub mod netdiag;
 pub mod netinfo;
 pub mod ntp;
 pub mod panelterm;
+pub mod panel_sync_core;
 pub mod passwd;
 pub mod pcf85063a;
 pub mod power;

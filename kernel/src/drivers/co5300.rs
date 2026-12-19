@@ -38,7 +38,7 @@ use esp_hal::spi::DataMode;
 use esp_hal::time::RateExtU32;
 use esp_hal::Blocking;
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::arch::xtensa::sync::Mutex;
 
@@ -978,6 +978,265 @@ pub fn is_ready() -> bool {
 /// brightness spends more than the CPU does.
 pub fn set_brightness(level: u8) -> Result<(), esp_hal::spi::Error> {
     reg_write(0x51, &[level])
+}
+
+// ---- Tearing-effect synchronisation ----
+//
+// TEON (0x35) goes out with the init table, so the controller emits a pulse on
+// GPIO 6 every refresh. TEON M=0 holds the line high through the vertical
+// porch: the rising edge ends the last active line, and the falling edge
+// starts the next frame's first active line. A whole-frame write that starts
+// partway through the scan has some rows sent before the beam reaches them and
+// the rest after, which is the seam seen as a tear and, while a game fades its
+// palette, as flicker. Starting just after the rising edge puts the write
+// ahead of the beam for every row it touches: the beam needs about 1.9 ms to
+// reach the top of the game image at row 45, while the write front moves at
+// twice the scan rate. Starting up to that 1.9 ms boundary is still ahead of
+// the beam, so a caller that arrives slightly late is still in the window.
+//
+// The wait polls the pin and its edge latch instead of using an interrupt. A
+// rising-edge GPIO interrupt measured intervals of 7 to 40 ms here because its
+// delivery follows how long interrupts are masked on its core, and a timestamp
+// taken after that latency is not the edge. The edge latch is set by the
+// peripheral even with the CPU interrupt disabled, so a poller that arrives
+// after the narrow high pulse still sees that an edge occurred; the period
+// measured over several frames turns that into the edge's time.
+
+use crate::drivers::panel_sync_core;
+
+const TE_PIN: u8 = panel_sync_core::TE_PIN;
+const _: () = assert!(panel_sync_core::PANEL_H == PANEL_H as u32);
+const _: () = assert!(panel_sync_core::ORIGIN_Y == ORIGIN_Y as u32);
+
+static TE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static TE_PERIOD_US: AtomicU32 = AtomicU32::new(0);
+static TE_HIGH_US: AtomicU32 = AtomicU32::new(0);
+/// Estimated time of the most recent rising edge, in wrapping microseconds.
+/// Chosen on the early side when uncertain, so a phase derived from it is
+/// never smaller than the true one.
+static TE_REF_US: AtomicU32 = AtomicU32::new(0);
+/// Time of the last exactly observed rising edge, for period refinement.
+static TE_EXACT_US: AtomicU32 = AtomicU32::new(0);
+/// Phase after the edge at which the last accepted send started.
+static TE_LAST_PHASE_US: AtomicU32 = AtomicU32::new(0);
+
+fn now_us() -> u32 {
+    esp_hal::time::now().duration_since_epoch().to_micros() as u32
+}
+
+/// Waits for the edge latch to show a rising edge, returning the observation
+/// time, or `None` after `timeout_us`.
+fn wait_edge_latched(timeout_us: u32) -> Option<u32> {
+    let start = now_us();
+    loop {
+        crate::arch::xtensa::quiesce::poll();
+        if crate::drivers::gpio::edge_latched(TE_PIN) {
+            let t = now_us();
+            crate::drivers::gpio::clear_edge_latch(TE_PIN);
+            return Some(t);
+        }
+        if now_us().wrapping_sub(start) > timeout_us {
+            return None;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// Measures the TE waveform once and enables the frame-send gate. Called after
+/// the scheduler is up and before the frame sender starts.
+///
+/// Averages the period over eight rising edges so its error stays small over a
+/// run, and measures the high pulse after the first edge. Fails open: if the
+/// pin gives no valid pulse the frame path stays exactly as it was.
+pub fn init_te_sync() {
+    if TE_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    if crate::drivers::gpio::arm_edge_latch(TE_PIN, true).is_err() {
+        println!("[lcd] TE: GPIO {} could not be configured; frames unsynchronised", TE_PIN);
+        return;
+    }
+    const EDGES: u32 = 4;
+    let timeout_us = 50_000;
+    let mut first: Option<u32> = None;
+    let mut prev: u32 = 0;
+    let mut total: u32 = 0;
+    let mut counted: u32 = 0;
+    let mut high_us: u32 = 0;
+    for i in 0..=EDGES {
+        let t = match wait_edge_latched(timeout_us) {
+            Some(t) => t,
+            None => {
+                println!("[lcd] TE: no pulse on GPIO {}; frames unsynchronised", TE_PIN);
+                return;
+            }
+        };
+        if i == 0 {
+            first = Some(t);
+            // Measure the high pulse: poll the pin until it falls.
+            let start = now_us();
+            while crate::drivers::gpio::read(TE_PIN).unwrap_or(false) {
+                if now_us().wrapping_sub(start) > timeout_us {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+            high_us = now_us().wrapping_sub(t);
+        } else if i > 1 {
+            total = total.wrapping_add(t.wrapping_sub(prev));
+            counted += 1;
+        }
+        prev = t;
+    }
+    let _ = first;
+    let period = total / counted.max(1);
+    match panel_sync_core::classify(period, high_us) {
+        Some(t) => {
+            TE_PERIOD_US.store(t.period_us, Ordering::Relaxed);
+            TE_HIGH_US.store(t.high_us, Ordering::Relaxed);
+            TE_REF_US.store(prev, Ordering::Relaxed);
+            // No exact edge yet for the runtime path: the first wait observes one.
+            TE_EXACT_US.store(0, Ordering::Relaxed);
+            TE_ACTIVE.store(true, Ordering::Release);
+            println!(
+                "[lcd] TE sync on GPIO {}: period {} us ({} Hz), pulse {} us",
+                TE_PIN,
+                t.period_us,
+                1_000_000u32 / t.period_us.max(1),
+                t.high_us
+            );
+        }
+        None => println!(
+            "[lcd] TE: invalid pulse on GPIO {} (period {} us, high {} us); frames unsynchronised",
+            TE_PIN,
+            period,
+            high_us
+        ),
+    }
+}
+
+/// Whether the TE gate is active.
+pub fn te_active() -> bool {
+    TE_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Timestamp of the last estimated TE rising edge.
+pub fn te_ref_us() -> u32 {
+    TE_REF_US.load(Ordering::Acquire)
+}
+
+/// Records an exact rising edge at `now` and refines the period estimate.
+fn observe_te_edge(now: u32) {
+    let exact = TE_EXACT_US.swap(now, Ordering::AcqRel);
+    let period = TE_PERIOD_US.load(Ordering::Relaxed);
+    if exact != 0 && period != 0 {
+        let d = now.wrapping_sub(exact);
+        // An exact edge observed after several predicted cycles: divide the
+        // elapsed span by the nearest whole number of periods.
+        let k = (d + period / 2) / period;
+        if k >= 1 {
+            let per = d / k;
+            if per >= period * 3 / 4 && per <= period * 5 / 4 {
+                TE_PERIOD_US.store((period * 7 + per) / 8, Ordering::Relaxed);
+            }
+        }
+    }
+    TE_REF_US.store(now, Ordering::Release);
+}
+
+/// Blocks the calling task until the panel is at a point in its scan where a
+/// whole-frame write can begin without tearing, up to `timeout_ms`.
+///
+/// `top` and `height` are the image's panel rows (the same rectangle
+/// `stream_scaled` writes) and `write_us` its conservative write budget. Two
+/// start windows exist per panel frame. The first opens at the TE rising edge
+/// while the beam is still in the vertical porch and before it reaches the top
+/// of the image; a second opens once the beam has passed the image's bottom
+/// row, and a write started then finishes before the beam returns to the top
+/// of the image on the next frame. If the caller is already inside either
+/// window it starts at once; otherwise it waits, polling GPIO 6 directly, for
+/// the next window.
+///
+/// The edge time comes from watching the pin (or, between frames, from the
+/// last exact edge plus the refined period) rather than from a GPIO interrupt:
+/// the high pulse is 451 us wide and the interrupt's timestamp followed how
+/// long interrupts had been masked on its core, which measured 7 to 40 ms
+/// here. Polling runs on the frame-sender task's core and never blocks the
+/// client that submitted the frame. Returns false on timeout, and true at once
+/// when no TE pulse was measured at boot (fail open).
+pub fn wait_te_window(top: u32, height: u32, write_us: u32, timeout_ms: u64) -> bool {
+    if !TE_ACTIVE.load(Ordering::Acquire) {
+        return true;
+    }
+    let t = panel_sync_core::TeTiming {
+        period_us: TE_PERIOD_US.load(Ordering::Relaxed),
+        high_us: TE_HIGH_US.load(Ordering::Relaxed),
+    };
+    let w = panel_sync_core::windows(t, top, height, write_us);
+    let start = now_us();
+    let limit_us = timeout_ms.saturating_mul(1000).min(u32::MAX as u64) as u32;
+    let mut prev_level = crate::drivers::gpio::read(TE_PIN).unwrap_or(false);
+    let mut prev_t = start;
+    crate::drivers::gpio::clear_edge_latch(TE_PIN);
+
+    loop {
+        let now = now_us();
+        let level = crate::drivers::gpio::read(TE_PIN).unwrap_or(false);
+        let period = TE_PERIOD_US.load(Ordering::Relaxed).max(1);
+        // A rising edge seen while polling is exact.
+        if level && !prev_level {
+            observe_te_edge(now);
+            TE_LAST_PHASE_US.store(0, Ordering::Relaxed);
+            return true;
+        }
+        // The latch catches an edge that rose and fell while this task was
+        // delayed by an interrupt: it happened between `prev_t` and `now`, so
+        // use `prev_t` as the edge time, which overstates the phase and keeps
+        // the window check conservative.
+        if crate::drivers::gpio::edge_latched(TE_PIN) {
+            crate::drivers::gpio::clear_edge_latch(TE_PIN);
+            if !level {
+                observe_te_edge(prev_t);
+            }
+        }
+        prev_level = level;
+        prev_t = now;
+        // Inside the high porch pulse: the edge was at most high_us ago,
+        // which is inside the first window for any image below the porch.
+        if level && t.high_us <= w.w1_end {
+            TE_LAST_PHASE_US.store(t.high_us, Ordering::Relaxed);
+            return true;
+        }
+        let exact = TE_EXACT_US.load(Ordering::Acquire);
+        if exact != 0 {
+            let phase = now.wrapping_sub(exact) % period;
+            if phase <= w.w1_end
+                || (w.second_valid() && phase >= w.w2_start && phase <= w.w2_end)
+            {
+                TE_LAST_PHASE_US.store(phase, Ordering::Relaxed);
+                return true;
+            }
+        }
+        if now.wrapping_sub(start) > limit_us {
+            return false;
+        }
+        crate::arch::xtensa::quiesce::poll();
+        core::hint::spin_loop();
+    }
+}
+
+/// Phase after the last TE rising edge at which the last accepted send
+/// started, in microseconds (diagnostics).
+pub fn te_last_phase_us() -> u32 {
+    TE_LAST_PHASE_US.load(Ordering::Relaxed)
+}
+
+pub fn te_exact_us() -> u32 {
+    TE_EXACT_US.load(Ordering::Acquire)
+}
+
+pub fn te_period_us() -> u32 {
+    TE_PERIOD_US.load(Ordering::Relaxed)
 }
 
 /// Counts edges on the panel's tearing-effect line, which is the only signal a

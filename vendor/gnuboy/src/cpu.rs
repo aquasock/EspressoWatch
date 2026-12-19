@@ -273,19 +273,30 @@ impl Gnuboy {
             remaining >>= 1;
         }
         let mut count: i32 = 0;
+        // Hardware updates (timers, LCD, sound clock) run once per batch of
+        // cycles. A double-speed CPU executes twice the instructions in the
+        // same real-time slice, so its batch is larger and the bookkeeping
+        // does not double with the instruction rate.
+        let batch = if cpu.double_speed { 64 } else { 16 };
 
         loop {
-            let mut clen: i32;
+            let mut clen: i32 = 0;
             let mut execute = true;
 
             if cpu.halted {
-                clen = 1;
+                // Nothing but time passes while halted, so jump to the next
+                // hardware update instead of stepping one cycle at a time.
+                let mut step = batch - count;
+                if step > remaining {
+                    step = remaining;
+                }
+                if step < 1 {
+                    step = 1;
+                }
+                remaining -= step;
+                count += step;
                 execute = false;
-            } else {
-                clen = 0;
-            }
-
-            if execute && cpu.ime {
+            } else if cpu.irq_take {
                 let temp = self.ioregs[RI_IF] & cpu.ie;
                 if temp != 0 {
                     let (ibit, n) = if temp & IF_VBLANK != 0 {
@@ -303,6 +314,7 @@ impl Gnuboy {
                     cpu.halted = false;
                     cpu.ima = false;
                     cpu.ime = false;
+                    cpu.irq_take = false;
                     let pc = cpu.pc;
                     push(self, &mut cpu, pc);
                     self.ioregs[RI_IF] &= !ibit;
@@ -313,7 +325,6 @@ impl Gnuboy {
             }
 
             if execute {
-                cpu.ime = cpu.ima;
                 let op = fetch(self, &mut cpu);
                 clen = CYCLES_TABLE[op as usize] as i32;
 
@@ -462,72 +473,16 @@ impl Gnuboy {
                         cpu.sp = hl;
                     }
 
-                    // ALU A, r
-                    0x80..=0x87 => {
+                    // ALU A, r: the eight kinds are the top three bits.
+                    0x80..=0xBF => {
                         let n = get_r8(self, &mut cpu, op & 7);
-                        alu(&mut cpu, 0, n);
-                    }
-                    0x88..=0x8F => {
-                        let n = get_r8(self, &mut cpu, op & 7);
-                        alu(&mut cpu, 1, n);
-                    }
-                    0x90..=0x97 => {
-                        let n = get_r8(self, &mut cpu, op & 7);
-                        alu(&mut cpu, 2, n);
-                    }
-                    0x98..=0x9F => {
-                        let n = get_r8(self, &mut cpu, op & 7);
-                        alu(&mut cpu, 3, n);
-                    }
-                    0xA0..=0xA7 => {
-                        let n = get_r8(self, &mut cpu, op & 7);
-                        alu(&mut cpu, 4, n);
-                    }
-                    0xA8..=0xAF => {
-                        let n = get_r8(self, &mut cpu, op & 7);
-                        alu(&mut cpu, 5, n);
-                    }
-                    0xB0..=0xB7 => {
-                        let n = get_r8(self, &mut cpu, op & 7);
-                        alu(&mut cpu, 6, n);
-                    }
-                    0xB8..=0xBF => {
-                        let n = get_r8(self, &mut cpu, op & 7);
-                        alu(&mut cpu, 7, n);
+                        alu(&mut cpu, (op >> 3) & 7, n);
                     }
 
-                    // ALU A, imm
-                    0xC6 => {
+                    // ALU A, imm: same kinds, one opcode per kind.
+                    0xC6 | 0xCE | 0xD6 | 0xDE | 0xE6 | 0xEE | 0xF6 | 0xFE => {
                         let n = fetch(self, &mut cpu);
-                        alu(&mut cpu, 0, n);
-                    }
-                    0xCE => {
-                        let n = fetch(self, &mut cpu);
-                        alu(&mut cpu, 1, n);
-                    }
-                    0xD6 => {
-                        let n = fetch(self, &mut cpu);
-                        alu(&mut cpu, 2, n);
-                    }
-                    0xDE => {
-                        let n = fetch(self, &mut cpu);
-                        alu(&mut cpu, 3, n);
-                    }
-                    0xE6 => {
-                        let n = fetch(self, &mut cpu);
-                        alu(&mut cpu, 4, n);
-                    }
-                    0xEE => {
-                        let n = fetch(self, &mut cpu);
-                        alu(&mut cpu, 5, n);
-                    }
-                    0xF6 => {
-                        let n = fetch(self, &mut cpu);
-                        alu(&mut cpu, 6, n);
-                    }
-                    0xFE => {
-                        let n = fetch(self, &mut cpu);
-                        alu(&mut cpu, 7, n);
+                        alu(&mut cpu, (op >> 3) & 7, n);
                     }
 
                     // ADD HL, rr
@@ -755,6 +710,7 @@ impl Gnuboy {
                     0xD9 => {
                         cpu.ime = true;
                         cpu.ima = true;
+                        cpu.irq_take = (self.ioregs[RI_IF] & cpu.ie) != 0;
                         let pc = pop(self, &mut cpu);
                         cpu.pc = pc;
                     }
@@ -830,9 +786,12 @@ impl Gnuboy {
                         cpu.halted = false;
                         cpu.ima = false;
                         cpu.ime = false;
+                        cpu.irq_take = false;
                     }
                     0xFB => {
                         cpu.ima = true;
+                        cpu.ime = true;
+                        cpu.irq_take = (self.ioregs[RI_IF] & cpu.ie) != 0;
                     }
 
                     0x10 => {
@@ -855,7 +814,7 @@ impl Gnuboy {
             remaining -= clen;
             count += clen;
 
-            if count >= 8 || remaining <= 0 {
+            if count >= batch || remaining <= 0 {
                 timer_advance(self, &mut cpu, count);
                 serial_advance(self, &mut cpu, count);
                 let mut c = count;

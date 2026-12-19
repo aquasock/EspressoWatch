@@ -225,6 +225,9 @@ pub(crate) struct Cpu {
     pub ima: bool,
     pub halted: bool,
     pub double_speed: bool,
+    /// `ime && (ioregs[RI_IF] & ie) != 0`, kept current on every write to
+    /// IME, IE or IF so the per-instruction interrupt check is one flag.
+    pub irq_take: bool,
     pub pc: u16,
     pub sp: u16,
     pub timer: i32,
@@ -427,6 +430,7 @@ impl Gnuboy {
                 ima: false,
                 halted: false,
                 double_speed: false,
+                irq_take: false,
             },
             cart: Cart::new(),
             rom: Vec::new(),
@@ -684,6 +688,11 @@ impl Gnuboy {
 
     pub fn hwtype(&self) -> u8 {
         self.hwtype
+    }
+
+    /// Whether the CPU is in CGB double-speed mode (KEY1 bit 7).
+    pub fn double_speed(&self) -> bool {
+        self.cpu.double_speed
     }
 
     /// Kept for parity with the C API; it has no effect.

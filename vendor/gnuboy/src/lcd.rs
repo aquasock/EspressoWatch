@@ -33,15 +33,37 @@ unsafe fn tile_row(vram: *const u8, tile: i32, row: i32) -> (u8, u8, bool) {
 
 /// Turns four bits into four bytes of 0 or 1, the highest bit first.
 #[inline(always)]
-fn spread(nibble: u32) -> u32 {
+const fn spread(nibble: u32) -> u32 {
     (nibble.wrapping_mul(0x0804_0201) >> 3) & 0x0101_0101
 }
 
 /// As [`spread`], the lowest bit first: a horizontally flipped tile.
 #[inline(always)]
-fn spread_flipped(nibble: u32) -> u32 {
+const fn spread_flipped(nibble: u32) -> u32 {
     nibble.wrapping_mul(0x0020_4081) & 0x0101_0101
 }
+
+/// Spreads the two pixels' bit planes of every possible tile-row byte into
+/// two words of eight bytes of 0 or 1, the first word for the high nibble and
+/// the second for the low nibble (or the reverse for a horizontally flipped
+/// tile), replaced by a pair of 256-entry tables so drawing a tile is two
+/// loads instead of four multiplies.
+const fn build_spread(flipped: bool) -> [[u32; 2]; 256] {
+    let mut t = [[0u32; 2]; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let b = i as u32;
+        if flipped {
+            t[i] = [spread_flipped(b & 15), spread_flipped(b >> 4 & 15)];
+        } else {
+            t[i] = [spread(b >> 4 & 15), spread(b & 15)];
+        }
+        i += 1;
+    }
+    t
+}
+static SPREAD_PLAIN: [[u32; 2]; 256] = build_spread(false);
+static SPREAD_FLIP: [[u32; 2]; 256] = build_spread(true);
 
 /// Where a run of background or window tiles comes from.
 struct TileRun {
@@ -100,13 +122,12 @@ unsafe fn draw_tiles<const CGB: bool>(run: &TileRun, dest: *mut u8, count: usize
             }
             // Both bit planes; the address is always even.
             let bits = *(at as *const u16) as u32;
-            if CGB && attr & 0x20 != 0 {
-                w0 = spread_flipped(bits & 15) | spread_flipped(bits >> 8 & 15) << 1 | pal;
-                w1 = spread_flipped(bits >> 4 & 15) | spread_flipped(bits >> 12) << 1 | pal;
-            } else {
-                w0 = spread(bits >> 4 & 15) | spread(bits >> 12) << 1 | pal;
-                w1 = spread(bits & 15) | spread(bits >> 8 & 15) << 1 | pal;
-            }
+            let flip = CGB && attr & 0x20 != 0;
+            let t = if flip { &SPREAD_FLIP } else { &SPREAD_PLAIN };
+            let p0 = &t[(bits & 0xFF) as usize];
+            let p1 = &t[(bits >> 8 & 0xFF) as usize];
+            w0 = p0[0] | p1[0] << 1 | pal;
+            w1 = p0[1] | p1[1] << 1 | pal;
         }
 
         if shift == 0 {
@@ -190,6 +211,7 @@ unsafe fn priused(row: *const u8) -> bool {
     false
 }
 
+#[inline(never)]
 unsafe fn bg_scan_pri(
     vram1: *const u8,
     pri: *mut u8,
@@ -231,6 +253,7 @@ unsafe fn bg_scan_pri(
     fill_bytes(dest, *row.add((i & 31) as usize) & 128, cnt);
 }
 
+#[inline(never)]
 unsafe fn wnd_scan_pri(
     vram1: *const u8,
     pri: *mut u8,
@@ -260,6 +283,7 @@ unsafe fn wnd_scan_pri(
     fill_bytes(dest, *row.add(i as usize) & 128, cnt);
 }
 
+#[inline(never)]
 unsafe fn spr_enum(
     oam: *const u8,
     cgb: bool,
@@ -343,6 +367,7 @@ unsafe fn spr_enum(
     ns
 }
 
+#[inline(never)]
 unsafe fn spr_scan(
     vs: *const Vs,
     ns: usize,

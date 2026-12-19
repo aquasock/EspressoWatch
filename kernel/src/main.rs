@@ -754,6 +754,7 @@ fn main() -> ! {
     }
 
     if drivers::co5300::is_ready() {
+        drivers::co5300::init_te_sync();
         match drivers::frame_sender::start() {
             Ok(tid) => println!("[kernel] task 'framesend' created (tid={})", tid),
             Err(e) => println!("[kernel] warning: could not create framesend: {:?}", e),

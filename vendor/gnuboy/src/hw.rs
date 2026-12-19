@@ -15,6 +15,7 @@ pub(crate) fn hw_interrupt_fields(
     } else if (*ilines & i) == 0 {
         *ilines |= i;
         ioregs[RI_IF] |= i;
+        cpu.irq_take = cpu.ime && (ioregs[RI_IF] & cpu.ie) != 0;
         if (cpu.ie & i) != 0 {
             cpu.halted = false;
         }
@@ -253,6 +254,7 @@ impl Gnuboy {
 
         self.ioregs = [0; 256];
         self.cpu.ie = 0;
+        self.cpu.irq_take = false;
         self.ioregs[RI_P1] = 0xFF;
         self.ioregs[RI_LCDC] = 0x91;
         self.ioregs[RI_BGP] = 0xFC;
@@ -508,7 +510,10 @@ impl Gnuboy {
                         }
                         RI_DIV => self.ioregs[r] = 0,
                         RI_TIMA | RI_TMA | RI_TAC => self.ioregs[r] = b,
-                        RI_IF => self.ioregs[r] = b & 0x1F,
+                        RI_IF => {
+                            self.ioregs[r] = b & 0x1F;
+                            cpu.irq_take = cpu.ime && (self.ioregs[r] & cpu.ie) != 0;
+                        }
                         RI_LCDC => self.lcd_lcdc_change(cpu, b),
                         RI_STAT => {
                             self.ioregs[r] =
@@ -545,6 +550,7 @@ impl Gnuboy {
                             let v = b & 0x1F;
                             self.ioregs[r] = v;
                             cpu.ie = v;
+                            cpu.irq_take = cpu.ime && (self.ioregs[RI_IF] & v) != 0;
                         }
                         _ => {
                             if !self.is_cgb() {

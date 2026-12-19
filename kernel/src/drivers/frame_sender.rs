@@ -13,8 +13,10 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::arch::xtensa::sync::Mutex;
 use crate::drivers::co5300::{self, Scaled};
+use crate::drivers::panel_sync_core;
 use crate::prelude::*;
 use crate::scheduler;
+use esp_println::println;
 
 /// Above `set_task_priority`'s ceiling of 40, so no other task on this core can
 /// run while a frame is on the bus. `co5300::send_scaled` depends on it.
@@ -46,7 +48,13 @@ static SENT: AtomicU32 = AtomicU32::new(0);
 static FAILED: AtomicU32 = AtomicU32::new(0);
 static SEND_US: AtomicU32 = AtomicU32::new(0);
 static WAKE_MAX_US: AtomicU32 = AtomicU32::new(0);
+static WAKE_SUM_US: AtomicU32 = AtomicU32::new(0);
 static SEND_MAX_US: AtomicU32 = AtomicU32::new(0);
+/// Frame sends that timed out waiting for a panel start window and went out
+/// anyway (the TE line went quiet or the timeout was hit).
+static TE_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
+/// Longest phase after a TE rising edge at which a send started.
+static TE_START_MAX_US: AtomicU32 = AtomicU32::new(0);
 
 /// Counters since boot, returned by `FBIO_SEND_STATS`.
 #[repr(C)]
@@ -62,6 +70,12 @@ pub struct SendStats {
     pub send_max_us: u32,
     /// Longest wait between hand-over and the first byte.
     pub wake_max_us: u32,
+    /// Sum of hand-over to first-byte waits, for an average.
+    pub wake_sum_us: u32,
+    /// Frame sends that timed out waiting for a panel start window.
+    pub te_timeouts: u32,
+    /// Longest phase after a panel TE edge at which a send started.
+    pub te_start_max_us: u32,
 }
 
 pub fn stats() -> SendStats {
@@ -71,6 +85,9 @@ pub fn stats() -> SendStats {
         send_us: SEND_US.load(Ordering::Relaxed),
         send_max_us: SEND_MAX_US.load(Ordering::Relaxed),
         wake_max_us: WAKE_MAX_US.load(Ordering::Relaxed),
+        wake_sum_us: WAKE_SUM_US.load(Ordering::Relaxed),
+        te_timeouts: TE_TIMEOUTS.load(Ordering::Relaxed),
+        te_start_max_us: TE_START_MAX_US.load(Ordering::Relaxed),
     }
 }
 
@@ -157,12 +174,42 @@ fn task(_arg: usize) {
         let begin = esp_hal::time::now();
         let woke = (begin - job.submitted).to_micros() as u32;
         WAKE_MAX_US.fetch_max(woke, Ordering::Relaxed);
+        WAKE_SUM_US.fetch_add(woke, Ordering::Relaxed);
+
+        // Wait for the panel's own scan to be at a point where this whole
+        // frame can be written ahead of the beam. The client is not blocked:
+        // it keeps emulating into the other buffer, and the longest wait here
+        // plus the write still fits inside one Game Boy frame, so the buffer
+        // is always free again before the client needs it.  Runs on core 0 at
+        // this task's priority and polls GPIO 6 directly, so the start time is
+        // exact and never depends on interrupt latency.
+        if co5300::te_active() {
+            let img = &job.img;
+            let w_px = (img.sw * img.scale) as u32;
+            let h_px = (img.sh * img.scale) as u32;
+            let top = co5300::ORIGIN_Y as u32 + img.y as u32;
+            let write_us = panel_sync_core::write_budget_us(w_px, h_px);
+            if !co5300::wait_te_window(top, h_px, write_us, panel_sync_core::WAIT_TIMEOUT_MS) {
+                let n = TE_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+                if n < 5 {
+                    println!(
+                        "[lcd] te_timeout {} active {} exact {} period {}",
+                        n,
+                        co5300::te_active() as u8,
+                        co5300::te_exact_us(),
+                        co5300::te_period_us()
+                    );
+                }
+            }
+            TE_START_MAX_US.fetch_max(co5300::te_last_phase_us(), Ordering::Relaxed);
+        }
 
         // SAFETY: `submit`'s caller validated the buffer, and `release` keeps it
         // alive until `sending` is cleared below.
+        let send_begin = esp_hal::time::now();
         let result = unsafe { co5300::send_scaled(&job.img) };
 
-        let took = (esp_hal::time::now() - begin).to_micros() as u32;
+        let took = (esp_hal::time::now() - send_begin).to_micros() as u32;
         SEND_US.fetch_add(took, Ordering::Relaxed);
         SEND_MAX_US.fetch_max(took, Ordering::Relaxed);
         match result {

@@ -73,7 +73,7 @@ const APB_CLK_HZ: u32 = 80_000_000;
 /// the panel owns the backlight today; moving the backlight to LEDC means the
 /// panel stops claiming it first, not that PWM starts ignoring the table.
 ///
-/// Pins deliberately absent -- 2, 3, 6, 7, 8, 9, 10 and 11 -- are the header
+/// Pins deliberately absent -- 2, 3, 7, 8, 9, 10 and 11 -- are the header
 /// pins with nothing on the other end, which is what a header pin is for. GPIO 3
 /// is a strapping pin (JTAG source) reachable there, so it is usable as an
 /// ordinary output after reset and not before.
@@ -89,6 +89,7 @@ const CLAIMED: &[(u8, &str)] = &[
     (1, "BAT_ADC"),
     (4, "I2C SDA"),
     (5, "I2C SCL"),
+    (6, "LCD TE"),
     (12, "IMU INT2"),
     (13, "IMU INT1"),
     (14, "SD CLK"),

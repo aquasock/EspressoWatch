@@ -65,6 +65,9 @@ struct SendStats {
     send_us: u32,
     send_max_us: u32,
     wake_max_us: u32,
+    wake_sum_us: u32,
+    te_timeouts: u32,
+    te_start_max_us: u32,
 }
 
 #[repr(C)]
@@ -932,9 +935,10 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             break;
         }
 
-        // Pace to the Game Boy's own rate. The tick behind `sleep_ms` is 10 ms,
-        // more than is left, and this process has its core to itself, so it waits
-        // on the cycle counter.
+        // Pace to the Game Boy's own rate on the cycle counter: the 10 ms
+        // tick behind `sleep_ms` is coarser than a frame. The kernel's frame
+        // sender aligns each panel write to the panel's scan on its own core,
+        // so this loop never waits for the panel.
         let left = due.wrapping_sub(cycles()) as i32 / CYCLES_PER_US as i32;
         if left < -RESYNC_US {
             due = cycles();
@@ -988,6 +992,16 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         out_line(" emu_max_us ", st_emu_max / CYCLES_PER_US, " ovh_avg_us ", st_ovh / frames, "");
         out_line(" sub_avg_us ", st_sub / frames, " spin_avg_us ", st_spin / frames, "");
         out_line(" snd_avg_us ", st_snd / frames, " over ", st_over, "\n");
+        out(" double_speed "); out_num(gb.double_speed() as u32); out("\n");
+        out_line(
+            " wake_avg_us ",
+            end.wake_sum_us.wrapping_sub(sent_before.wake_sum_us) / submitted.max(1),
+            " wake_max_us ",
+            end.wake_max_us,
+            "\n",
+        );
+        out(" te_timeouts "); out_num(end.te_timeouts); out("\n");
+        out(" te_start_max_us "); out_num(end.te_start_max_us); out("\n");
     }
     let elapsed = uptime_ms().saturating_sub(start);
     out_line("gbc: done ", frames, " frames in ", elapsed as u32, " ms\n");

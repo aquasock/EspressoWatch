@@ -402,6 +402,51 @@ pub fn configure(pin: u8, mode: PinMode) -> KResult<()> {
     Ok(())
 }
 
+/// Arms the GPIO edge latch on `pin` without enabling the CPU interrupt.
+///
+/// The peripheral still sets the pin's bit in `GPIO_STATUS` when the selected
+/// edge arrives, so a poller can see an edge that happened between two polls.
+/// Used by the panel's tearing-effect wait, where interrupt latency on core 0
+/// was too variable to timestamp the edge.
+pub fn arm_edge_latch(pin: u8, rising: bool) -> KResult<()> {
+    check_pin(pin)?;
+    configure(pin, PinMode::Input)?;
+    let gpio = unsafe { &*esp32s3::GPIO::PTR };
+    if pin < 32 {
+        gpio.status_w1tc().write(|w| unsafe { w.bits(1u32 << pin) });
+    } else {
+        gpio.status1_w1tc()
+            .write(|w| unsafe { w.bits(1u32 << (pin - 32)) });
+    }
+    gpio.pin(pin as usize).modify(|_, w| unsafe {
+        w.int_type().bits(if rising { 1 } else { 2 });
+        w.int_ena().bits(0);
+        w.wakeup_enable().bit(false)
+    });
+    Ok(())
+}
+
+/// Clears the latched edge bit for `pin`.
+pub fn clear_edge_latch(pin: u8) {
+    let gpio = unsafe { &*esp32s3::GPIO::PTR };
+    if pin < 32 {
+        gpio.status_w1tc().write(|w| unsafe { w.bits(1u32 << pin) });
+    } else {
+        gpio.status1_w1tc()
+            .write(|w| unsafe { w.bits(1u32 << (pin - 32)) });
+    }
+}
+
+/// Whether an edge has been latched on `pin` since the last clear.
+pub fn edge_latched(pin: u8) -> bool {
+    let gpio = unsafe { &*esp32s3::GPIO::PTR };
+    if pin < 32 {
+        gpio.status().read().bits() & (1u32 << pin) != 0
+    } else {
+        gpio.status1().read().bits() & (1u32 << (pin - 32)) != 0
+    }
+}
+
 /// Configures a pin as an input with its internal pull-up enabled.
 ///
 /// Needed by any line a peripheral drives open-drain and releases: without a

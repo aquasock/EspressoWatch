@@ -2749,3 +2749,49 @@ No work remains for this cycle; the one-slot savestate, battery save, RTC and em
 - User Test: PASS
 
 ---
+
+## 81 COMMIT Unreleased 2026-12-18T21:53:34-07:00
+
+#### Coming From:
+
+Unreleased 02d48cb
+
+#### Purpose:
+
+Align the emulator's panel writes to the CO5300 tearing-effect output to remove screen tearing, and speed up the double-speed Game Boy path that left Harry Potter and the Sorcerer's Stone short of the frame rate.
+
+#### Outcome:
+
+The frame sender now waits for the panel's TE signal on GPIO 6 before each emulator frame write: `kernel/src/drivers/co5300.rs` measures the TE waveform at boot (measured on the watch as a 16638 us period, 60 Hz, with a 451 us high pulse) by polling the pin through a GPIO edge latch rather than an interrupt, `kernel/src/drivers/panel_sync_core.rs` holds the pure window arithmetic with host tests in `tools/tests/panel_sync_host` and `tools/tests/panel_sync_tests.py`, and `kernel/src/drivers/frame_sender.rs` starts each scaled write only in the window after the rising edge or just after the beam has passed the image's bottom row, reporting `te_timeouts`, `te_start_max_us` and `wake_sum_us` through `FBIO_SEND_STATS`; `gbc`'s `stats` mode prints those with `wake_avg_us` and `double_speed`. On the watch the operator reported screen tearing on Zelda DX's map scroll fixed, a small flicker still visible while the menu fades away on close, that audio sounded good, and that Harry Potter and the Sorcerer's Stone was not keeping frame rate. Both that ROM and Zelda DX run in CGB double speed, about 14,400 guest instructions a frame, so the core was reworked: one cached `irq_take` flag replaces the per-instruction interrupt test, HALT jumps whole hardware batches, the hardware batch is 16 cycles in single-speed and 64 in double-speed mode, the ALU opcode arms fold into one indexed dispatch, the sound mixers step length, envelope and sweep counters inline when a step lands inside the mix, tile rows expand through 256-entry spread tables, and the PPU sprite and priority scans moved out of line so `lcd_renderline` shrank from 6.0 to 1.7 KB; a per-page fetch-pointer cache was tried and reverted because it did not help on the watch. At the old batch size the new core produced byte-identical frames and audio over 400 host frames of both games with scripted pad input, the full host suite passed 698 of 698 tests with one skip, the release image (2,827,040 bytes, sha256 `974f3f236125efc7a5e520caa17e06ae601f8eb97d3346de9535a67098bb1237`) was flashed at 0x20000 and booted, and on it a 600-frame `gbc /mnt/sd/hp_stone.gbc 600 stats` run averaged `emu_avg_us` 11988 (from 13444) with `over` 3 (from 31) and `te_timeouts` 0 while a 600-frame Zelda DX run averaged 13157 us with `over` 3.
+
+#### Next Steps:
+
+The operator still needs to test the final image on the watch for the residual flicker while the emulator menu fades away and for Harry Potter and the Sorcerer's Stone's frame rate in play; the flicker has not been diagnosed, and the `over` count on heavy Harry Potter frames (3 of 600 in a title-screen run, and more in a 2000-frame run) leaves the double-speed path near the frame budget if gameplay turns out heavier still.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/co5300.rs
+- kernel/src/drivers/frame_sender.rs
+- kernel/src/drivers/gpio.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/panel_sync_core.rs
+- kernel/src/drivers/pwm.rs
+- kernel/src/main.rs
+- tools/tests/panel_sync_host/main.rs
+- tools/tests/panel_sync_tests.py
+- userland/apps/src/bin/gbc.rs
+- vendor/gnuboy/src/cpu.rs
+- vendor/gnuboy/src/hw.rs
+- vendor/gnuboy/src/lcd.rs
+- vendor/gnuboy/src/lib.rs
+- vendor/gnuboy/src/sound.rs
+- vendor/gnuboy/src/state.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
