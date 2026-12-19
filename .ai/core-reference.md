@@ -1851,7 +1851,7 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "userland/apps/src/bin/gbc.rs, vendor/gnuboy/src/lib.rs: Frame, finish_frame, swap_frame"
     - "tinydesk-twatch ports/twatchultra/main/gb.c: gb_task is pinned to core 0 and gbblit to core 1, with two frame buffers; Escapement record EMU-023 describes the two arrangements the other way round"
     - "Measurement on this watch 2026-12-16 (core-log entry 52), with the cache counters in EXTMEM"
-  verification: "In the Zelda DX storm intro, emulation alone took 15.9 ms per frame before this work, of which drawing was 5.5 ms; afterwards it took 13.8 to 14.2 ms with frames being sent. 4,200 frames from power-on through the title took 70.33 s against 83.6 s before, with 4,200 handed over and 4,200 shown. New and old cores gave the same pictures over 240,000 host frames."
+  verification: "In the Zelda DX storm intro, emulation alone took 15.9 ms per frame before this work, of which drawing was 5.5 ms; afterwards it took 13.8 to 14.2 ms with frames being sent. 4,200 frames from power-on through the title took 70.33 s against 83.6 s before, with 4,200 handed over and 4,200 shown. New and old cores gave the same pictures over 240,000 host frames. Revised 2026-12-18 (core-log entry 80): after the interpreter and audio hot-path work recorded in core-log entry 78, the operator tested the flashed build on the watch and reported no frame dips, judging the optimization sufficient."
 
 - record_id: DEV-017
   kind: DEVICE
