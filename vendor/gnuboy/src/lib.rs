@@ -232,6 +232,10 @@ pub(crate) struct Cpu {
     pub sp: u16,
     pub timer: i32,
     pub div: i32,
+    /// Timer rate as a left shift of the CPU cycles, or 0 when TAC bit 2 is
+    /// clear. Derived from `ioregs[RI_TAC]` on every TAC write so the
+    /// per-batch timer advance does not reload the register and recompute it.
+    pub timer_shift: i32,
 }
 
 impl Cpu {
@@ -426,6 +430,7 @@ impl Gnuboy {
                 ie: 0,
                 timer: 0,
                 div: 0,
+                timer_shift: 0,
                 ime: false,
                 ima: false,
                 halted: false,

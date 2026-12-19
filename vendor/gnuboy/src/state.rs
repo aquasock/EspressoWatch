@@ -216,12 +216,6 @@ impl Gnuboy {
         cpu.ie = r.u8()?;
         cpu.ime = r.bool()?;
         cpu.ima = r.bool()?;
-        // States from before the interrupt flag was collapsed may hold the
-        // one-instruction EI delay as ima set with ime clear; finish it here.
-        if cpu.ima && !cpu.ime {
-            cpu.ime = true;
-            cpu.ima = true;
-        }
         cpu.halted = r.bool()?;
         cpu.double_speed = r.bool()?;
         cpu.pc = r.u16()?;
@@ -232,6 +226,11 @@ impl Gnuboy {
         let mut ioregs = self.ioregs;
         r.raw_into(&mut ioregs)?;
         cpu.irq_take = cpu.ime && (ioregs[RI_IF] & cpu.ie) != 0;
+        cpu.timer_shift = if ioregs[RI_TAC] & 0x04 != 0 {
+            (((0i32.wrapping_sub(ioregs[RI_TAC] as i32)) & 3) << 1) + 1
+        } else {
+            0
+        };
 
         let lcd_cycles = r.i32()?;
         let lcd_wx = r.i32()?;

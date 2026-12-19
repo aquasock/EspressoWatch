@@ -255,6 +255,7 @@ impl Gnuboy {
         self.ioregs = [0; 256];
         self.cpu.ie = 0;
         self.cpu.irq_take = false;
+        self.cpu.timer_shift = 0;
         self.ioregs[RI_P1] = 0xFF;
         self.ioregs[RI_LCDC] = 0x91;
         self.ioregs[RI_BGP] = 0xFC;
@@ -509,7 +510,15 @@ impl Gnuboy {
                             self.ioregs[r] = b;
                         }
                         RI_DIV => self.ioregs[r] = 0,
-                        RI_TIMA | RI_TMA | RI_TAC => self.ioregs[r] = b,
+                        RI_TIMA | RI_TMA => self.ioregs[r] = b,
+                        RI_TAC => {
+                            self.ioregs[r] = b;
+                            cpu.timer_shift = if b & 0x04 != 0 {
+                                (((0i32.wrapping_sub(b as i32)) & 3) << 1) + 1
+                            } else {
+                                0
+                            };
+                        }
                         RI_IF => {
                             self.ioregs[r] = b & 0x1F;
                             cpu.irq_take = cpu.ime && (self.ioregs[r] & cpu.ie) != 0;

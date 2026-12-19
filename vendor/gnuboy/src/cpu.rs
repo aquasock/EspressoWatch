@@ -41,6 +41,7 @@ impl Gnuboy {
         self.cpu.halted = false;
         self.cpu.div = 0;
         self.cpu.timer = 0;
+        self.cpu.timer_shift = 0;
         self.cpu.ime = false;
         self.cpu.ima = false;
 
@@ -145,26 +146,29 @@ fn alu(cpu: &mut Cpu, kind: u8, n: u8) {
 }
 
 fn timer_advance(gb: &mut Gnuboy, cpu: &mut Cpu, cycles: i32) {
-    cpu.div += cycles << 2;
-    let d = (cpu.div >> 8) as u8;
+    let div = cpu.div + (cycles << 2);
+    let d = (div >> 8) as u8;
     if d != 0 {
         gb.ioregs[RI_DIV] = gb.ioregs[RI_DIV].wrapping_add(d);
-        cpu.div &= 0xff;
+        cpu.div = div & 0xff;
+    } else {
+        cpu.div = div;
     }
 
-    let tac = gb.ioregs[RI_TAC];
-    if tac & 0x04 != 0 {
-        let shift = (((0i32.wrapping_sub(tac as i32)) & 3) << 1) + 1;
-        cpu.timer += cycles << shift;
-        if cpu.timer >= 512 {
-            let mut tima = gb.ioregs[RI_TIMA] as i32 + (cpu.timer >> 9);
-            cpu.timer &= 0x1ff;
+    let shift = cpu.timer_shift;
+    if shift != 0 {
+        let t = cpu.timer + (cycles << shift);
+        if t >= 512 {
+            let mut tima = gb.ioregs[RI_TIMA] as i32 + (t >> 9);
+            cpu.timer = t & 0x1ff;
             if tima >= 256 {
                 crate::hw::hw_interrupt_fields(&mut gb.ilines, &mut gb.ioregs, cpu, IF_TIMER, true);
                 crate::hw::hw_interrupt_fields(&mut gb.ilines, &mut gb.ioregs, cpu, IF_TIMER, false);
                 tima = gb.ioregs[RI_TMA] as i32;
             }
             gb.ioregs[RI_TIMA] = tima as u8;
+        } else {
+            cpu.timer = t;
         }
     }
 }
@@ -274,10 +278,11 @@ impl Gnuboy {
         }
         let mut count: i32 = 0;
         // Hardware updates (timers, LCD, sound clock) run once per batch of
-        // cycles. A double-speed CPU executes twice the instructions in the
-        // same real-time slice, so its batch is larger and the bookkeeping
-        // does not double with the instruction rate.
-        let batch = if cpu.double_speed { 64 } else { 16 };
+        // cycles. Kept at the original 8-cycle batch: larger batches shift
+        // LCD STAT interrupts and sound register->sample timing, which showed
+        // up on the watch as glitches at the bottom of the screen in a game
+        // that changes the window mid-frame and as audio pops.
+        let batch = 8;
 
         loop {
             let mut clen: i32 = 0;
@@ -325,6 +330,12 @@ impl Gnuboy {
             }
 
             if execute {
+                // An EI takes effect after the instruction that follows it.
+                if cpu.ima {
+                    cpu.ima = false;
+                    cpu.ime = true;
+                    cpu.irq_take = (self.ioregs[RI_IF] & cpu.ie) != 0;
+                }
                 let op = fetch(self, &mut cpu);
                 clen = CYCLES_TABLE[op as usize] as i32;
 
@@ -790,8 +801,6 @@ impl Gnuboy {
                     }
                     0xFB => {
                         cpu.ima = true;
-                        cpu.ime = true;
-                        cpu.irq_take = (self.ioregs[RI_IF] & cpu.ie) != 0;
                     }
 
                     0x10 => {

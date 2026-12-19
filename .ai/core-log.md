@@ -2795,3 +2795,37 @@ The operator still needs to test the final image on the watch for the residual f
 - User Test: NOT RUN
 
 ---
+
+## 82 COMMIT Unreleased 2026-12-18T22:14:17-07:00
+
+#### Coming From:
+
+Unreleased 67c9e14
+
+#### Purpose:
+
+Record the operator's report that the batch-16/64 emulator image glitched at the bottom of the Sorcerer's Stone screen and popped audio, and restore exact hardware timing in the emulator core for the handoff.
+
+#### Outcome:
+
+The operator tested the image from core-log entry 81 (sha256 `974f3f236125efc7a5e520caa17e06ae601f8eb97d3346de9535a67098bb1237`) on the watch and reported the bottom of the Harry Potter and the Sorcerer's Stone screen glitchy, audio still popping as if underrunning, and asked whether it was running full speed; a `/dev/snd0` status read after a 2000-frame `hp_stone` run on the batch-8 image showed `snd_dropped_bytes` 170536, `snd_underruns` 330 across 1618 fills and `snd_errors` 0, and 2000-frame emulation averaged `emu_avg_us` 15102 with `over` 919 of 2000, so it was not holding full speed and the audio pops track the overrunning frames. A host comparison of the enlarged batch against the original 8-cycle batch over 1200 frames of scripted input showed 243 frames differing, falling to 40 when only the LCD update kept 8-cycle granularity, which identified the timing change as the cause of the glitch; the core now uses the original 8-cycle hardware update batch in both CPU modes (giving up the batch-64 speedup), restores the one-instruction EI delay that had been made immediate, and caches the TAC timer shift in `Cpu`, rebuilding it on TAC writes, reset and state load. With those changes the core reproduced the pre-optimization core's frame hashes and audio hash exactly over 400 host frames each of Harry Potter and the Sorcerer's Stone and Zelda DX with scripted pad input, the full host suite passed 698 of 698 tests with one skip, the release image (2,827,040 bytes, sha256 `bec8f31d3ccf27243df5e2e681ea0734a11c0d71144ace49265795f87ce4d162`) was flashed at 0x20000 and booted, and a 600-frame `gbc /mnt/sd/hp_stone.gbc 600 stats` run on it averaged `emu_avg_us` 13563, `emu_max_us` 35831, `over` 36 of 600 and `te_timeouts` 0, so it is within a couple of milliseconds of the frame budget but still overruns heavy frames and has not been user-tested. Session ended here at the operator's request for a handoff.
+
+#### Next Steps:
+
+The operator needs to test the flashed image (`bec8f31d...`) to confirm the bottom-of-screen glitch is gone and judge the remaining audio pops and Sorcerer's Stone frame rate in play. To regain the lost speed without breaking emulated timing, reduce interpreter and memory-access cost instead of enlarging the hardware batch (for example targeting the hot `LD (nn),A`, `LD HL,nn`, `LD A,(nn)` and `LD (HL+),A`/`LD A,(HL+)` opcodes and the unrolled `readb`/`writeb` map checks); the residual menu-close flicker in Zelda DX also remains undiagnosed, and audio underruns should fall once frames fit the 16.74 ms budget.
+
+#### Files Modified:
+
+- README.md
+- vendor/gnuboy/src/cpu.rs
+- vendor/gnuboy/src/hw.rs
+- vendor/gnuboy/src/lib.rs
+- vendor/gnuboy/src/state.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---
