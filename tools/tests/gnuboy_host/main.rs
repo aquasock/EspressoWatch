@@ -737,6 +737,126 @@ fn audio() -> u32 {
     failed
 }
 
+/// APU register behaviour as a program observes it: read-back masks,
+/// power-off clearing and ignored writes, length-counter trigger and clocking,
+/// and the sweep overflow check performed on trigger.
+fn sound_regs() -> u32 {
+    let mut failed = 0u32;
+    let mut fail = |msg: &str| {
+        eprintln!("sound_regs: {msg}");
+        failed += 1;
+    };
+    let make_rom = |code: &[u8]| -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+        rom[0x147] = 0x03; // MBC1, RAM, battery
+        rom[0x149] = 0x02; // 8 KiB
+        rom[0x150..0x150 + code.len()].copy_from_slice(code);
+        rom
+    };
+    let mut wr = |c: &mut Vec<u8>, reg: u8, v: u8| {
+        c.extend([0x3E, v, 0xE0, reg]); // LD A,v; LDH (reg),A
+    };
+    let rd_store = |c: &mut Vec<u8>, reg: u8, addr: u16| {
+        c.extend([0xF0, reg, 0xEA, addr as u8, (addr >> 8) as u8]); // LDH A,(reg); LD (addr),A
+    };
+
+    // Read-back masks after writing 0 to every APU register: the fixed bits
+    // are those that read as 1.
+    let mut code = vec![0x3E, 0x0A, 0xEA, 0x00, 0x00]; // enable RAM
+    wr(&mut code, 0x26, 0x80); // APU on
+    for reg in 0x10..=0x25u8 {
+        wr(&mut code, reg, 0x00);
+    }
+    for (i, reg) in (0x10..=0x25u8).enumerate() {
+        rd_store(&mut code, reg, 0xA000 + i as u16);
+    }
+    code.extend([0x18, 0xFE]);
+    let mut gb = boot(make_rom(&code));
+    for _ in 0..4 {
+        gb.run_frame(false);
+    }
+    let masks: [u8; 22] = [
+        0x80, 0x3F, 0x00, 0xFF, 0xBF, // NR10-NR14
+        0xFF, 0x3F, 0x00, 0xFF, 0xBF, // NR20-NR24
+        0x7F, 0xFF, 0x9F, 0xFF, 0xBF, // NR30-NR34
+        0xFF, 0xFF, 0x00, 0x00, 0xBF, // NR40-NR44
+        0x00, 0x00, // NR50-NR51
+    ];
+    for (i, &want) in masks.iter().enumerate() {
+        let got = gb.sram()[i];
+        if got != want {
+            fail(&format!("readback {:#04x} = {got:#04x}, want {want:#04x}", 0x10 + i));
+        }
+    }
+
+    // Powering off clears the registers, writes while off are ignored, and
+    // NR52 still reports its fixed bits.
+    let mut code = vec![0x3E, 0x0A, 0xEA, 0x00, 0x00];
+    wr(&mut code, 0x26, 0x80);
+    wr(&mut code, 0x11, 0x80);
+    wr(&mut code, 0x26, 0x00);
+    wr(&mut code, 0x11, 0x80); // ignored
+    rd_store(&mut code, 0x10, 0xA000);
+    rd_store(&mut code, 0x11, 0xA001);
+    rd_store(&mut code, 0x26, 0xA002);
+    code.extend([0x18, 0xFE]);
+    let mut gb = boot(make_rom(&code));
+    for _ in 0..4 {
+        gb.run_frame(false);
+    }
+    let want = [0x80u8, 0x3F, 0x70];
+    for (i, &w) in want.iter().enumerate() {
+        if gb.sram()[i] != w {
+            fail(&format!("power-off read {i} = {:#04x}, want {w:#04x}", gb.sram()[i]));
+        }
+    }
+
+    // Trigger channel 2 with length 1 and length enable: the channel is
+    // reported on immediately, and length clocks turn it off within a frame
+    // or so (the trigger may apply the extra length clock, leaving up to 63).
+    let mut code = vec![0x3E, 0x0A, 0xEA, 0x00, 0x00];
+    wr(&mut code, 0x26, 0x80);
+    wr(&mut code, 0x16, 0x3F); // length = 1
+    wr(&mut code, 0x17, 0xF0); // DAC on
+    wr(&mut code, 0x19, 0xC0); // trigger + length enable
+    rd_store(&mut code, 0x26, 0xA000);
+    // Keep sampling NR52 into A001.
+    let loop_addr = 0x150 + code.len() as u16;
+    code.extend([0xF0, 0x26, 0xEA, 0x01, 0xA0, 0xC3, loop_addr as u8, (loop_addr >> 8) as u8]);
+    let mut gb = boot(make_rom(&code));
+    for _ in 0..12 {
+        gb.run_frame(false);
+    }
+    if gb.sram()[0] & 0x02 == 0 {
+        fail(&format!("channel 2 not on after trigger: NR52 {:#04x}", gb.sram()[0]));
+    }
+    if gb.sram()[1] & 0x02 != 0 {
+        fail(&format!("length counter did not expire: NR52 {:#04x}", gb.sram()[1]));
+    }
+
+    // Sweep overflow on trigger: shift 1 at frequency 0x7FF gives more than
+    // 0x7FF, so channel 1 never turns on.
+    let mut code = vec![0x3E, 0x0A, 0xEA, 0x00, 0x00];
+    wr(&mut code, 0x26, 0x80);
+    wr(&mut code, 0x10, 0x01);
+    wr(&mut code, 0x11, 0x80);
+    wr(&mut code, 0x12, 0x08);
+    wr(&mut code, 0x13, 0xFF);
+    wr(&mut code, 0x14, 0xC7);
+    rd_store(&mut code, 0x26, 0xA000);
+    code.extend([0x18, 0xFE]);
+    let mut gb = boot(make_rom(&code));
+    for _ in 0..4 {
+        gb.run_frame(false);
+    }
+    if gb.sram()[0] & 0x01 != 0 {
+        fail(&format!("sweep overflow left channel 1 on: NR52 {:#04x}", gb.sram()[0]));
+    }
+
+    failed
+}
+
 /// Battery-backed save RAM: a cartridge declaring a battery exposes its RAM,
 /// a game write marks it dirty, `load_sram` replaces it (padding with 0xFF)
 /// and clears the dirty flag, and the game reads back what was loaded.
@@ -1139,6 +1259,7 @@ fn main() {
         "lcd_off" => std::process::exit((lcd_off() != 0) as i32),
         "halt_pending" => std::process::exit((halt_pending() != 0) as i32),
         "audio" => std::process::exit((audio() != 0) as i32),
+        "sound_regs" => std::process::exit((sound_regs() != 0) as i32),
         "battery_sram" => std::process::exit((battery_sram() != 0) as i32),
         "rtc" => std::process::exit((rtc() != 0) as i32),
         "savestate" => std::process::exit((savestate() != 0) as i32),

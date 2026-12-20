@@ -278,6 +278,10 @@ impl Gnuboy {
         }
         let budget = remaining;
         let mut count: i32 = 0;
+        // Sound consumes cycles at instruction boundaries so register
+        // accesses observe the APU at the start of the instruction. The
+        // pending cycle count is a plain store per instruction; sound_sync
+        // applies it before a sound access or at the batch flush.
         // Hardware updates (timers, LCD, sound clock) run once per batch of
         // cycles. Kept at the original 8-cycle batch: larger batches shift
         // LCD STAT interrupts and sound register->sample timing, which showed
@@ -286,6 +290,7 @@ impl Gnuboy {
         let batch = 8;
 
         loop {
+            self.snd.pending = count;
             let mut clen: i32 = 0;
             let mut execute = true;
 
@@ -817,9 +822,12 @@ impl Gnuboy {
                     0x10 => {
                         cpu.pc = cpu.pc.wrapping_add(1);
                         if self.ioregs[RI_KEY1] & 1 != 0 {
+                            self.sound_sync();
                             cpu.double_speed = !cpu.double_speed;
+                            self.cpu.double_speed = cpu.double_speed;
                             self.ioregs[RI_KEY1] = 0x7E
                                 | ((cpu.double_speed as u8) << 7);
+                            self.snd.synced = count;
                         }
                     }
 
@@ -835,6 +843,10 @@ impl Gnuboy {
             count += clen;
 
             if count >= batch || remaining <= 0 {
+                self.snd.pending = count;
+                self.sound_sync();
+                self.snd.pending = 0;
+                self.snd.synced = 0;
                 timer_advance(self, &mut cpu, count);
                 serial_advance(self, &mut cpu, count);
                 let mut c = count;
@@ -842,7 +854,6 @@ impl Gnuboy {
                     c <<= 1;
                 }
                 self.lcd_emulate(&mut cpu, c);
-                self.sound_advance(c);
                 count = 0;
             }
 

@@ -3036,3 +3036,39 @@ Both operator checks named in entries 86 and 87 are closed on the entry 86 build
 - User Test: PASS
 
 ---
+
+## 89 COMMIT Unreleased 2026-12-20T09:19:21-07:00
+
+#### Coming From:
+
+Unreleased a67c4b2
+
+#### Purpose:
+
+Implement the approved batch 2 Game Boy sound-accuracy pass on the APU.
+
+#### Outcome:
+
+The register-level Game Boy APU was rewritten in `vendor/gnuboy/src/sound.rs` around the DIV-APU frame sequencer, closing the batch 2 sound-accuracy work: APU register read-back masks, power-off clearing with writes ignored while off, length counters and their trigger and extra-clocking rules, sweep calculation and overflow on trigger with period 0 treated as 8, DAC-off channel disabling, wave RAM access while playing, and channel status in NR52; register reads and writes synchronise sound at instruction boundaries through `sound_read` in `vendor/gnuboy/src/hw.rs` and the pending cycle counter in `vendor/gnuboy/src/cpu.rs`, and the sample mixer runs on the fixed output grid. Savestates moved to version 2 in `vendor/gnuboy/src/state.rs`, with a version 1 snapshot loading by rebuilding APU timing from the I/O registers; the watch's existing `zelda_dx.state` copy loaded and resaved cleanly on the host. The host suite passed 715 of 715 tests with one skip, the new `sound_regs` host case failing on the old core; all twelve Blargg `cgb_sound` single ROMs and the combined ROM passed; `tools/gameboy_accuracy.py` rose from 1,639 to 1,701 of 4,210 (65 gained, 3 Gambatte sound-timing tests lost); the release build passed with `gbc` at 45,657 bytes of text in the 48 KB slot, `cpu_emulate` 7,424 bytes with a 128-byte stack frame (old 7,280 bytes and 112), and the image (2,833,328 bytes, sha256 `eff4f6206c2e946e1fff73ee132f14ae622191ccec814c0360b922195032f807`) was flashed at `0x20000` with the hash verified and booted. On the watch, 2,000-frame `gbc <rom> 2000 stats` runs averaged `emu_avg_us` 10,586 with `over` 0 for Zelda DX and 11,541 with `over` 2 for Harry Potter and the Sorcerer's Stone, against 10,019 and 11,531 us before, and the operator tested the build and reported `sounds good. pass`. README and reference record DEV-021 were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry eighty-nine of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Batch 2 sound accuracy is closed on the operator's pass; batch 3 timing work (replacing the fixed 8-cycle hardware batch with updates on I/O access or at the next event, starting from Blargg's instruction timing, interrupt timing and HALT bug tests and the rtc3test clock test) follows as its own cycle with the same accuracy scoring and watch speed check, and Harry Potter and the Sorcerer's Stone still has a few slow frames of about 32 ms and small audio drops, neither diagnosed, while the 120 MHz memory setting has not been tested hot or on a low battery.
+
+#### Files Modified:
+
+- README.md
+- tools/tests/gnuboy_core_tests.py
+- tools/tests/gnuboy_host/main.rs
+- vendor/gnuboy/src/cpu.rs
+- vendor/gnuboy/src/hw.rs
+- vendor/gnuboy/src/sound.rs
+- vendor/gnuboy/src/state.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

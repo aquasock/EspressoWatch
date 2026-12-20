@@ -9,7 +9,7 @@ use crate::*;
 use alloc::vec::Vec;
 
 const MAGIC: &[u8; 4] = b"EGBS";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 struct W {
     b: Vec<u8>,
@@ -198,7 +198,8 @@ impl Gnuboy {
     fn load_state_inner(&mut self, data: &[u8]) -> Option<()> {
         let mut r = R { d: data, p: 0 };
         let magic = r.take(4)?;
-        if magic != MAGIC || r.u32()? != VERSION {
+        let version = r.u32()?;
+        if magic != MAGIC || (version != 1 && version != VERSION) {
             return None;
         }
         if r.u32()? as usize != self.rom.len() {
@@ -353,6 +354,9 @@ impl Gnuboy {
         self.palette_slot = None;
         self.lcd_show = LcdShow::On;
         self.hw_updatemap();
+        if version == 1 {
+            self.sound_legacy_rebuild();
+        }
         Some(())
     }
 }

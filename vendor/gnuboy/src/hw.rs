@@ -717,7 +717,7 @@ impl Gnuboy {
     #[inline(always)]
     pub(crate) fn read_io(&mut self, reg: u8) -> u8 {
         if reg >= 0x10 && reg <= 0x3F {
-            self.sound_emulate();
+            return self.sound_read(reg);
         }
         self.ioregs[reg as usize]
     }
@@ -741,7 +741,7 @@ impl Gnuboy {
         // before the region switch.
         if a >= 0xFF00 {
             if a >= 0xFF10 && a <= 0xFF3F {
-                self.sound_emulate();
+                return self.sound_read((a & 0xFF) as u8);
             }
             return self.ioregs[(a & 0xFF) as usize];
         }
