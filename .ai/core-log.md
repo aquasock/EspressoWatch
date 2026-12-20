@@ -2976,3 +2976,33 @@ First have the operator finish checking this build, which is on the watch: Zelda
 - User Test: PASS
 
 ---
+
+## 87 COMMIT Unreleased 2026-12-20T08:24:06-07:00
+
+#### Coming From:
+
+Unreleased f617ff8
+
+#### Purpose:
+
+Record the operator's acceptance of the entry 86 Game Boy accuracy build on the watch with Zelda DX.
+
+#### Outcome:
+
+The operator tested the entry 86 image (2,832,048 bytes, sha256 `3e0c8e207aa9c1de93e93d6fee8d8bd08649cf35580162d34d333bf3564b6ed8`) with Zelda DX on the watch on 2026-12-20 and reported `works perfect`, closing the Zelda DX half of the check entry 86 left open; the emulator was run on the watch and exited back to Wi-Fi and SSH with no fault. No firmware was built, flashed or changed in this documentation-only cycle, so Build and Deployment are N/A and User Test is PASS. README's accuracy known-issue item now records the operator's Zelda DX pass, and reference record DEV-017's verification gained the same revision note. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry eighty-seven of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The operator's Zelda DX check is closed; the remaining check entry 86 named is an original non-Color Game Boy game on this build, if the operator wishes to try one, and the next engineering work is the approved batch 2 accuracy pass on Game Boy sound (register read masks, length counters and their extra clocking on trigger, sweep calculation on trigger with period 0 counted as 8, channels silenced when their DAC is off, and registers cleared at power-off), scored before and after with `tools/gameboy_accuracy.py --save` and `--against`, then timed on the watch with `gbc <rom> 2000 stats` against the entry 86 averages so Harry Potter and the Sorcerer's Stone stays at full speed; batch 3 timing work follows separately.
+
+#### Files Modified:
+
+- README.md
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
