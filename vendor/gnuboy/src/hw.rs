@@ -49,15 +49,114 @@ fn pad_refresh_fields(
 /// One second of the cartridge clock, in 2 MHz cycles.
 const RTC_SECOND: i32 = 1 << 21;
 
+/// Advances the divider and timer by `mcycles` CPU machine cycles. Both are
+/// clocked from the CPU clock, so they tick twice as fast in double-speed mode.
+#[inline(always)]
+pub(crate) fn timer_advance(gb: &mut Gnuboy, cpu: &mut crate::Cpu, mcycles: i32) {
+    let div = cpu.div + (mcycles << 2);
+    let d = (div >> 8) as u8;
+    if d != 0 {
+        gb.ioregs[RI_DIV] = gb.ioregs[RI_DIV].wrapping_add(d);
+        cpu.div = div & 0xff;
+    } else {
+        cpu.div = div;
+    }
+
+    let shift = cpu.timer_shift;
+    if shift != 0 {
+        let t = cpu.timer + (mcycles << shift);
+        if t >= 512 {
+            let mut tima = gb.ioregs[RI_TIMA] as i32 + (t >> 9);
+            cpu.timer = t & 0x1ff;
+            if tima >= 256 {
+                hw_interrupt_fields(&mut gb.ilines, &mut gb.ioregs, cpu, IF_TIMER, true);
+                hw_interrupt_fields(&mut gb.ilines, &mut gb.ioregs, cpu, IF_TIMER, false);
+                tima = gb.ioregs[RI_TMA] as i32;
+            }
+            gb.ioregs[RI_TIMA] = tima as u8;
+        } else {
+            cpu.timer = t;
+        }
+    }
+}
+
+/// Advances the serial shift clock by `mcycles` CPU machine cycles; it too
+/// runs from the CPU clock and doubles in double-speed mode.
+#[inline(always)]
+pub(crate) fn serial_advance(gb: &mut Gnuboy, cpu: &mut crate::Cpu, mcycles: i32) {
+    if gb.serial > 0 {
+        gb.serial -= mcycles << 1;
+        if gb.serial <= 0 {
+            gb.ioregs[RI_SB] = 0xFF;
+            gb.ioregs[RI_SC] &= 0x7f;
+            gb.serial = 0;
+            hw_interrupt_fields(&mut gb.ilines, &mut gb.ioregs, cpu, IF_SERIAL, true);
+            hw_interrupt_fields(&mut gb.ilines, &mut gb.ioregs, cpu, IF_SERIAL, false);
+        }
+    }
+}
+
 impl Gnuboy {
+    /// Applies hardware time up to `target` half-dot units from the start of
+    /// the current `cpu_emulate` call and schedules the next event.
+    #[inline(never)]
+    pub(crate) fn hw_sync(&mut self, cpu: &mut crate::Cpu, target: i32) {
+        let delta = target - self.hw_synced;
+        if delta > 0 {
+            self.hw_synced = target;
+            let mcycles = if cpu.double_speed { delta } else { delta >> 1 };
+            timer_advance(self, cpu, mcycles);
+            serial_advance(self, cpu, mcycles);
+            self.lcd_emulate(cpu, delta);
+            self.snd.cycles += delta << 8;
+            self.rtc_advance(delta);
+        }
+        self.hw_schedule(cpu);
+    }
+
+    /// Records when the next CPU-visible hardware event (LCD state change,
+    /// timer overflow or serial completion) falls due, in half-dots from the
+    /// last sync.
+    #[inline(always)]
+    pub(crate) fn hw_schedule(&mut self, cpu: &crate::Cpu) {
+        let mut d: i32 = 1 << 28;
+        // Half-dot units per CPU machine cycle: 2 in normal speed, 1 in double.
+        let mshift = if cpu.double_speed { 0 } else { 1 };
+        if (self.ioregs[RI_LCDC] & 0x80 != 0 || (self.hdma & 0x80) != 0)
+            && self.lcd_cycles > 0
+            && self.lcd_cycles < d
+        {
+            d = self.lcd_cycles;
+        }
+        let shift = cpu.timer_shift;
+        if shift != 0 {
+            let units =
+                (512 - cpu.timer) + (255 - self.ioregs[RI_TIMA] as i32) * 512;
+            // The timer counts per CPU machine cycle: 1 << shift units each.
+            let step_log = shift - mshift;
+            let hd = (units + (1 << step_log) - 1) >> step_log;
+            if hd < d {
+                d = hd;
+            }
+        }
+        if self.serial > 0 {
+            // The serial counter loses 2 per CPU machine cycle.
+            let w = self.serial >> (1 - mshift);
+            if w < d {
+                d = w;
+            }
+        }
+        self.hw_event = self.hw_synced + d;
+    }
+
     // The map entries are stored pre-biased by the page's base address, as in
     // gnuboy's C core: a mapped access is p[a] with the full 16-bit address, so
     // the hot path needs no page-offset mask.
     #[inline(always)]
-    pub(crate) fn readb(&mut self, a: u16) -> u8 {
+    pub(crate) fn readb(&mut self, cpu: &mut crate::Cpu, a: u16) -> u8 {
         let p = self.rmap[(a >> 12) as usize];
         if p.is_null() {
-            self.hw_read(a)
+            self.hw_read(cpu, a)
         } else {
             unsafe { *p.add(a as usize) }
         }
@@ -76,11 +175,11 @@ impl Gnuboy {
     }
 
     #[inline(always)]
-    pub(crate) fn readw(&mut self, a: u16) -> u16 {
+    pub(crate) fn readw(&mut self, cpu: &mut crate::Cpu, a: u16) -> u16 {
         let p = self.rmap[(a >> 12) as usize];
         if (a & 0x0FFF) == 0x0FFF || p.is_null() {
-            let lo = self.readb(a) as u16;
-            let hi = self.readb(a.wrapping_add(1)) as u16;
+            let lo = self.readb(cpu, a) as u16;
+            let hi = self.readb(cpu, a.wrapping_add(1)) as u16;
             lo | (hi << 8)
         } else {
             unsafe { (p.add(a as usize) as *const u16).read_unaligned() }
@@ -194,10 +293,10 @@ impl Gnuboy {
         }
     }
 
-    fn hw_dma(&mut self, b: u8) {
+    fn hw_dma(&mut self, cpu: &mut crate::Cpu, b: u8) {
         let mut a = (b as u16) << 8;
         for i in 0..160 {
-            let v = self.readb(a);
+            let v = self.readb(cpu, a);
             self.oam[i] = v;
             a = a.wrapping_add(1);
         }
@@ -219,7 +318,7 @@ impl Gnuboy {
 
         while cnt > 0 {
             cnt -= 1;
-            let v = self.readb(src as u16);
+            let v = self.readb(cpu, src as u16);
             self.writeb(cpu, dst as u16, v);
             src += 1;
             dst += 1;
@@ -242,7 +341,7 @@ impl Gnuboy {
 
         while cnt > 0 {
             cnt -= 1;
-            let v = self.readb(src as u16);
+            let v = self.readb(cpu, src as u16);
             self.writeb(cpu, dst as u16, v);
             src += 1;
             dst += 1;
@@ -531,14 +630,19 @@ impl Gnuboy {
                     self.hw_write_reg(cpu, a, b);
                 }
             } else if a >= 0xFF10 && a <= 0xFF3F {
-                self.sound_write((a & 0xFF) as u8, b);
+                self.sound_write(cpu, (a & 0xFF) as u8, b);
             } else {
                 self.hw_write_reg(cpu, a, b);
             }
             return;
         }
         match a & 0xE000 {
-            0x0000 | 0x2000 | 0x4000 | 0x6000 => self.mbc_write(a, b),
+            0x0000 | 0x2000 | 0x4000 | 0x6000 => {
+                if self.cart.has_rtc {
+                    self.hw_sync(cpu, self.hw_pending);
+                }
+                self.mbc_write(a, b);
+            }
             0x8000 => {
                 let idx = self.vram_bank() * 0x2000 + (a as usize & 0x1FFF);
                 self.vram[idx] = b;
@@ -548,6 +652,7 @@ impl Gnuboy {
                     return;
                 }
                 if matches!(self.cart.rtc.sel & 0xf, 0x8..=0xC) {
+                    self.hw_sync(cpu, self.hw_pending);
                     self.rtc_write(b);
                 } else {
                     let idx = self.ram_index(a);
@@ -580,6 +685,9 @@ impl Gnuboy {
     }
 
     fn hw_write_reg(&mut self, cpu: &mut crate::Cpu, a: u16, b: u8) {
+        // Register writes take effect in the instruction's last machine
+        // cycle, so first bring the hardware up to that point.
+        self.hw_sync(cpu, self.hw_pending);
         {
             let r = (a & 0xFF) as usize;
             match r {
@@ -635,7 +743,7 @@ impl Gnuboy {
                             self.ioregs[r] = b;
                             self.lcd_stat_trigger(cpu);
                         }
-                        RI_DMA => self.hw_dma(b),
+                        RI_DMA => self.hw_dma(cpu, b),
                         RI_BGP | RI_OBP0 | RI_OBP1 => {
                             if self.ioregs[r] != b {
                                 self.ioregs[r] = b;
@@ -710,14 +818,18 @@ impl Gnuboy {
                         }
                     }
                 }
-            }
+            self.hw_schedule(cpu);
+        }
 
     /// Reads an I/O register by its low byte without going through the page
     /// map or the region switch; the LDH instructions always address 0xFF00+.
     #[inline(always)]
-    pub(crate) fn read_io(&mut self, reg: u8) -> u8 {
+    pub(crate) fn read_io(&mut self, cpu: &mut crate::Cpu, reg: u8) -> u8 {
         if reg >= 0x10 && reg <= 0x3F {
-            return self.sound_read(reg);
+            return self.sound_read(cpu, reg);
+        }
+        if reg < 0x80 {
+            self.hw_sync(cpu, self.hw_pending);
         }
         self.ioregs[reg as usize]
     }
@@ -727,7 +839,7 @@ impl Gnuboy {
     #[inline(always)]
     pub(crate) fn write_io(&mut self, cpu: &mut crate::Cpu, reg: u8, b: u8) {
         if reg >= 0x10 && reg <= 0x3F {
-            self.sound_write(reg, b);
+            self.sound_write(cpu, reg, b);
         } else if reg >= 0x80 && reg < 0xFF {
             self.ioregs[reg as usize] = b;
         } else {
@@ -735,14 +847,18 @@ impl Gnuboy {
         }
     }
 
-    pub(crate) fn hw_read(&mut self, a: u16) -> u8 {
+    pub(crate) fn hw_read(&mut self, cpu: &mut crate::Cpu, a: u16) -> u8 {
         // The high I/O page is the common unmapped read (LDH instructions); it
         // is all ioregs except the sound-register side effect, so handle it
         // before the region switch.
         if a >= 0xFF00 {
-            if a >= 0xFF10 && a <= 0xFF3F {
-                return self.sound_read((a & 0xFF) as u8);
+            if a >= 0xFF80 {
+                return self.ioregs[(a & 0xFF) as usize];
             }
+            if a >= 0xFF10 && a <= 0xFF3F {
+                return self.sound_read(cpu, (a & 0xFF) as u8);
+            }
+            self.hw_sync(cpu, self.hw_pending);
             return self.ioregs[(a & 0xFF) as usize];
         }
         match a & 0xE000 {
@@ -759,6 +875,7 @@ impl Gnuboy {
                     return 0xFF;
                 }
                 if matches!(self.cart.rtc.sel & 0xf, 0x8..=0xC) {
+                    self.hw_sync(cpu, self.hw_pending);
                     return self.cart.rtc.regs[(self.cart.rtc.sel & 7) as usize] as u8;
                 }
                 let v = self.ram[self.ram_index(a)];

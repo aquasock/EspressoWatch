@@ -3072,3 +3072,39 @@ Batch 2 sound accuracy is closed on the operator's pass; batch 3 timing work (re
 - User Test: PASS
 
 ---
+
+## 90 COMMIT Unreleased 2026-12-20T10:25:16-07:00
+
+#### Coming From:
+
+Unreleased cf41e19
+
+#### Purpose:
+
+Implement the approved batch 3 Game Boy timing pass by replacing the fixed 8-cycle hardware batch with lazy event-driven timing.
+
+#### Outcome:
+
+The fixed 8-cycle hardware batch in `vendor/gnuboy/src/cpu.rs` was replaced by lazy event-driven timing, closing the batch 3 timing work: hardware time is kept in half-dot units (2.097 MHz), `hw_sync` and `hw_schedule` in `vendor/gnuboy/src/hw.rs` advance the divider, timer, serial port, LCD, APU and RTC on demand at each I/O access in the instruction's last machine cycle and whenever the next CPU-visible event (LCD state change, timer overflow, serial completion) falls due at an instruction boundary, and the timer, divider and serial port are clocked from the CPU clock while the LCD, APU and RTC keep wall time, with the cartridge RTC also syncing on latch and register accesses; the new host `timing` case in `tools/tests/gnuboy_host/main.rs` covers TIMA increments, overflow reload and IF, and the double-speed rate and fails on the previous core. The host suite passed 716 of 716 tests with one skip, the release build passed with `gbc` at 55,516 bytes compacted and 46,573 bytes of text in the 48 KB slot, `cpu_emulate` 7,526 bytes with a 128-byte stack frame (was 7,424), and the image (2,834,224 bytes, sha256 `c2e8c5d4b0fc9b531ca80429e8b47b23023dc65b331e5fabd24636d1f12759a8`) was flashed at `0x20000` with the hash verified and booted. `tools/gameboy_accuracy.py` rose from 1,701 to 1,924 of 4,210 (500 gained, 277 lost); Blargg `instr_timing` and `interrupt_time` and all three `rtc3test` parts now pass, 7 of the 18 tests lost in batch 1 pass again, and the 277 lost are almost all Gambatte cycle-exact PPU/STAT, window, sprite and halt tests that the old 8-cycle stale read had let through; Blargg `halt_bug` still fails as agreed. On the watch, 2,000-frame `gbc <rom> 2000 stats` runs averaged `emu_avg_us` 10,957 with `over` 0 for Zelda DX and 12,093 with `over` 2 for Harry Potter and the Sorcerer's Stone, against 10,586 and 11,541 us in entry 89, and the operator tested the build and reported `plays great! pass`. README and reference record DEV-022 were updated and DEV-021 was revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry ninety of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+All three approved accuracy batches are closed on the operator's pass; the Game Boy core is as accurate as full speed allows without being cycle accurate, with in-scanline PPU/STAT effects and the HALT bug's repeated opcode deliberately left out. Harry Potter and the Sorcerer's Stone still has a few slow frames of about 22 ms and small audio drops, neither diagnosed, the 120 MHz memory setting has not been tested hot or on a low battery, and a 300-boot soak of the current image has not been run.
+
+#### Files Modified:
+
+- README.md
+- tools/tests/gnuboy_core_tests.py
+- tools/tests/gnuboy_host/main.rs
+- vendor/gnuboy/src/cpu.rs
+- vendor/gnuboy/src/hw.rs
+- vendor/gnuboy/src/lib.rs
+- vendor/gnuboy/src/sound.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

@@ -57,8 +57,9 @@ impl Gnuboy {
 
 #[inline(always)]
 fn fetch(gb: &mut Gnuboy, cpu: &mut Cpu) -> u8 {
-    let v = gb.readb(cpu.pc);
-    cpu.pc = cpu.pc.wrapping_add(1);
+    let pc = cpu.pc;
+    let v = gb.readb(cpu, pc);
+    cpu.pc = pc.wrapping_add(1);
     v
 }
 
@@ -72,7 +73,7 @@ fn push(gb: &mut Gnuboy, cpu: &mut Cpu, w: u16) {
 #[inline(always)]
 fn pop(gb: &mut Gnuboy, cpu: &mut Cpu) -> u16 {
     let sp = cpu.sp;
-    let v = gb.readw(sp);
+    let v = gb.readw(cpu, sp);
     cpu.sp = sp.wrapping_add(2);
     v
 }
@@ -81,7 +82,7 @@ fn pop(gb: &mut Gnuboy, cpu: &mut Cpu) -> u16 {
 fn get_r8(gb: &mut Gnuboy, cpu: &mut Cpu, idx: u8) -> u8 {
     if idx == 6 {
         let hl = cpu.hl();
-        gb.readb(hl)
+        gb.readb(cpu, hl)
     } else {
         cpu.r8[idx as usize]
     }
@@ -145,53 +146,12 @@ fn alu(cpu: &mut Cpu, kind: u8, n: u8) {
     }
 }
 
-fn timer_advance(gb: &mut Gnuboy, cpu: &mut Cpu, cycles: i32) {
-    let div = cpu.div + (cycles << 2);
-    let d = (div >> 8) as u8;
-    if d != 0 {
-        gb.ioregs[RI_DIV] = gb.ioregs[RI_DIV].wrapping_add(d);
-        cpu.div = div & 0xff;
-    } else {
-        cpu.div = div;
-    }
-
-    let shift = cpu.timer_shift;
-    if shift != 0 {
-        let t = cpu.timer + (cycles << shift);
-        if t >= 512 {
-            let mut tima = gb.ioregs[RI_TIMA] as i32 + (t >> 9);
-            cpu.timer = t & 0x1ff;
-            if tima >= 256 {
-                crate::hw::hw_interrupt_fields(&mut gb.ilines, &mut gb.ioregs, cpu, IF_TIMER, true);
-                crate::hw::hw_interrupt_fields(&mut gb.ilines, &mut gb.ioregs, cpu, IF_TIMER, false);
-                tima = gb.ioregs[RI_TMA] as i32;
-            }
-            gb.ioregs[RI_TIMA] = tima as u8;
-        } else {
-            cpu.timer = t;
-        }
-    }
-}
-
-fn serial_advance(gb: &mut Gnuboy, cpu: &mut Cpu, cycles: i32) {
-    if gb.serial > 0 {
-        gb.serial -= cycles << 1;
-        if gb.serial <= 0 {
-            gb.ioregs[RI_SB] = 0xFF;
-            gb.ioregs[RI_SC] &= 0x7f;
-            gb.serial = 0;
-            crate::hw::hw_interrupt_fields(&mut gb.ilines, &mut gb.ioregs, cpu, IF_SERIAL, true);
-            crate::hw::hw_interrupt_fields(&mut gb.ilines, &mut gb.ioregs, cpu, IF_SERIAL, false);
-        }
-    }
-}
-
 fn exec_cb(gb: &mut Gnuboy, cpu: &mut Cpu) -> i32 {
     let op = fetch(gb, cpu);
     let idx = op & 7;
     let is_hl = idx == 6;
     let hl = cpu.hl();
-    let mut val = if is_hl { gb.readb(hl) } else { get_r8(gb, cpu, idx) };
+    let mut val = if is_hl { gb.readb(cpu, hl) } else { get_r8(gb, cpu, idx) };
     let which = op >> 3;
     let mut f = cpu.f();
 
@@ -276,36 +236,39 @@ impl Gnuboy {
         if !cpu.double_speed {
             remaining >>= 1;
         }
-        let budget = remaining;
-        let mut count: i32 = 0;
-        // Sound consumes cycles at instruction boundaries so register
-        // accesses observe the APU at the start of the instruction. The
-        // pending cycle count is a plain store per instruction; sound_sync
-        // applies it before a sound access or at the batch flush.
-        // Hardware updates (timers, LCD, sound clock) run once per batch of
-        // cycles. Kept at the original 8-cycle batch: larger batches shift
-        // LCD STAT interrupts and sound register->sample timing, which showed
-        // up on the watch as glitches at the bottom of the screen in a game
-        // that changes the window mid-frame and as audio pops.
-        let batch = 8;
+        // Hardware time in half-dot units (2.097 MHz) since the start of this
+        // call: `pending` is the time at the current instruction boundary and
+        // `hw_synced` the time already applied. The divider, timer, serial
+        // port, LCD and APU advance lazily -- on an I/O access, or when the
+        // next CPU-visible event falls due at an instruction boundary -- so
+        // register reads and interrupt flags see hardware at the right cycle
+        // without the per-batch delay the old 8-cycle flush imposed.
+        let mut pending: i32 = 0;
+        let mut mshift: i32 = if cpu.double_speed { 0 } else { 1 };
+        self.hw_pending = 0;
+        self.hw_synced = 0;
+        self.hw_event = 0;
 
         loop {
-            self.snd.pending = count;
+            if pending >= self.hw_event {
+                self.hw_sync(&mut cpu, pending);
+            }
             let mut clen: i32 = 0;
             let mut execute = true;
 
             if cpu.halted {
-                // Nothing but time passes while halted, so jump to the next
-                // hardware update instead of stepping one cycle at a time.
-                let mut step = batch - count;
+                // Nothing executes: skip to the next hardware event, or to
+                // the end of the budget when that lies beyond it.
+                let mut hd = self.hw_event - pending;
+                if hd < 1 {
+                    hd = 1;
+                }
+                let mut step = (hd + (1 << mshift) - 1) >> mshift;
                 if step > remaining {
                     step = remaining;
                 }
-                if step < 1 {
-                    step = 1;
-                }
                 remaining -= step;
-                count += step;
+                pending += step << mshift;
                 execute = false;
             } else if cpu.irq_take {
                 let temp = self.ioregs[RI_IF] & cpu.ie;
@@ -326,6 +289,7 @@ impl Gnuboy {
                     cpu.ima = false;
                     cpu.ime = false;
                     cpu.irq_take = false;
+                    self.hw_pending = pending;
                     let pc = cpu.pc;
                     push(self, &mut cpu, pc);
                     self.ioregs[RI_IF] &= !ibit;
@@ -344,6 +308,13 @@ impl Gnuboy {
                 }
                 let op = fetch(self, &mut cpu);
                 clen = CYCLES_TABLE[op as usize] as i32;
+                // An I/O access takes place in the instruction's last
+                // machine cycle.
+                self.hw_pending = if clen > 0 {
+                    pending + ((clen - 1) << mshift)
+                } else {
+                    pending
+                };
 
                 match op {
                     0x00 => {}
@@ -380,7 +351,8 @@ impl Gnuboy {
 
                     // LD rr, imm
                     0x01 | 0x11 | 0x21 | 0x31 => {
-                        let v = self.readw(cpu.pc);
+                        let pc = cpu.pc;
+                        let v = self.readw(&mut cpu, pc);
                         cpu.pc = cpu.pc.wrapping_add(2);
                         match (op >> 4) & 3 {
                             0 => cpu.set_bc(v),
@@ -398,7 +370,7 @@ impl Gnuboy {
                     }
                     0x0A => {
                         let bc = cpu.bc();
-                        let v = self.readb(bc);
+                        let v = self.readb(&mut cpu, bc);
                         cpu.set_a(v);
                     }
                     0x12 => {
@@ -408,7 +380,7 @@ impl Gnuboy {
                     }
                     0x1A => {
                         let de = cpu.de();
-                        let v = self.readb(de);
+                        let v = self.readb(&mut cpu, de);
                         cpu.set_a(v);
                     }
 
@@ -421,7 +393,7 @@ impl Gnuboy {
                     }
                     0x2A => {
                         let hl = cpu.hl();
-                        let v = self.readb(hl);
+                        let v = self.readb(&mut cpu, hl);
                         cpu.set_a(v);
                         cpu.set_hl(hl.wrapping_add(1));
                     }
@@ -433,28 +405,31 @@ impl Gnuboy {
                     }
                     0x3A => {
                         let hl = cpu.hl();
-                        let v = self.readb(hl);
+                        let v = self.readb(&mut cpu, hl);
                         cpu.set_a(v);
                         cpu.set_hl(hl.wrapping_sub(1));
                     }
 
                     // LD (imm),SP / LD (imm),A / LD A,(imm)
                     0x08 => {
-                        let addr = self.readw(cpu.pc);
+                        let pc = cpu.pc;
+                        let addr = self.readw(&mut cpu, pc);
                         cpu.pc = cpu.pc.wrapping_add(2);
                         let sp = cpu.sp;
                         self.writew(&mut cpu, addr, sp);
                     }
                     0xEA => {
-                        let addr = self.readw(cpu.pc);
+                        let pc = cpu.pc;
+                        let addr = self.readw(&mut cpu, pc);
                         cpu.pc = cpu.pc.wrapping_add(2);
                         let a = cpu.a();
                         self.writeb(&mut cpu, addr, a);
                     }
                     0xFA => {
-                        let addr = self.readw(cpu.pc);
+                        let pc = cpu.pc;
+                        let addr = self.readw(&mut cpu, pc);
                         cpu.pc = cpu.pc.wrapping_add(2);
-                        let v = self.readb(addr);
+                        let v = self.readb(&mut cpu, addr);
                         cpu.set_a(v);
                     }
 
@@ -471,12 +446,12 @@ impl Gnuboy {
                     }
                     0xF0 => {
                         let n = fetch(self, &mut cpu);
-                        let v = self.read_io(n);
+                        let v = self.read_io(&mut cpu, n);
                         cpu.set_a(v);
                     }
                     0xF2 => {
                         let c = cpu.c();
-                        let v = self.read_io(c);
+                        let v = self.read_io(&mut cpu, c);
                         cpu.set_a(v);
                     }
 
@@ -544,7 +519,7 @@ impl Gnuboy {
                     }
                     0x34 => {
                         let hl = cpu.hl();
-                        let v = self.readb(hl).wrapping_add(1);
+                        let v = self.readb(&mut cpu, hl).wrapping_add(1);
                         cpu.set_f((cpu.f() & 0x1F)
                             | zflag(v)
                             | if (v & 0x0F) == 0 { FH } else { 0 });
@@ -563,7 +538,7 @@ impl Gnuboy {
                     }
                     0x35 => {
                         let hl = cpu.hl();
-                        let v = self.readb(hl).wrapping_sub(1);
+                        let v = self.readb(&mut cpu, hl).wrapping_sub(1);
                         cpu.set_f((cpu.f() & 0x1F)
                             | FN
                             | zflag(v)
@@ -693,7 +668,8 @@ impl Gnuboy {
                     }
 
                     0xC3 => {
-                        let addr = self.readw(cpu.pc);
+                        let pc = cpu.pc;
+                        let addr = self.readw(&mut cpu, pc);
                         cpu.pc = addr;
                     }
                     0xC2 | 0xCA | 0xD2 | 0xDA => {
@@ -704,7 +680,8 @@ impl Gnuboy {
                             _ => (cpu.f() & FC) != 0,
                         };
                         if cond {
-                            let addr = self.readw(cpu.pc);
+                            let pc = cpu.pc;
+                        let addr = self.readw(&mut cpu, pc);
                             cpu.pc = addr;
                         } else {
                             clen -= 1;
@@ -745,7 +722,7 @@ impl Gnuboy {
                     0xCD => {
                         let pc = cpu.pc;
                         push(self, &mut cpu, pc.wrapping_add(2));
-                        let addr = self.readw(pc);
+                        let addr = self.readw(&mut cpu, pc);
                         cpu.pc = addr;
                     }
                     0xC4 | 0xCC | 0xD4 | 0xDC => {
@@ -758,7 +735,7 @@ impl Gnuboy {
                         if cond {
                             let pc = cpu.pc;
                             push(self, &mut cpu, pc.wrapping_add(2));
-                            let addr = self.readw(pc);
+                            let addr = self.readw(&mut cpu, pc);
                             cpu.pc = addr;
                         } else {
                             clen -= 3;
@@ -822,12 +799,12 @@ impl Gnuboy {
                     0x10 => {
                         cpu.pc = cpu.pc.wrapping_add(1);
                         if self.ioregs[RI_KEY1] & 1 != 0 {
-                            self.sound_sync();
+                            self.hw_sync(&mut cpu, pending);
                             cpu.double_speed = !cpu.double_speed;
                             self.cpu.double_speed = cpu.double_speed;
+                            mshift = if cpu.double_speed { 0 } else { 1 };
                             self.ioregs[RI_KEY1] = 0x7E
                                 | ((cpu.double_speed as u8) << 7);
-                            self.snd.synced = count;
                         }
                     }
 
@@ -840,30 +817,20 @@ impl Gnuboy {
             }
 
             remaining -= clen;
-            count += clen;
-
-            if count >= batch || remaining <= 0 {
-                self.snd.pending = count;
-                self.sound_sync();
-                self.snd.pending = 0;
-                self.snd.synced = 0;
-                timer_advance(self, &mut cpu, count);
-                serial_advance(self, &mut cpu, count);
-                let mut c = count;
-                if !cpu.double_speed {
-                    c <<= 1;
-                }
-                self.lcd_emulate(&mut cpu, c);
-                count = 0;
-            }
+            pending += clen << mshift;
 
             if remaining <= 0 {
                 break;
             }
         }
 
+        // Apply the hardware time executed by this call and leave the
+        // relative clock clean for the next one.
+        self.hw_sync(&mut cpu, pending);
+        self.hw_pending = 0;
+        self.hw_synced = 0;
+        self.hw_event = 0;
         self.cpu = cpu;
-        self.rtc_advance((budget - remaining) << !cpu.double_speed as i32);
         original - remaining
     }
 }

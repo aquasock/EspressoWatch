@@ -49,11 +49,6 @@ pub(crate) struct Sound {
     div_phase: i32,
     /// Last frame-sequencer step processed (0..7).
     frame: u8,
-    /// CPU cycles executed since the last hardware batch flush, in CPU
-    /// machine-cycle units, written at each instruction boundary.
-    pub pending: i32,
-    /// `pending` at the last `sound_sync`.
-    pub synced: i32,
 }
 
 /// One DIV-APU tick (512 Hz) in sound units. A sound unit is 1/128 of a
@@ -97,8 +92,6 @@ impl Sound {
             sample_phase: 0,
             div_phase: 0,
             frame: 7,
-            pending: 0,
-            synced: 0,
         }
     }
 }
@@ -166,25 +159,6 @@ impl MixCfg {
 }
 
 impl Gnuboy {
-    #[inline(always)]
-    pub(crate) fn sound_advance(&mut self, count: i32) {
-        self.snd.cycles += count << 8;
-    }
-
-    /// Advances the APU to the last instruction boundary recorded in
-    /// `pending`; called before any sound-register access and at each
-    /// hardware batch flush.
-    #[inline(always)]
-    pub(crate) fn sound_sync(&mut self) {
-        let p = self.snd.pending;
-        let s = self.snd.synced;
-        if p != s {
-            let shift = if self.cpu.double_speed { 8 } else { 9 };
-            self.snd.cycles += (p - s) << shift;
-            self.snd.synced = p;
-        }
-    }
-
     #[inline(never)]
     fn s1_freq(&mut self) {
         let nr13 = self.ioregs[NR13] as i32;
@@ -320,8 +294,6 @@ impl Gnuboy {
         self.s2_freq();
         self.s3_period();
         self.s4_freq();
-        self.snd.pending = 0;
-        self.snd.synced = 0;
     }
 
     pub(crate) fn sound_reset(&mut self) {
@@ -347,8 +319,6 @@ impl Gnuboy {
         // callers that write the channel registers directly working.
         self.ioregs[NR52] = 0x80;
         self.snd.frame = 7;
-        self.snd.pending = 0;
-        self.snd.synced = 0;
     }
 
     /// Advances the APU by every pending cycle, emitting output samples on
@@ -624,8 +594,8 @@ impl Gnuboy {
 
     /// CPU read of 0xFF10..0xFF3F with unused bits forced as the hardware
     /// reads them.
-    pub(crate) fn sound_read(&mut self, r: u8) -> u8 {
-        self.sound_sync();
+    pub(crate) fn sound_read(&mut self, cpu: &mut crate::Cpu, r: u8) -> u8 {
+        self.hw_sync(cpu, self.hw_pending);
         self.sound_emulate();
         match r {
             0x10 => self.ioregs[0x10] | 0x80,
@@ -753,8 +723,8 @@ impl Gnuboy {
         }
     }
 
-    pub(crate) fn sound_write(&mut self, r: u8, b: u8) {
-        self.sound_sync();
+    pub(crate) fn sound_write(&mut self, cpu: &mut crate::Cpu, r: u8, b: u8) {
+        self.hw_sync(cpu, self.hw_pending);
         self.sound_emulate();
         if (0x30..=0x3F).contains(&r) {
             self.write_wave_ram(r, b);

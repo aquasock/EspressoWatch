@@ -413,6 +413,14 @@ pub struct Gnuboy {
     pub(crate) colorize: i32,
     pub(crate) samplerate: i32,
 
+    // Hardware timing, in half-dot units (2.097 MHz): the time at the current
+    // instruction boundary, the time already applied to the timer, LCD,
+    // serial port and APU, and the time the next CPU-visible event is due.
+    // Transient within one `cpu_emulate` call.
+    pub(crate) hw_pending: i32,
+    pub(crate) hw_synced: i32,
+    pub(crate) hw_event: i32,
+
     pub(crate) ilines: u8,
     pub(crate) pad: u8,
     pub(crate) hwtype: u8,
@@ -493,6 +501,9 @@ impl Gnuboy {
             pal_dirty: true,
             snd: sound::Sound::new(),
             samplerate: samplerate as i32,
+            hw_pending: 0,
+            hw_synced: 0,
+            hw_event: 0,
             audio_pcm: Vec::new(),
             audio_enabled: false,
         }

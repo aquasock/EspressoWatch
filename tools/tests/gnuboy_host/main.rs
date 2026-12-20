@@ -857,6 +857,102 @@ fn sound_regs() -> u32 {
     failed
 }
 
+/// Timer timing as a program observes it: TIMA counts CPU machine cycles at
+/// the selected rate, the overflow sets IF and reloads TMA, and double speed
+/// clocks the timer twice as fast in wall time (same count per instruction).
+fn timing() -> u32 {
+    let mut failed = 0u32;
+    let mut fail = |msg: &str| {
+        eprintln!("timing: {msg}");
+        failed += 1;
+    };
+    let make_rom = |code: &[u8]| -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+        rom[0x143] = 0x80; // CGB so the speed switch works
+        rom[0x147] = 0x03; // MBC1, RAM, battery
+        rom[0x149] = 0x02; // 8 KiB
+        rom[0x150..0x150 + code.len()].copy_from_slice(code);
+        rom
+    };
+    let ldh = |c: &mut Vec<u8>, reg: u8, v: u8| {
+        c.extend([0x3E, v, 0xE0, reg]);
+    };
+    let mut prog = Vec::new();
+    prog.extend([0x3E, 0x0A, 0xEA, 0x00, 0x00]); // enable RAM
+    ldh(&mut prog, 0x07, 0x00); // TAC off
+    ldh(&mut prog, 0x05, 0xF0); // TIMA = 0xF0
+    prog.extend([0xAF, 0xE0, 0x04]); // DIV = 0, resets the timer counter
+    ldh(&mut prog, 0x07, 0x05); // TAC = 0b101: enable, 262144 Hz
+    prog.extend(vec![0x00; 13]); // 13 NOPs
+    prog.extend([0xF0, 0x05]); // LDH A,(TIMA)
+    prog.extend([0xEA, 0x00, 0xA0]); // LD (0xA000),A
+    prog.extend([0xAF, 0xE0, 0x07]); // stop the timer
+    prog.extend([0x18, 0xFE]);
+    let mut gb = boot(make_rom(&prog));
+    for _ in 0..4 {
+        gb.run_frame(false);
+    }
+    if gb.sram()[0] != 0xF4 {
+        fail(&format!("TIMA after 13 NOPs (16 cycles) = {:#04x}, want 0xf4", gb.sram()[0]));
+    }
+
+    // Overflow: reload from TMA and set IF bit 2.
+    let mut prog = Vec::new();
+    prog.extend([0x3E, 0x0A, 0xEA, 0x00, 0x00]);
+    ldh(&mut prog, 0x07, 0x00);
+    ldh(&mut prog, 0x0F, 0x00); // IF = 0
+    ldh(&mut prog, 0x05, 0xFE); // TIMA = 0xFE
+    ldh(&mut prog, 0x06, 0x10); // TMA = 0x10
+    prog.extend([0xAF, 0xE0, 0x04]); // DIV = 0
+    ldh(&mut prog, 0x07, 0x05);
+    prog.extend(vec![0x00; 20]); // 23 cycles: 5 increments
+    prog.extend([0xF0, 0x0F, 0xEA, 0x00, 0xA0]); // read IF -> 0xA000
+    prog.extend([0xF0, 0x05, 0xEA, 0x01, 0xA0]); // read TIMA -> 0xA001
+    prog.extend([0xAF, 0xE0, 0x07]);
+    prog.extend([0x18, 0xFE]);
+    let mut gb = boot(make_rom(&prog));
+    for _ in 0..4 {
+        gb.run_frame(false);
+    }
+    if gb.sram()[0] & 0x04 == 0 {
+        fail(&format!("timer overflow did not set IF: {:#04x}", gb.sram()[0]));
+    }
+    // The TIMA read comes 7 more cycles after the IF read: 7 increments in
+    // all, two of them the overflow, so 0x10 + 5 = 0x15.
+    if gb.sram()[1] != 0x15 {
+        fail(&format!("TIMA after reload + 5 = {:#04x}, want 0x15", gb.sram()[1]));
+    }
+
+    // Double speed: the same instruction sequence counts the same timer
+    // increments (the timer is clocked from the CPU clock).
+    let mut prog = Vec::new();
+    prog.extend([0x3E, 0x0A, 0xEA, 0x00, 0x00]);
+    // Switch to double speed: KEY1 = 1, STOP, NOP.
+    prog.extend([0xF0, 0x4D]); // LDH A,(KEY1)
+    prog.extend([0xE6, 0x01]); // AND 1
+    prog.extend([0x3E, 0x01, 0xE0, 0x4D]); // KEY1 = 1
+    prog.extend([0x10, 0x00]); // STOP
+    ldh(&mut prog, 0x07, 0x00);
+    ldh(&mut prog, 0x05, 0xF0);
+    prog.extend([0xAF, 0xE0, 0x04]);
+    ldh(&mut prog, 0x07, 0x05);
+    prog.extend(vec![0x00; 13]);
+    prog.extend([0xF0, 0x05]);
+    prog.extend([0xEA, 0x00, 0xA0]);
+    prog.extend([0xAF, 0xE0, 0x07]);
+    prog.extend([0x18, 0xFE]);
+    let mut gb = boot(make_rom(&prog));
+    for _ in 0..4 {
+        gb.run_frame(false);
+    }
+    if gb.sram()[0] != 0xF4 {
+        fail(&format!("double-speed TIMA = {:#04x}, want 0xf4", gb.sram()[0]));
+    }
+
+    failed
+}
+
 /// Battery-backed save RAM: a cartridge declaring a battery exposes its RAM,
 /// a game write marks it dirty, `load_sram` replaces it (padding with 0xFF)
 /// and clears the dirty flag, and the game reads back what was loaded.
@@ -1260,6 +1356,7 @@ fn main() {
         "halt_pending" => std::process::exit((halt_pending() != 0) as i32),
         "audio" => std::process::exit((audio() != 0) as i32),
         "sound_regs" => std::process::exit((sound_regs() != 0) as i32),
+        "timing" => std::process::exit((timing() != 0) as i32),
         "battery_sram" => std::process::exit((battery_sram() != 0) as i32),
         "rtc" => std::process::exit((rtc() != 0) as i32),
         "savestate" => std::process::exit((savestate() != 0) as i32),

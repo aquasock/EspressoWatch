@@ -84,6 +84,9 @@ class TestGnuboyCore(unittest.TestCase):
     def test_sound_registers(self):
         self.run_case("sound_regs")
 
+    def test_timer_timing(self):
+        self.run_case("timing")
+
     def test_battery_sram(self):
         self.run_case("battery_sram")
 
