@@ -3365,3 +3365,33 @@ The marquee is closed on the operator's pass; next work remains wiring `.gb` and
 - User Test: PASS
 
 ---
+
+## 99 COMMIT Unreleased 2026-12-20T15:23:25-07:00
+
+#### Coming From:
+
+Unreleased ad00a2f
+
+#### Purpose:
+
+Take a verified full 16 MiB flash backup of the watch after the Files app marquee cycle.
+
+#### Outcome:
+
+The full 16 MiB flash was read with `esptool --chip esp32s3 -p /dev/ttyACM0 -b 1500000 --before default_reset --after no_reset read_flash 0x0 0x1000000` into `backups/espressowatch-2026-12-20T1520.bin`, 16777216 bytes in 183.8 seconds at 730.1 kbit/s, sha256 `73ae899a5b4fb0042e023faa83aed062ffe0153ab75010f53d83544e79b9239b`; the app region at 0x20000 compared byte for byte with the last flashed image `/tmp/eswatch_files5.img` (2855968 bytes, sha256 `50560169f256d053e7c782f5d03e247d977498c961b256bc2774226e62e5d99e`), the partition table at 0x8000 began with the `aa50` magic, and `git check-ignore` confirmed the dump is excluded by the `backups/` rule. The board was hard-reset out of the bootloader afterwards. No firmware was built, deployed or tested in this diagnostic-only cycle, so Files Modified is None and the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry ninety-nine of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, no Files Modified entries, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle; the verified backup is kept locally and untracked, and the watch is back out of the bootloader. The active log is now at its 100-entry limit, so the next log cycle must archive the current log as a dated tar.gz in `archived_logs/`, clear `core-log.md` and start it with a handoff entry.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
