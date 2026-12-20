@@ -3395,3 +3395,34 @@ None.
 - User Test: N/A
 
 ---
+
+## 100 COMMIT Unreleased 2026-12-20T15:42:50-07:00
+
+#### Coming From:
+
+Unreleased cf7dbb2
+
+#### Purpose:
+
+Add a virtual storage root above the SD card root in the Files app with an SD Storage entry.
+
+#### Outcome:
+
+`userland/apps/src/bin/files.rs` gained a virtual storage root (`STORAGE_ROOT`) above `/mnt/sd`: pressing Up from the SD card root opens it, its list carries one entry labelled `SD Storage`, and Enter on that entry opens `/mnt/sd`. The location bar reads `/` at the virtual root, `SD Storage` at the SD card root, and the relative path below it as before; Up at the virtual root does nothing. The host suite passed 717 of 717 tests with one skip, the release build passed, and image `/tmp/eswatch_files6.img` (2,856,096 bytes, sha256 `9187d98e32fe88778aa8d72fba743023ab2cfa2f3ca4ee5d5532deda9d646c0d`) was flashed at `0x20000` with the hash verified and booted; the operator tested the new storage root and reported `Looks good. pass`. README and reference record DEV-023 were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry one hundred of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Add the `Internal Storage` entry beside `SD Storage` on the virtual root so the user can navigate the watch's internal filesystem; the active log is now at its 100-entry ceiling and must be archived to `archived_logs/` with a handoff entry before the next log entry is written.
+
+#### Files Modified:
+
+- README.md
+- userland/apps/src/bin/files.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

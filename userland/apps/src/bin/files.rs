@@ -37,6 +37,9 @@ const BUTTON_UP: isize = 6;
 const BUTTON_DOWN: isize = 7;
 
 const SD_ROOT: &str = "/mnt/sd";
+/// Virtual root above the SD card root, listing the storage volumes.
+const STORAGE_ROOT: &str = "";
+const SD_STORAGE_LABEL: &str = "SD Storage";
 
 const FB_W: usize = 320;
 const FB_H: usize = 400;
@@ -93,6 +96,23 @@ fn cmp_names(a: &str, b: &str) -> Ordering {
     ab.len().cmp(&bb.len())
 }
 
+fn storage_entries() -> Vec<Entry> {
+    let mut entries = Vec::new();
+    entries.push(Entry {
+        name: String::from(SD_STORAGE_LABEL),
+        is_dir: true,
+    });
+    entries
+}
+
+fn entries_for(path: &str) -> Vec<Entry> {
+    if path == STORAGE_ROOT {
+        storage_entries()
+    } else {
+        load_dir(path)
+    }
+}
+
 fn load_dir(path: &str) -> Vec<Entry> {
     let mut buf: Vec<u8> = Vec::new();
     buf.resize(131072, 0u8);
@@ -140,7 +160,10 @@ fn join_path(dir: &str, name: &str) -> String {
 
 fn parent_path(path: &str) -> String {
     if path == SD_ROOT {
-        return String::from(SD_ROOT);
+        return String::from(STORAGE_ROOT);
+    }
+    if path == STORAGE_ROOT {
+        return String::from(STORAGE_ROOT);
     }
     if let Some(idx) = path.rfind('/') {
         if idx >= SD_ROOT.len() {
@@ -151,8 +174,10 @@ fn parent_path(path: &str) -> String {
 }
 
 fn display_path(path: &str) -> &str {
-    if path == SD_ROOT {
+    if path == STORAGE_ROOT {
         "/"
+    } else if path == SD_ROOT {
+        SD_STORAGE_LABEL
     } else {
         path.strip_prefix("/mnt/sd/").unwrap_or(path)
     }
@@ -246,7 +271,7 @@ struct State {
 
 impl State {
     fn new(path: String) -> Self {
-        let entries = load_dir(&path);
+        let entries = entries_for(&path);
         State {
             path,
             entries,
@@ -299,8 +324,12 @@ impl State {
         if !self.entries[self.selected].is_dir {
             return;
         }
-        let next = join_path(&self.path, &self.entries[self.selected].name);
-        let entries = load_dir(&next);
+        let next = if self.path == STORAGE_ROOT {
+            String::from(SD_ROOT)
+        } else {
+            join_path(&self.path, &self.entries[self.selected].name)
+        };
+        let entries = entries_for(&next);
         self.path = next;
         self.entries = entries;
         self.selected = 0;
@@ -312,7 +341,7 @@ impl State {
         if next == self.path {
             return;
         }
-        let entries = load_dir(&next);
+        let entries = entries_for(&next);
         self.path = next;
         self.entries = entries;
         self.selected = 0;
