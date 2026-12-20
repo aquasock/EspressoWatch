@@ -224,6 +224,45 @@ fn case_emu_hidden() {
     }
 }
 
+fn case_app_controls() {
+    // Launcher app mode relabels: right slots 1/2 are PgUp/PgDn and bottom
+    // slot 0 is Up, while the underlying MarginButton identities stay the same
+    // so the touch service can queue them unchanged.
+    assert_eq!(APP_PGUP_SLOT, 1);
+    assert_eq!(APP_PGDN_SLOT, 2);
+    assert_eq!(APP_UP_SLOT, 0);
+    assert_eq!(APP_PGUP_LABEL, "PgUp");
+    assert_eq!(APP_PGDN_LABEL, "PgDn");
+    assert_eq!(APP_UP_LABEL, "Up");
+    let (x, y) = center_col_right(APP_PGUP_SLOT);
+    assert_eq!(hit_test(x, y), Some(MarginButton::Left));
+    let (x, y) = center_col_right(APP_PGDN_SLOT);
+    assert_eq!(hit_test(x, y), Some(MarginButton::Right));
+    let (g0, g1) = btn_face_x(APP_UP_SLOT);
+    assert_eq!(
+        hit_test((g0 + g1) / 2, (BTN_Y0 + BTN_Y1) / 2),
+        Some(MarginButton::Next)
+    );
+    // The rotated four-character labels fit inside the face between the
+    // corner-radius insets at 2x (7x10 cell: rotated thickness is 14 px per
+    // character, face height minus the two 10 px insets is 58 px).
+    for (s, label) in [
+        (APP_PGUP_SLOT, APP_PGUP_LABEL),
+        (APP_PGDN_SLOT, APP_PGDN_LABEL),
+    ] {
+        let (a, b) = col_face_y(s);
+        let inner = (b - a + 1) - 2 * BTN_RADIUS;
+        assert!(
+            label.len() as i32 * 14 <= inner,
+            "slot {s} label {label} does not fit in {inner} px"
+        );
+    }
+    // Bottom Up fits between the horizontal radius insets.
+    let (a, b) = btn_face_x(APP_UP_SLOT);
+    let inner_w = (b - a + 1) - 2 * BTN_RADIUS;
+    assert!(APP_UP_LABEL.len() as i32 * 14 <= inner_w);
+}
+
 fn case_emu_controls() {
     // The second and third right-column buttons become Select and Start in
     // emulator mode; gbc.rs duplicates these same face bounds.
@@ -362,6 +401,7 @@ fn main() {
         "hold" => case_hold(),
         "slide" => case_slide(),
         "emu_hidden" => case_emu_hidden(),
+        "app_controls" => case_app_controls(),
         "emu_controls" => case_emu_controls(),
         "emu_volume" => case_emu_volume(),
         "emu_hold" => case_emu_hold(),

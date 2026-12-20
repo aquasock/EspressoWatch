@@ -36,7 +36,7 @@ const APPS: &[&str] = &[
     "sed", "lscpu", "useradd", "flock",
     "userdel", "groupadd", "systemctl",
     "journalctl", "hostnamectl", "timedatectl", "localectl",
-    "systemd-tmpfiles", "systemd-analyze", "coredumpctl",
+    "systemd-tmpfiles", "systemd-analyze", "coredumpctl", "files",
     "printf", "rmdir", "install", "stty", "sha256sum", "md5sum",
     "login", "usermod", "groupdel", "chpasswd", "nologin", "last",
     "pstree", "pidof", "killall", "pmap", "pwdx",

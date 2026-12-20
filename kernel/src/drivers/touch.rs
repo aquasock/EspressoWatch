@@ -78,6 +78,22 @@ pub const TOUCH_IOC_STATUS: u32 = 0x4901;
 pub const TOUCH_IOC_CLEAR: u32 = 0x4902;
 pub const TOUCH_IOC_LAST: u32 = 0x4903;
 pub const TOUCH_IOC_POINTS: u32 = 0x4904;
+/// Enter or leave launcher app mode for the calling root process: arg 1
+/// parks the console/network and repaints the margins with the Files app
+/// labels, arg 0 restores the main chrome. Root only.
+pub const TOUCH_IOC_APP_MODE: u32 = 0x4905;
+/// Pops the next accepted margin button while app mode is active. Returns one
+/// of the `BUTTON_*` codes, or 0 when the queue is empty or the caller does
+/// not own app mode.
+pub const TOUCH_IOC_APP_BUTTON: u32 = 0x4906;
+pub const BUTTON_NONE: usize = 0;
+pub const BUTTON_NEXT: usize = 1;
+pub const BUTTON_ENTER: usize = 2;
+pub const BUTTON_QUIT: usize = 3;
+pub const BUTTON_LEFT: usize = 4;
+pub const BUTTON_RIGHT: usize = 5;
+pub const BUTTON_UP: usize = 6;
+pub const BUTTON_DOWN: usize = 7;
 
 /// Current touch points for `TOUCH_IOC_POINTS`, in panel coordinates.
 #[repr(C)]
@@ -349,7 +365,8 @@ pub fn service() {
     st.last_block = b;
 
     let r = touch_report::decode(&b);
-    let emu_now = crate::drivers::wifi::emu_mode();
+    let app_now = crate::drivers::wifi::app_mode();
+    let emu_now = crate::drivers::wifi::emu_mode() && !app_now;
     let mut hold_now = false;
     if r.contact {
         let prev_n = st.count;
@@ -373,9 +390,11 @@ pub fn service() {
         }
 
         let emu = emu_now;
-        for i in 0..r.count as usize {
-            if crate::drivers::margins_geom::emu_hold_hit(r.x[i], r.y[i]) {
-                hold_now = true;
+        if !app_now {
+            for i in 0..r.count as usize {
+                if crate::drivers::margins_geom::emu_hold_hit(r.x[i], r.y[i]) {
+                    hold_now = true;
+                }
             }
         }
         if first_down {
@@ -392,13 +411,16 @@ pub fn service() {
                         && (crate::drivers::margins_geom::hidden_in_emu(button) || emu_margin))
                 {
                     st.queue_button(button);
+                    if app_now {
+                        haptic_press = true;
+                    }
                 }
             }
         }
         // A finger arriving while another is already down is a new control
         // press; the frame stays multi-touch so a second finger can land on A
         // or B while the d-pad is held.
-        if !emu && r.count > prev_n {
+        if !emu && !app_now && r.count > prev_n {
             for i in prev_n as usize..r.count as usize {
                 if crate::drivers::margins_geom::emu_hold_hit(r.x[i], r.y[i]) {
                     haptic_press = true;
@@ -433,7 +455,9 @@ pub fn service() {
         }
     }
     drop(st);
-    crate::drivers::margins::set_hold(hold_now, emu_now);
+    if !app_now {
+        crate::drivers::margins::set_hold(hold_now, emu_now);
+    }
     if emu_vol_tap {
         crate::drivers::margins::cycle_emu_volume();
         haptic_press = true;
@@ -465,8 +489,10 @@ pub fn task(_arg: usize) {
         // Accepted presses are dispatched immediately so a margin button does
         // not wait for the panel task's next poll, and the haptic click lands
         // with the key press.
-        while let Some(button) = take_button() {
-            crate::drivers::panelterm::margin_button_pressed(button);
+        if !crate::drivers::wifi::app_mode() {
+            while let Some(button) = take_button() {
+                crate::drivers::panelterm::margin_button_pressed(button);
+            }
         }
         let down = STATE.lock().count > 0;
         let _ = crate::scheduler::wait_event_timeout(
@@ -491,6 +517,28 @@ pub fn last_point() -> Option<(bool, i32, i32)> {
 /// Pops the next margin button accepted from a fresh touch-down, if any.
 pub fn take_button() -> Option<MarginButton> {
     STATE.lock().pop_button()
+}
+
+/// Drops every queued margin button, used when app mode starts or ends so
+/// presses from one owner never reach the next.
+pub fn clear_pending_buttons() {
+    let mut st = STATE.lock();
+    st.pending_head = 0;
+    st.pending_tail = 0;
+}
+
+/// Wire code a launcher app receives for an accepted margin button.
+fn button_code(button: MarginButton) -> usize {
+    match button {
+        MarginButton::Next => BUTTON_NEXT,
+        MarginButton::Enter => BUTTON_ENTER,
+        MarginButton::Quit => BUTTON_QUIT,
+        MarginButton::Left => BUTTON_LEFT,
+        MarginButton::Right => BUTTON_RIGHT,
+        MarginButton::Up => BUTTON_UP,
+        MarginButton::Down => BUTTON_DOWN,
+        MarginButton::Noop => BUTTON_NONE,
+    }
 }
 
 fn status_text() -> String {
@@ -592,6 +640,25 @@ impl crate::vfs::devfs::Device for TouchDevice {
                     core::ptr::write_volatile(arg as *mut TouchPoints, tp);
                 }
                 Ok(0)
+            }
+            TOUCH_IOC_APP_MODE => {
+                if crate::scheduler::process::caller_creds().0 != 0 {
+                    return Err(KError::PermissionDenied);
+                }
+                if arg != 0 {
+                    crate::drivers::wifi::enter_app_mode()?;
+                } else {
+                    crate::drivers::wifi::leave_app_mode()?;
+                }
+                clear_pending_buttons();
+                Ok(0)
+            }
+            TOUCH_IOC_APP_BUTTON => {
+                if !crate::drivers::wifi::app_owned_by_current() {
+                    return Ok(BUTTON_NONE);
+                }
+                let b = STATE.lock().pop_button().unwrap_or(MarginButton::Noop);
+                Ok(button_code(b))
             }
             _ => Err(KError::NotSupported),
         }

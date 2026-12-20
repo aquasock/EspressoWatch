@@ -3264,3 +3264,41 @@ Implement the approved launcher design as a new userland app named `files` on th
 - User Test: PASS
 
 ---
+
+## 96 COMMIT Unreleased 2026-12-20T14:26:10-07:00
+
+#### Coming From:
+
+Unreleased 18fe525
+
+#### Purpose:
+
+Implement the approved launcher design as the new `files` app with app-mode margin labels and button navigation.
+
+#### Outcome:
+
+`userland/apps/src/bin/files.rs` was added and listed in `APPS` in `kernel/build.rs`; it renders the approved 320x400 launcher with Lumen 2x glyphs from `kernel/src/drivers/font_lumen.rs` (location bar, green `selected/total` counter, violet `0x58CB` divider, single-row entries with directories first and case-insensitive alphabetical order, green `0x07E0` selection bar, right-hand scrollbar) and starts at `/mnt/sd`. Navigation is driven by margin buttons: up/down move one row, PgUp/PgDn page eight rows, Up goes to the parent folder, Enter opens a directory, and Quit exits. A generic app mode was added so a launcher can take the glass and margins instead of the emulator: `kernel/src/drivers/wifi.rs` carries `APP_MODE` beside `EMU_MODE` with `enter_app_mode`, `leave_app_mode` and `app_owned_by_current` sharing the same parking as `gbc`; `kernel/src/drivers/touch.rs` adds `TOUCH_IOC_APP_MODE` (0x4905, root only) and `TOUCH_IOC_APP_BUTTON` (0x4906, codes 1..7 for Next/Enter/Quit/Left/Right/Up/Down), skips panel-console dispatch and Hold tracking in app mode, haptically taps accepted presses and drops queued presses on enter, leave and owner reap; `kernel/src/drivers/margins.rs` uses a `MarginMode` enum and `paint_app` to show the right column as counter-clockwise `PgUp`/`PgDn` and the bottom strip's `Next` as `Up`, keeping the remaining arrows, `Enter`, `Quit` and the left column; `margins_geom.rs` carries the app-mode slot and label constants. `tools/tests/margin_host/main.rs` and `margin_input_tests.py` add `app_controls`, and the host suite passed 717 of 717 tests with one skip. The release build passed with `files` at 18,476 bytes, and image `/tmp/eswatch_files1.img` (2,854,944 bytes, sha256 `fca0205faed6eba3ad978fecd63f9c9c54cd91887056c1ec3ac5d96166001306`) was flashed at `0x20000` with the hash verified and booted. On the watch `/bin/files` launched from the serial console, parked the console and Wi-Fi, drew the launcher with the app-margin labels, navigated the SD tree, restored the main chrome and Wi-Fi on exit, and a kill of the process restored mode through the reap path; the operator tested it on the glass and reported `looks great. pass`. README and reference record DEV-023 were updated, DEV-011 gained a revision note, and README's binary and host-test counts moved to 226 and 717. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry ninety-six of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The Files app launches and navigates; next work is wiring `.gb` and `.gbc` file associations to it, scrolling long filenames, touch row selection, and launching `files` from the APPS margin button. Further SD-card testing remains deferred to those features.
+
+#### Files Modified:
+
+- README.md
+- kernel/build.rs
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/margins_geom.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/drivers/wifi.rs
+- tools/tests/margin_host/main.rs
+- tools/tests/margin_input_tests.py
+- userland/apps/src/bin/files.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

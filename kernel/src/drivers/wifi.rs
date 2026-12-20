@@ -140,6 +140,11 @@ pub fn request_disconnect() {
 /// services for the emulator. Read by the GNSS, status-bar and panel tasks so
 /// they stop waking the CPU; the net task keeps only BLE alive.
 static EMU_MODE: AtomicBool = AtomicBool::new(false);
+/// True when the parked glass belongs to a generic launcher app (the Files
+/// app) rather than the Game Boy emulator: the panel, status strip, network
+/// and touch margins are parked or repurposed the same way, but the emulator's
+/// gamepad and LOAD/SAVE/SEL/STRT margins are not shown.
+static APP_MODE: AtomicBool = AtomicBool::new(false);
 static EMU_OWNER: AtomicU32 = AtomicU32::new(0);
 /// Cooperative stop request from Pusher A, consumed by the emulator through
 /// `WLAN_EMU_STOP` so it can save and exit cleanly instead of being killed.
@@ -152,6 +157,19 @@ pub const EMU_STATE_SAVE: u8 = 2;
 
 pub fn emu_mode() -> bool {
     EMU_MODE.load(Ordering::Relaxed)
+}
+
+/// True while a launcher app (not the emulator) owns the parked glass.
+pub fn app_mode() -> bool {
+    APP_MODE.load(Ordering::Relaxed)
+}
+
+/// True when the calling process owns the current app mode.
+pub fn app_owned_by_current() -> bool {
+    match crate::scheduler::process::get_current_pid() {
+        Some(pid) => APP_MODE.load(Ordering::Relaxed) && EMU_OWNER.load(Ordering::Relaxed) == pid,
+        None => false,
+    }
 }
 
 /// Pid that owns emulator mode, or 0 when no emulator is running.
@@ -188,9 +206,11 @@ pub fn enter_emu_mode() -> KResult<()> {
         return Err(KError::Busy);
     }
     let was = EMU_MODE.load(Ordering::Acquire);
+    let was_app = APP_MODE.load(Ordering::Acquire);
     EMU_OWNER.store(pid, Ordering::Relaxed);
     EMU_MODE.store(true, Ordering::Release);
-    if !was {
+    APP_MODE.store(false, Ordering::Release);
+    if !was || was_app {
         EMU_STOP_REQUESTED.store(false, Ordering::Release);
         EMU_STATE_CMD.store(0, Ordering::Release);
         let _ = crate::drivers::margins::hide_for_emu();
@@ -201,12 +221,52 @@ pub fn enter_emu_mode() -> KResult<()> {
     Ok(())
 }
 
+/// Parks the network side and console for a launcher app such as Files, and
+/// repaints the margins with the app labels (PgUp/PgDn/Up). Idempotent for its
+/// owner.
+pub fn enter_app_mode() -> KResult<()> {
+    let pid = crate::scheduler::process::get_current_pid()
+        .ok_or(KError::PermissionDenied)?;
+    let owner = EMU_OWNER.load(Ordering::Relaxed);
+    if EMU_MODE.load(Ordering::Acquire) && owner != pid {
+        return Err(KError::Busy);
+    }
+    let was = EMU_MODE.load(Ordering::Acquire);
+    let was_app = APP_MODE.load(Ordering::Acquire);
+    EMU_OWNER.store(pid, Ordering::Relaxed);
+    EMU_MODE.store(true, Ordering::Release);
+    APP_MODE.store(true, Ordering::Release);
+    if !was || !was_app {
+        EMU_STOP_REQUESTED.store(false, Ordering::Release);
+        EMU_STATE_CMD.store(0, Ordering::Release);
+        let _ = crate::drivers::margins::paint_app();
+    }
+    Ok(())
+}
+
+/// Resumes the network side and main margins when the launcher app leaves.
+pub fn leave_app_mode() -> KResult<()> {
+    let pid = crate::scheduler::process::get_current_pid()
+        .ok_or(KError::PermissionDenied)?;
+    if EMU_OWNER.load(Ordering::Relaxed) == pid {
+        EMU_MODE.store(false, Ordering::Release);
+        APP_MODE.store(false, Ordering::Release);
+        EMU_OWNER.store(0, Ordering::Relaxed);
+        EMU_STOP_REQUESTED.store(false, Ordering::Release);
+        EMU_STATE_CMD.store(0, Ordering::Release);
+        let _ = crate::drivers::margins::paint();
+        crate::drivers::panelterm::request_redraw();
+    }
+    Ok(())
+}
+
 /// Resumes the network side when the owner leaves emulator mode.
 pub fn leave_emu_mode() -> KResult<()> {
     let pid = crate::scheduler::process::get_current_pid()
         .ok_or(KError::PermissionDenied)?;
     if EMU_OWNER.load(Ordering::Relaxed) == pid {
         EMU_MODE.store(false, Ordering::Release);
+        APP_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
         EMU_STOP_REQUESTED.store(false, Ordering::Release);
         EMU_STATE_CMD.store(0, Ordering::Release);
@@ -221,8 +281,11 @@ pub fn leave_emu_mode() -> KResult<()> {
 pub fn emu_process_exit(pid: u32) {
     if EMU_OWNER.load(Ordering::Relaxed) == pid {
         EMU_MODE.store(false, Ordering::Release);
+        APP_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
         EMU_STOP_REQUESTED.store(false, Ordering::Release);
+        EMU_STATE_CMD.store(0, Ordering::Release);
+        crate::drivers::touch::clear_pending_buttons();
         let _ = crate::drivers::margins::paint();
         crate::drivers::panelterm::request_redraw();
     }

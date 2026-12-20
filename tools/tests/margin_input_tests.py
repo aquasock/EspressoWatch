@@ -67,6 +67,9 @@ class TestMarginInput(unittest.TestCase):
     def test_emu_hidden(self):
         self.run_case("emu_hidden")
 
+    def test_app_controls(self):
+        self.run_case("app_controls")
+
     def test_emu_controls(self):
         self.run_case("emu_controls")
 

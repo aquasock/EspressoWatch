@@ -162,6 +162,16 @@ pub fn emu_hold_hit(x: i32, y: i32) -> bool {
     y >= g0 && y <= g1
 }
 
+/// Launcher app mode relabels: the right column's left and right arrows (slots
+/// 1 and 2) become PgUp and PgDn, and the bottom strip's Next (slot 0) becomes
+/// Up. The underlying MarginButton values and hit-testing are unchanged.
+pub const APP_PGUP_SLOT: i32 = 1;
+pub const APP_PGDN_SLOT: i32 = 2;
+pub const APP_PGUP_LABEL: &str = "PgUp";
+pub const APP_PGDN_LABEL: &str = "PgDn";
+pub const APP_UP_SLOT: i32 = 0;
+pub const APP_UP_LABEL: &str = "Up";
+
 /// The left-column slot repurposed as the emulator Load/Save button: the
 /// second button down (0-based slot 1).
 pub const EMU_LOAD_SLOT: i32 = 1;

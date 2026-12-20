@@ -39,7 +39,8 @@
 
 use crate::drivers::co5300;
 use crate::drivers::margins_geom::{
-    btn_face_x, col_face_y, emu_volume_next, MarginButton, BTN_N,
+    btn_face_x, col_face_y, emu_volume_next, MarginButton, APP_PGDN_LABEL,
+    APP_PGDN_SLOT, APP_PGUP_LABEL, APP_PGUP_SLOT, APP_UP_LABEL, BTN_N,
     BTN_RADIUS, COL_N, EMU_HOLD_SLOT, EMU_LOAD_LABEL, EMU_LOAD_SLOT,
     EMU_SAVE_LABEL, EMU_SELECT_SLOT, EMU_START_SLOT, EMU_VOLUME_LABELS,
     EMU_VOLUME_SLOT,
@@ -68,6 +69,8 @@ use crate::drivers::font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FON
 
 /// The bottom-strip labels, left to right, all at 2x.
 const BTN_LABELS: [&str; BTN_N as usize] = ["Next", "Enter", "Quit"];
+/// Bottom-strip labels while a launcher app owns the glass: Next becomes Up.
+const BTN_LABELS_APP: [&str; BTN_N as usize] = [APP_UP_LABEL, "Enter", "Quit"];
 /// The left-column labels, top to bottom, all at 2x and rotated clockwise.
 /// The top button reads `OPT` and stays inert like the `APPS` and `ABCD`
 /// ones; the second button reads `APPS` in the main UI (the emulator uses it
@@ -102,6 +105,26 @@ fn emu_right_label(s: i32) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Right-column labels while a launcher app owns the glass: the left and right
+/// arrows become PgUp and PgDn as counter-clockwise words; the up and down
+/// arrows keep their upright glyphs, and the top Hold slot stays blank.
+fn app_right_label(s: i32) -> Option<&'static str> {
+    if s == APP_PGUP_SLOT {
+        Some(APP_PGUP_LABEL)
+    } else if s == APP_PGDN_SLOT {
+        Some(APP_PGDN_LABEL)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarginMode {
+    Main,
+    Emu,
+    App,
 }
 
 /// Index into `EMU_VOLUME_LABELS`, reset to `MUTE` whenever emulator mode
@@ -238,7 +261,7 @@ fn column_corners(s: i32, desk_right: bool) -> Corners {
     }
 }
 
-fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, emu: bool) -> u16 {
+fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, mode: MarginMode) -> u16 {
     if x < x0 || x > x1 || y < COL_Y0 || y > COL_Y1 {
         return 0x0000;
     }
@@ -255,19 +278,36 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, emu: bool) -
         let c = button_pixel(x, y, x0, g0, x1, g1, column_corners(s, desk_right), fill);
         // Gated on the face so ink never eats into the border.
         if c == fill {
-            let ink = if emu {
-                if desk_right {
-                    clockwise_label_pixel(emu_left_label(s), x, y, x0, x1, g0, g1)
-                } else {
-                    emu_right_label_pixel(s, x, y, x0, x1, g0, g1)
+            let ink = match mode {
+                MarginMode::Emu => {
+                    if desk_right {
+                        clockwise_label_pixel(emu_left_label(s), x, y, x0, x1, g0, g1)
+                    } else {
+                        emu_right_label_pixel(s, x, y, x0, x1, g0, g1)
+                    }
                 }
-            } else if desk_right {
-                let label = if HOLD_DOWN.load(Ordering::Relaxed) { "" } else { LEFT_LABELS[s as usize] };
-                clockwise_label_pixel(label, x, y, x0, x1, g0, g1)
-            } else if HOLD_DOWN.load(Ordering::Relaxed) {
-                None
-            } else {
-                column_arrow_pixel(s, x, y, x0, x1, g0, g1)
+                MarginMode::App => {
+                    if desk_right {
+                        let label = if HOLD_DOWN.load(Ordering::Relaxed) { "" } else { LEFT_LABELS[s as usize] };
+                        clockwise_label_pixel(label, x, y, x0, x1, g0, g1)
+                    } else if HOLD_DOWN.load(Ordering::Relaxed) {
+                        None
+                    } else if let Some(label) = app_right_label(s) {
+                        counterclockwise_label_pixel(label, x, y, x0, x1, g0, g1)
+                    } else {
+                        column_arrow_pixel(s, x, y, x0, x1, g0, g1)
+                    }
+                }
+                MarginMode::Main => {
+                    if desk_right {
+                        let label = if HOLD_DOWN.load(Ordering::Relaxed) { "" } else { LEFT_LABELS[s as usize] };
+                        clockwise_label_pixel(label, x, y, x0, x1, g0, g1)
+                    } else if HOLD_DOWN.load(Ordering::Relaxed) {
+                        None
+                    } else {
+                        column_arrow_pixel(s, x, y, x0, x1, g0, g1)
+                    }
+                }
             };
             if let Some(col) = ink {
                 return col;
@@ -362,10 +402,9 @@ fn column_arrow_pixel(s: i32, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: i32
     }
 }
 
-/// Top-left of a counter-clockwise rotated right-column emulator label in
-/// slot `s`, centred in the face inset by the corner radius.
-fn emu_right_label_origin(s: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> Option<(i32, i32)> {
-    let label = emu_right_label(s)?;
+/// Top-left of a counter-clockwise rotated right-column label, centred in the
+/// face inset by the corner radius.
+fn right_ccw_label_origin(label: &str, x0: i32, x1: i32, g0: i32, g1: i32) -> (i32, i32) {
     let n = label.len() as i32;
     let w = (FONT_CELL_H as i32) * BTN_LABEL_SCALE;
     let h = n * (FONT_CELL_W as i32) * BTN_LABEL_SCALE;
@@ -373,18 +412,17 @@ fn emu_right_label_origin(s: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> Option<
     let fx1 = x1 - BTN_RADIUS;
     let fy0 = g0 + BTN_RADIUS;
     let fy1 = g1 - BTN_RADIUS;
-    Some((
+    (
         fx0 + ((fx1 - fx0 + 1) - w) / 2,
         fy0 + ((fy1 - fy0 + 1) - h) / 2,
-    ))
+    )
 }
 
-/// The counter-clockwise rotated ink for a right-column emulator label in slot
-/// `s` at `(x, y)`: the mirror of the left column's clockwise words, first
-/// character at the bottom reading upward (TinyDesk's LABEL_CCW).
-fn emu_right_label_pixel(s: i32, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> Option<u16> {
-    let label = emu_right_label(s)?;
-    let (ox, oy) = emu_right_label_origin(s, x0, x1, g0, g1)?;
+/// The counter-clockwise rotated ink for a right-column label at `(x, y)`:
+/// the mirror of the left column's clockwise words, first character at the
+/// bottom reading upward (TinyDesk's LABEL_CCW).
+fn counterclockwise_label_pixel(label: &str, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> Option<u16> {
+    let (ox, oy) = right_ccw_label_origin(label, x0, x1, g0, g1);
     let cw = FONT_CELL_W as i32 * BTN_LABEL_SCALE;
     let ch = FONT_CELL_H as i32 * BTN_LABEL_SCALE;
     let dx = x - ox;
@@ -407,10 +445,18 @@ fn emu_right_label_pixel(s: i32, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: 
     }
 }
 
-fn bottom_pixel(x: i32, y: i32) -> u16 {
+/// The counter-clockwise rotated ink for a right-column emulator label in slot
+/// `s` at `(x, y)`.
+fn emu_right_label_pixel(s: i32, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> Option<u16> {
+    let label = emu_right_label(s)?;
+    counterclockwise_label_pixel(label, x, y, x0, x1, g0, g1)
+}
+
+fn bottom_pixel(x: i32, y: i32, mode: MarginMode) -> u16 {
     if x < BTN_X0 || x > BTN_X1 || y < BTN_Y0 || y > BTN_Y1 {
         return 0x0000;
     }
+    let labels = bottom_labels(mode);
     for s in 0..BTN_N {
         let (g0, g1) = btn_face_x(s);
         if x < g0 || x > g1 {
@@ -419,7 +465,7 @@ fn bottom_pixel(x: i32, y: i32) -> u16 {
         let c = button_pixel(x, y, g0, BTN_Y0, g1, BTN_Y1, bar_corners(s), COL_FILL);
         // Gate on the face so glyph ink can never eat into the violet border.
         if c == COL_FILL {
-            if let Some(col) = label_pixel(s, x, y) {
+            if let Some(col) = label_pixel(labels, s, x, y) {
                 return col;
             }
         }
@@ -428,11 +474,18 @@ fn bottom_pixel(x: i32, y: i32) -> u16 {
     0x0000
 }
 
+fn bottom_labels(mode: MarginMode) -> &'static [&'static str; BTN_N as usize] {
+    match mode {
+        MarginMode::App => &BTN_LABELS_APP,
+        _ => &BTN_LABELS,
+    }
+}
+
 /// Top-left of the 2x label inside bottom-strip slot `s`, centred in the face
 /// inset by the corner radius (TinyDesk's label_place bounds).
-fn label_origin(s: i32) -> (i32, i32) {
+fn label_origin(labels: &[&str; BTN_N as usize], s: i32) -> (i32, i32) {
     let (g0, g1) = btn_face_x(s);
-    let label = BTN_LABELS[s as usize];
+    let label = labels[s as usize];
     let n = label.len() as i32;
     let w = n * (FONT_CELL_W as i32) * BTN_LABEL_SCALE;
     let h = (FONT_CELL_H as i32) * BTN_LABEL_SCALE;
@@ -449,9 +502,9 @@ fn label_origin(s: i32) -> (i32, i32) {
 }
 
 /// The label ink for slot `s` at `(x, y)`, if this pixel is inside a lit glyph dot.
-fn label_pixel(s: i32, x: i32, y: i32) -> Option<u16> {
-    let label = BTN_LABELS[s as usize];
-    let (ox, oy) = label_origin(s);
+fn label_pixel(labels: &[&str; BTN_N as usize], s: i32, x: i32, y: i32) -> Option<u16> {
+    let label = labels[s as usize];
+    let (ox, oy) = label_origin(labels, s);
     let cw = FONT_CELL_W as i32 * BTN_LABEL_SCALE;
     let ch = FONT_CELL_H as i32 * BTN_LABEL_SCALE;
     let n = label.len() as i32;
@@ -554,7 +607,7 @@ pub fn paint_emu_right() -> Result<(), esp_hal::spi::Error> {
         (COL_Y0 - 1) as u16,
         (RIGHT_X1 - RIGHT_X0 + 2) as u16,
         (g1 - COL_Y0 + 2) as u16,
-        |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false, true),
+        |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false, MarginMode::Emu),
     )
 }
 
@@ -572,7 +625,7 @@ pub fn paint_emu_left() -> Result<(), esp_hal::spi::Error> {
         (COL_Y0 - 1) as u16,
         (LEFT_X1 - LEFT_X0 + 2) as u16,
         (g1 - COL_Y0 + 2) as u16,
-        |x, y| column_pixel(x, y, LEFT_X0, LEFT_X1, true, true),
+        |x, y| column_pixel(x, y, LEFT_X0, LEFT_X1, true, MarginMode::Emu),
     )
 }
 
@@ -615,9 +668,9 @@ pub fn cycle_emu_volume() -> u8 {
     next
 }
 
-/// Paints the two full side columns in main-UI mode with the current Hold
-/// state, including the sacrificial margins.
-fn paint_columns() -> Result<(), esp_hal::spi::Error> {
+/// Paints the two full side columns in `mode` with the current Hold state,
+/// including the sacrificial margins.
+fn paint_columns_mode(mode: MarginMode) -> Result<(), esp_hal::spi::Error> {
     if !co5300::is_ready() {
         return Ok(());
     }
@@ -630,7 +683,7 @@ fn paint_columns() -> Result<(), esp_hal::spi::Error> {
         (COL_Y0 - 1) as u16,
         (LEFT_X1 - LEFT_X0 + 2) as u16,
         (COL_Y1 - COL_Y0 + 2) as u16,
-        |x, y| column_pixel(x, y, LEFT_X0, LEFT_X1, true, false),
+        |x, y| column_pixel(x, y, LEFT_X0, LEFT_X1, true, mode),
     )?;
 
     // Right column: the sacrificial column is the framebuffer's own last
@@ -640,22 +693,17 @@ fn paint_columns() -> Result<(), esp_hal::spi::Error> {
         (COL_Y0 - 1) as u16,
         (RIGHT_X1 - RIGHT_X0 + 2) as u16,
         (COL_Y1 - COL_Y0 + 2) as u16,
-        |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false, false),
+        |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false, mode),
     )?;
 
     Ok(())
 }
 
-/// Paints all three margin groups: the two side columns and the bottom strip.
-pub fn paint() -> Result<(), esp_hal::spi::Error> {
-    HOLD_DOWN.store(false, Ordering::Relaxed);
+fn paint_bottom_mode(mode: MarginMode) -> Result<(), esp_hal::spi::Error> {
     if !co5300::is_ready() {
         return Ok(());
     }
     let off = co5300::PANEL_COL_OFFSET as i32;
-
-    paint_columns()?;
-
     // Bottom strip: one sacrificial column in the black margin below the left
     // column; no row can be spent without touching the framebuffer's last row.
     paint_rect(
@@ -663,8 +711,29 @@ pub fn paint() -> Result<(), esp_hal::spi::Error> {
         BTN_Y0 as u16,
         (BTN_X1 - BTN_X0 + 2) as u16,
         (BTN_Y1 - BTN_Y0 + 1) as u16,
-        bottom_pixel,
-    )?;
+        |x, y| bottom_pixel(x, y, mode),
+    )
+}
 
-    Ok(())
+/// Paints the two full side columns in main-UI mode with the current Hold
+/// state, including the sacrificial margins.
+fn paint_columns() -> Result<(), esp_hal::spi::Error> {
+    paint_columns_mode(MarginMode::Main)
+}
+
+/// Paints all three margin groups in the main UI: the two side columns and the
+/// bottom strip.
+pub fn paint() -> Result<(), esp_hal::spi::Error> {
+    HOLD_DOWN.store(false, Ordering::Relaxed);
+    paint_columns_mode(MarginMode::Main)?;
+    paint_bottom_mode(MarginMode::Main)
+}
+
+/// Paints all three margin groups with the launcher app labels: the right
+/// column's left/right arrows read PgUp/PgDn and the bottom strip's Next reads
+/// Up. Called when a launcher app claims app mode.
+pub fn paint_app() -> Result<(), esp_hal::spi::Error> {
+    HOLD_DOWN.store(false, Ordering::Relaxed);
+    paint_columns_mode(MarginMode::App)?;
+    paint_bottom_mode(MarginMode::App)
 }
