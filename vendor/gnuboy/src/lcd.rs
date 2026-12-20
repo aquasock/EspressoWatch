@@ -468,11 +468,11 @@ impl Gnuboy {
         if hard {
             self.vram.fill(0);
             self.oam = [0; 256];
-            self.pal = [0; 128];
+            // The boot ROM leaves every colour white.
+            self.pal = [0xFF; 128];
         }
         self.lcd_buf = LcdBuf([0; 320]);
-        self.lcd_wx = 0;
-        self.lcd_wy = self.ioregs[RI_WY] as i32;
+        self.window_row = -1;
         self.pal_dirty = true;
         self.lcd_cycles = 40;
     }
@@ -493,7 +493,7 @@ impl Gnuboy {
     }
 
     fn stat_change(&mut self, cpu: &mut crate::Cpu, stat: u8) {
-        self.ioregs[RI_STAT] = (self.ioregs[RI_STAT] & 0x7C) | (stat & 3);
+        self.ioregs[RI_STAT] = (self.ioregs[RI_STAT] & 0xFC) | (stat & 3);
         if stat != 1 {
             crate::hw::hw_interrupt_fields(
                 &mut self.ilines,
@@ -511,9 +511,26 @@ impl Gnuboy {
         self.ioregs[RI_LCDC] = b;
         if ((b ^ old) & 0x80) != 0 {
             self.ioregs[RI_LY] = 0;
-            self.stat_change(cpu, 2);
-            self.lcd_cycles = 40;
-            self.lcd_wy = self.ioregs[RI_WY] as i32;
+            self.window_row = -1;
+            if b & 0x80 != 0 {
+                self.lcd_show = LcdShow::FirstFrame;
+                self.window_check();
+                self.stat_change(cpu, 2);
+                self.lcd_cycles = 40;
+            } else {
+                // Off, it reports mode 0 of line 0 and raises no interrupt.
+                self.stat_change(cpu, 0);
+                self.lcd_cycles = 228;
+            }
+        }
+    }
+
+    /// The window belongs to this frame from the line on which LY matches WY,
+    /// whatever WY holds afterwards. Checked as each line starts.
+    #[inline(always)]
+    fn window_check(&mut self) {
+        if self.window_row < 0 && self.ioregs[RI_LY] == self.ioregs[RI_WY] {
+            self.window_row = 0;
         }
     }
 
@@ -571,7 +588,7 @@ impl Gnuboy {
 
     #[inline(never)]
     fn lcd_renderline(&mut self) {
-        if !self.vid_enabled {
+        if !self.vid_enabled || self.lcd_show != LcdShow::On {
             return;
         }
         let lcdc = self.ioregs[RI_LCDC];
@@ -586,19 +603,20 @@ impl Gnuboy {
         let u = sx & 7;
         let v = sy & 7;
 
-        let mut wx = self.ioregs[RI_WX] as i32 - 7;
-        let wy = self.lcd_wy;
-        if wy > sl || wy < 0 || wy > 143 || wx < -7 || wx > 160 || (lcdc & 0x20) == 0 {
-            wx = 160;
-        }
-        self.lcd_wx = wx;
-        let wv = (sl - wy) & 7;
-        let mut wt = (sl - wy) >> 3;
-        if self.window_offset != 0 && (lcdc & 0x20) != 0 {
-            wt %= self.window_offset;
-        }
-
         let cgb = self.is_cgb();
+        // On a Game Boy this bit turns the background and window off; on a Game
+        // Boy Color it puts every sprite in front of them.
+        let bg_on = lcdc & 0x01 != 0;
+
+        let mut wx = self.ioregs[RI_WX] as i32 - 7;
+        let row = self.window_row;
+        if row < 0 || wx >= 160 || (lcdc & 0x20) == 0 {
+            wx = 160;
+        } else {
+            self.window_row = row + 1;
+        }
+        let wv = row & 7;
+        let wt = row >> 3;
         let vram = self.vram.as_ptr();
         let vram1 = unsafe { vram.add(0x2000) };
         let oam = self.oam.as_ptr();
@@ -642,7 +660,16 @@ impl Gnuboy {
                     draw_tiles::<false>(&run, dest, count);
                 }
             }
-            if cgb && ns != 0 {
+            if !bg_on {
+                if cgb {
+                    for i in 0..ns {
+                        (*vs_ptr.add(i)).pri = 0;
+                    }
+                    fill_bytes(pri, 0, 160);
+                } else {
+                    fill_bytes(buf, 0, 160);
+                }
+            } else if cgb && ns != 0 {
                 bg_scan_pri(vram1, pri, lcdc, wx, s, t, u);
                 wnd_scan_pri(vram1, pri, lcdc, wx, wt);
             }
@@ -682,24 +709,11 @@ impl Gnuboy {
     #[inline(never)]
     fn lcd_emulate_slow(&mut self, cpu: &mut crate::Cpu) {
         if self.ioregs[RI_LCDC] & 0x80 == 0 {
-            match self.ioregs[RI_STAT] & 3 {
-                0 | 1 => {
-                    self.stat_change(cpu, 2);
-                    self.lcd_cycles += 40;
-                }
-                2 => {
-                    self.stat_change(cpu, 3);
-                    self.lcd_cycles += 86;
-                }
-                _ => {
-                    self.stat_change(cpu, 0);
-                    if (self.hdma & 0x80) != 0 {
-                        self.hw_hdma_cont(cpu);
-                    } else {
-                        self.lcd_cycles += 102;
-                    }
-                }
+            // Nothing happens but an HBlank transfer left running.
+            if (self.hdma & 0x80) != 0 {
+                self.hw_hdma_cont(cpu);
             }
+            self.lcd_cycles += 228;
             return;
         }
 
@@ -723,7 +737,7 @@ impl Gnuboy {
                         }
                         self.stat_change(cpu, 1);
                     } else {
-                        if self.ioregs[RI_STAT] == 0x48 {
+                        if self.ioregs[RI_STAT] == 0xC8 {
                             crate::hw::hw_interrupt_fields(
                                 &mut self.ilines,
                                 &mut self.ioregs,
@@ -732,6 +746,7 @@ impl Gnuboy {
                                 false,
                             );
                         }
+                        self.window_check();
                         self.stat_change(cpu, 2);
                         self.lcd_cycles += 40;
                     }
@@ -747,7 +762,9 @@ impl Gnuboy {
                         );
                         self.lcd_cycles += 218;
                     } else if self.ioregs[RI_LY] == 0 {
-                        self.lcd_wy = self.ioregs[RI_WY] as i32;
+                        self.window_row = -1;
+                        self.lcd_show = LcdShow::On;
+                        self.window_check();
                         self.stat_change(cpu, 2);
                         self.lcd_cycles += 40;
                     } else {

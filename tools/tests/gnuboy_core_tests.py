@@ -66,6 +66,18 @@ class TestGnuboyCore(unittest.TestCase):
     def test_sent_frame_stays_the_same_while_the_next_is_drawn(self):
         self.run_case("sent_frame")
 
+    def test_cartridge_banks(self):
+        self.run_case("mappers")
+
+    def test_hidden_window_carries_on_at_its_own_row(self):
+        self.run_case("window_rows")
+
+    def test_lcd_off_is_white_and_skips_a_frame(self):
+        self.run_case("lcd_off")
+
+    def test_halt_with_an_interrupt_waiting(self):
+        self.run_case("halt_pending")
+
     def test_audio(self):
         self.run_case("audio")
 

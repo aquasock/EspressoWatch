@@ -121,13 +121,13 @@ impl Gnuboy {
         w.raw(&self.ioregs);
 
         w.i32(self.lcd_cycles);
-        w.i32(self.lcd_wx);
-        w.i32(self.lcd_wy);
+        w.i32(0); // was the window's column
+        w.i32(self.window_row);
         w.i32(self.serial);
         w.i32(self.hdma);
         w.u32(self.frames);
         w.i32(self.colorize);
-        w.i32(self.window_offset);
+        w.i32(0); // was a per-game window correction
         w.u8(self.ilines);
         w.u8(self.pad);
         w.u8(self.hwtype);
@@ -225,6 +225,10 @@ impl Gnuboy {
 
         let mut ioregs = self.ioregs;
         r.raw_into(&mut ioregs)?;
+        // Older states do not have the unconnected bits set.
+        ioregs[RI_IF] |= 0xE0;
+        ioregs[RI_STAT] |= 0x80;
+        ioregs[RI_TAC] |= 0xF8;
         cpu.irq_take = cpu.ime && (ioregs[RI_IF] & cpu.ie) != 0;
         cpu.timer_shift = if ioregs[RI_TAC] & 0x04 != 0 {
             (((0i32.wrapping_sub(ioregs[RI_TAC] as i32)) & 3) << 1) + 1
@@ -233,13 +237,15 @@ impl Gnuboy {
         };
 
         let lcd_cycles = r.i32()?;
-        let lcd_wx = r.i32()?;
-        let lcd_wy = r.i32()?;
+        r.i32()?;
+        // Older states have WY here. They were taken between frames, and the row
+        // is reset before the next one is drawn.
+        let window_row = r.i32()?.clamp(-1, GB_HEIGHT as i32);
         let serial = r.i32()?;
         let hdma = r.i32()?;
         let frames = r.u32()?;
         let colorize = r.i32()?;
-        let window_offset = r.i32()?;
+        r.i32()?;
         let ilines = r.u8()?;
         let pad = r.u8()?;
         let hwtype = r.u8()?;
@@ -317,13 +323,11 @@ impl Gnuboy {
         self.cpu = cpu;
         self.ioregs = ioregs;
         self.lcd_cycles = lcd_cycles;
-        self.lcd_wx = lcd_wx;
-        self.lcd_wy = lcd_wy;
+        self.window_row = window_row;
         self.serial = serial;
         self.hdma = hdma;
         self.frames = frames;
         self.colorize = colorize;
-        self.window_offset = window_offset;
         self.ilines = ilines;
         self.pad = pad;
         self.hwtype = hwtype;
@@ -338,11 +342,16 @@ impl Gnuboy {
         self.cart.bankmode = bankmode;
         self.cart.enableram = enableram;
         self.cart.rombank = rombank;
+        if self.cart.mbc == MBC_MBC1 && bankmode != 0 {
+            // Older states have the 2-bit bank register only in `rambank` here.
+            self.cart.rombank |= (rambank & 3) << 5;
+        }
         self.cart.rambank = rambank;
         self.cart.sram_dirty = sram_dirty;
         self.cart.rtc = rtc;
         self.snd = snd;
         self.palette_slot = None;
+        self.lcd_show = LcdShow::On;
         self.hw_updatemap();
         Some(())
     }

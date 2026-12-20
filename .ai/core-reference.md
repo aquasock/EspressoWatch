@@ -201,6 +201,7 @@ rules:
 | How is an NMEA position field split into degrees and minutes | `RNS-019` |
 | What may set the clock, and which source wins | `TOL-007` |
 | Why does building a userland binary directly fail at link | `TOL-008`, `TOL-003` |
+| Where do the Game Boy test ROMs come from, and how is the emulator core scored | `TOL-009` |
 | Why does a board boot-loop when espfs needs formatting | `API-013` |
 | Why did the board take a minute to boot, or boot-loop, with a large espfs log | `FS-018`, `API-013` |
 | When does espfs compact automatically, and how long does compaction take | `FS-019` |
@@ -292,6 +293,7 @@ RNS-002: "A Reticulum identity hash is SHA-256 of the 64-byte public key truncat
 RNS-003: "A Reticulum single-destination announce is 167 bytes: a 2-byte header of flags and hops, the 16-byte destination hash, a 1-byte context, and a 148-byte payload of the 64-byte public key, 10-byte name hash, 10-byte random blob and 64-byte signature; the signature covers destination followed by public key, name hash and random blob, and the random blob's last five bytes are a big-endian unix timestamp that orders announce freshness"
 TOL-006: "kernel/build.rs shells out to `cargo` for each userland binary, so the esp toolchain's own cargo must come first on PATH; if the rustup shim resolves instead the nested build fails to load the pruned rust-src and reports a missing rust-src manifest for std, which reads as a dependency problem rather than a PATH one"
 TOL-008: "A userland binary exists only if its name is in the APPS array in kernel/build.rs, and it links only through the kernel build, which supplies -T.slots/espresso.x: a bare cargo build in userland/ fails with a missing linkall.x because the root .cargo/config.toml carries the kernel's flags"
+TOL-009: "The Game Boy core is scored on the host by tools/gameboy_accuracy.py against the c-sp game-boy-test-roms v7.0 collection, downloaded by URL and SHA-256 and never committed; most suites report through CPU registers, HRAM, the tile map or a reference picture"
 RNS-004: "A path request is addressed to the PLAIN destination rnstransport.path.request, whose address is the full hash of the name hash with no identity hash appended, so it differs from every single destination in this project; a client payload is the wanted hash then a 16-octet tag, and a transport node inserts its own identity hash between them"
 API-012: "This kernel's Mutex is not reentrant: locking it while a guard is alive panics with 'Kernel Mutex deadlock detected', and with the RTC watchdog armed that panic reboots the board, so an expression that names the same lock twice -- `L.lock().f = L.lock().f + 1` -- is a reset rather than a compile error"
 RNS-005: "A Reticulum link begins with a LINKREQUEST carrying the initiator's ephemeral X25519 and Ed25519 public keys and three signalling octets encoding MTU and mode; the link id is the truncated hash of the packet's hashable part with those signalling octets stripped, both sides derive a 64-octet key by HKDF-SHA256 salted with the link id, and the responder proves the destination identity with an Ed25519 signature over the link id, its own ephemeral public key, its signing public key and the signalling octets, returned in a PROOF packet whose LRPROOF context addresses the link id rather than the destination hash"
@@ -1521,6 +1523,21 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "Measurement on this bench 2026-12-13 (core-log entry 42)"
   verification: "Both failure modes were hit while adding libfb and fbdraw. Building userland on its own failed with `ld: cannot open linker script file linkall.x: No such file or directory` and succeeded unchanged once the kernel build was used instead. fbdraw was absent from the installed /bin until its name was added to APPS, after which the build log reported `userland fbdraw: 34224 -> 22356 B (95 fixups)` and the binary ran on the board."
 
+- record_id: TOL-009
+  kind: TOOLCHAIN
+  topic_id: TOL
+  title: "Public Game Boy test ROMs, and how each suite reports its result"
+  status: VERIFIED
+  verified_date: 2026-12-19
+  statement: "c-sp/game-boy-test-roms v7.0 packages the Blargg, Mooneye, Gambatte, gbmicrotest, SameSuite, AGE, Mealybug, acid2, rtc3test and other suites in one release zip. Mooneye-style tests pass with B,C,D,E,H,L = 3,5,8,13,21,34; gbmicrotest writes 0x01 to 0xFF82; Blargg prints `Passed` through the tile map; Gambatte draws hexadecimal digits whose expected value is in the file name after `_out` for the named hardware revision, using the digit shapes in gambatte-core's test/testrunner.cpp; the rest are compared with a PNG beside the ROM."
+  consequence: "Run `python3 tools/gameboy_accuracy.py` on the host, with `--save` before an emulator edit and `--against` after it. The ROMs are kept in target/gameboy-accuracy and must not be committed. The core picks DMG or CGB from the cartridge header, so Blargg's dmg_sound and oam_bug ROMs would run in CGB mode and are left out. A low total is expected, because the core draws whole lines and updates hardware in 8-cycle batches; the list of changed tests is the useful output."
+  sources:
+    - "https://github.com/c-sp/game-boy-test-roms release v7.0, zip sha256 b9a9d7a1075aa35a3d07c07c34974048672d8520dca9e07a50178f5860c3832c"
+    - "https://github.com/pokemon-speedrunning/gambatte-core commit d819bad196, test/testrunner.cpp"
+    - "tools/gameboy_accuracy.py: plan and run"
+    - "Measurement on this host 2026-12-19 (core-log entry 86)"
+  verification: "The tool ran 4,210 tests in 11 seconds and scored the core at commit 76b7985 at 1,247 and the entry 86 core at 1,639. An earlier script with the same pass rules scored binjgb, an independent emulator, well above this core on the Gambatte, gbmicrotest and Mooneye suites, so the rules do accept a more accurate emulator."
+
 - record_id: API-013
   kind: EXTERNAL
   topic_id: API
@@ -1894,16 +1911,16 @@ Records are grouped in the order of the topic catalog, and numbered within each 
   topic_id: DEV
   title: "Game Boy sprite priority is resolved before background priority, so a hidden higher-priority sprite masks lower-priority ones"
   status: VERIFIED
-  verified_date: 2026-12-16
+  verified_date: 2026-12-19
   statement: "On the Game Boy, opaque sprite pixels are considered in drawing-priority order -- in CGB mode the lowest OAM index first, and in DMG the lower X coordinate first with OAM index breaking ties -- and one sprite pixel is selected before its BG/OBJ priority attribute is applied. If that selected sprite pixel is hidden behind BG color 1-3, it still masks lower-priority sprites at the same position, so the background is shown instead; in CGB mode the BG map attribute bit 7, OAM priority bit 7 and LCDC bit 0 combine, with BG priority when LCDC bit 0 and either priority bit are set. C gnuboy's `spr_scan` instead leaves the previous lower-priority sprite pixel in place when a sprite is hidden."
-  consequence: "`vendor/gnuboy/src/lcd.rs` `spr_scan` now copies the saved background pixel from `bgdup` back over the destination when an opaque sprite pixel is hidden by BG priority, in both the OAM-priority branch and the CGB BG-priority branch, so the Rust port follows the hardware rather than C gnuboy's show-through behaviour. The divergence is deliberate: host picture tests in `tools/tests/gnuboy_host/main.rs` compare the core against an independent per-pixel hardware-rule renderer and include a targeted `sprite_priority` case, and any future port update must preserve this rule. The Game Boy priority rule and CGB flag table are from Pan Docs (`OAM.md` Drawing priority, `Tile_Maps.md` BG-to-OBJ Priority in CGB Mode)."
+  consequence: "`vendor/gnuboy/src/lcd.rs` `spr_scan` now copies the saved background pixel from `bgdup` back over the destination when an opaque sprite pixel is hidden by BG priority, in both the OAM-priority branch and the CGB BG-priority branch, so the Rust port follows the hardware rather than C gnuboy's show-through behaviour. With LCDC bit 0 clear in CGB mode, `lcd_renderline` clears the priority data first so that every sprite is in front; in DMG mode it blanks the background and window. The divergence is deliberate: host picture tests in `tools/tests/gnuboy_host/main.rs` compare the core against an independent per-pixel hardware-rule renderer and include a targeted `sprite_priority` case, and any future port update must preserve this rule. The Game Boy priority rule and CGB flag table are from Pan Docs (`OAM.md` Drawing priority, `Tile_Maps.md` BG-to-OBJ Priority in CGB Mode)."
   sources:
     - "Pan Docs (gbdev/pandocs): OAM.md 'Drawing priority' and 'Interaction with BG over OBJ flag'; Tile_Maps.md 'BG-to-OBJ Priority in CGB Mode'"
     - "vendor/gnuboy/src/lcd.rs: spr_scan"
     - "Escapement/third_party/gnuboy/lcd.c: spr_scan, the C reference that shows the old behaviour"
     - "tools/tests/gnuboy_host/main.rs: Scene::pixel and sprite_priority"
     - "Measurement on this host 2026-12-16 (core-log entry 53): the old core failed the targeted case on 64 pixels and random scenes 3, 6 and 7"
-  verification: "Confirmed on the host 2026-12-16: the targeted sprite-priority case and random picture cases failed before the fix and passed after it, with the full host suite at 677 of 677 tests and one skip. The release image (2,814,064 bytes, sha256 c3a53f77b7cc80da9f2abe5f6806c8e9d5760f58e9e8d87764cba5b7ac613d9f) was flashed at 0x20000 with the hash verified, booted to the userland shell, and the operator tested it on the watch and reported `works great. pass.`"
+  verification: "Confirmed on the host 2026-12-16: the targeted sprite-priority case and random picture cases failed before the fix and passed after it, with the full host suite at 677 of 677 tests and one skip. The release image (2,814,064 bytes, sha256 c3a53f77b7cc80da9f2abe5f6806c8e9d5760f58e9e8d87764cba5b7ac613d9f) was flashed at 0x20000 with the hash verified, booted to the userland shell, and the operator tested it on the watch and reported `works great. pass.` Revised 2026-12-19 (core-log entry 86): added the LCDC bit 0 handling, confirmed by the cgb-acid2 and dmg-acid2 pictures and the random picture cases, which now clear that bit too."
 
 - record_id: DEV-018
   kind: DEVICE

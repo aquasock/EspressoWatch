@@ -46,6 +46,9 @@ fn pad_refresh_fields(
     }
 }
 
+/// One second of the cartridge clock, in 2 MHz cycles.
+const RTC_SECOND: i32 = 1 << 21;
+
 impl Gnuboy {
     // The map entries are stored pre-biased by the page's base address, as in
     // gnuboy's C core: a mapped access is p[a] with the full 16-bit address, so
@@ -120,15 +123,16 @@ impl Gnuboy {
         let v = b as i32;
         match rtc.sel & 0xf {
             0x8 => {
-                rtc.s = v % 60;
+                rtc.s = v & 0x3F;
+                rtc.ticks = 0;
                 rtc.regs[0] = rtc.s;
             }
             0x9 => {
-                rtc.m = v % 60;
+                rtc.m = v & 0x3F;
                 rtc.regs[1] = rtc.m;
             }
             0xA => {
-                rtc.h = v % 24;
+                rtc.h = v & 0x1F;
                 rtc.regs[2] = rtc.h;
             }
             0xB => {
@@ -145,31 +149,48 @@ impl Gnuboy {
         rtc.dirty = 1;
     }
 
-    fn rtc_tick(&mut self) {
+    /// Runs the cartridge clock for `cycles` at 2 MHz. It has its own crystal,
+    /// so it keeps going while the LCD is off.
+    #[inline(always)]
+    pub(crate) fn rtc_advance(&mut self, cycles: i32) {
+        if self.cart.has_rtc {
+            self.rtc_tick(cycles);
+        }
+    }
+
+    #[inline(never)]
+    fn rtc_tick(&mut self, cycles: i32) {
         let rtc = &mut self.cart.rtc;
         if (rtc.flags & 0x40) != 0 {
             return;
         }
-        rtc.ticks += 1;
-        if rtc.ticks >= 60 {
-            rtc.s += 1;
-            if rtc.s >= 60 {
-                rtc.m += 1;
-                if rtc.m >= 60 {
-                    rtc.h += 1;
-                    if rtc.h >= 24 {
-                        rtc.d += 1;
-                        if rtc.d >= 512 {
-                            rtc.d = 0;
-                            rtc.flags |= 0x80;
-                        }
-                        rtc.h = 0;
-                    }
-                    rtc.m = 0;
-                }
-                rtc.s = 0;
-            }
-            rtc.ticks = 0;
+        rtc.ticks += cycles;
+        if rtc.ticks < RTC_SECOND {
+            return;
+        }
+        rtc.ticks -= RTC_SECOND;
+        // The counters are 6, 6 and 5 bits wide and carry only on reaching 60,
+        // 60 and 24. A game can write a larger value, which then counts up to
+        // the width of the register and wraps without a carry.
+        rtc.s = (rtc.s + 1) & 0x3F;
+        if rtc.s != 60 {
+            return;
+        }
+        rtc.s = 0;
+        rtc.m = (rtc.m + 1) & 0x3F;
+        if rtc.m != 60 {
+            return;
+        }
+        rtc.m = 0;
+        rtc.h = (rtc.h + 1) & 0x1F;
+        if rtc.h != 24 {
+            return;
+        }
+        rtc.h = 0;
+        rtc.d += 1;
+        if rtc.d >= 512 {
+            rtc.d = 0;
+            rtc.flags |= 0x80;
         }
     }
 
@@ -252,18 +273,36 @@ impl Gnuboy {
         self.hdma = 0;
         self.pad = 0;
 
-        self.ioregs = [0; 256];
+        // Unconnected registers and bits read as 1.
+        self.ioregs = [0xFF; 256];
+        self.ioregs[RI_P1] = 0xCF;
+        self.ioregs[RI_SB..=RI_TMA].fill(0);
+        self.ioregs[RI_DIV] = if self.is_cgb() { 0x1E } else { 0xAB };
+        self.ioregs[RI_SC] = if self.is_cgb() { 0x7C } else { 0x7E };
+        self.ioregs[0x03] = 0xFF;
+        self.ioregs[RI_TAC] = 0xF8;
+        self.ioregs[RI_IF] = 0xE1;
+        self.ioregs[0x10..RI_LCDC].fill(0);
+        self.ioregs[RI_STAT] = 0x80;
+        self.ioregs[RI_SCY..=RI_LYC].fill(0);
+        self.ioregs[RI_WY..=RI_WX].fill(0);
+        if self.is_cgb() {
+            self.ioregs[RI_KEY1] = 0x7E;
+            self.ioregs[RI_HDMA1..=RI_HDMA4].fill(0);
+            self.ioregs[RI_BCPS..=RI_OCPD].fill(0);
+        }
+        self.ioregs[0x80..].fill(0);
         self.cpu.ie = 0;
         self.cpu.irq_take = false;
         self.cpu.timer_shift = 0;
-        self.ioregs[RI_P1] = 0xFF;
         self.ioregs[RI_LCDC] = 0x91;
         self.ioregs[RI_BGP] = 0xFC;
         self.ioregs[RI_OBP0] = 0xFF;
         self.ioregs[RI_OBP1] = 0xFF;
-        self.ioregs[RI_SVBK] = 0xF9;
-        self.ioregs[RI_HDMA5] = 0xFF;
-        self.ioregs[RI_VBK] = 0xFE;
+        if self.is_cgb() {
+            self.ioregs[RI_SVBK] = 0xF9;
+            self.ioregs[RI_VBK] = 0xFE;
+        }
 
         if hard {
             self.wram.fill(0xFF);
@@ -284,8 +323,47 @@ impl Gnuboy {
 
     pub(crate) fn hw_vblank(&mut self) {
         self.frames = self.frames.wrapping_add(1);
-        self.rtc_tick();
         self.sound_emulate();
+    }
+
+    /// The video RAM bank seen at 0x8000. A Game Boy has one bank and no
+    /// register for it.
+    fn vram_bank(&self) -> usize {
+        if self.is_cgb() {
+            (self.ioregs[RI_VBK] & 1) as usize
+        } else {
+            0
+        }
+    }
+
+    /// The work RAM bank seen at 0xD000. A Game Boy always has bank 1 there.
+    fn wram_bank(&self) -> usize {
+        if self.is_cgb() {
+            core::cmp::max(self.ioregs[RI_SVBK] & 7, 1) as usize
+        } else {
+            1
+        }
+    }
+
+    /// The ROM banks seen at 0x0000 and 0x4000.
+    ///
+    /// On MBC1 `rombank` is the 5-bit register with the 2-bit one above it, and
+    /// in mode 1 the 2-bit register also applies to 0x0000. A multi-game
+    /// cartridge leaves out the 5-bit register's top line.
+    fn rom_banks(&self) -> (usize, usize) {
+        let cart = &self.cart;
+        let mask = cart.romsize - 1;
+        let (mut low, mut high) = (0, cart.rombank);
+        if cart.mbc == MBC_MBC1 {
+            if cart.bankmode != 0 {
+                low = high & 0x60;
+            }
+            if cart.multicart {
+                low >>= 1;
+                high = (high & 0x60) >> 1 | high & 0x0F;
+            }
+        }
+        ((low & mask) as usize, (high & mask) as usize)
     }
 
     pub(crate) fn hw_updatemap(&mut self) {
@@ -297,11 +375,12 @@ impl Gnuboy {
         }
 
         let rom = self.rom.as_ptr();
-        let rombank = (self.cart.rombank & (self.cart.romsize - 1)) as usize;
+        let (low, rombank) = self.rom_banks();
 
         // Bank 0 (0x0000-0x3FFF), four pages sharing the bank base.
+        let lowptr = unsafe { rom.add(low * 0x4000) };
         for i in 0..4 {
-            self.rmap[i] = rom;
+            self.rmap[i] = lowptr;
         }
 
         // Switchable ROM bank (0x4000-0x7FFF).
@@ -312,7 +391,7 @@ impl Gnuboy {
         }
 
         // Video RAM (0x8000-0x9FFF).
-        let vbank = (self.ioregs[RI_VBK] & 1) as usize;
+        let vbank = self.vram_bank();
         let vptr = unsafe { self.vram.as_mut_ptr().add(vbank * 0x2000) };
         let vbiased = vptr.wrapping_sub(0x8000);
         self.rmap[8] = vbiased as *const u8;
@@ -331,43 +410,54 @@ impl Gnuboy {
         self.rmap[0xE] = we as *const u8;
         self.wmap[0xE] = we;
 
-        if self.is_cgb() {
-            let svbk = self.ioregs[RI_SVBK] & 7;
-            let bank = (if svbk != 0 { svbk } else { 1 }) as usize;
-            let dptr = unsafe { wptr.add(bank * 0x1000) };
-            let wd = dptr.wrapping_sub(0xD000);
-            self.rmap[0xD] = wd as *const u8;
-            self.wmap[0xD] = wd;
+        let dptr = unsafe { wptr.add(self.wram_bank() * 0x1000) };
+        let wd = dptr.wrapping_sub(0xD000);
+        self.rmap[0xD] = wd as *const u8;
+        self.wmap[0xD] = wd;
+    }
+
+    /// Where cartridge RAM address `a` is in `ram`. MBC2 has 512 cells, which
+    /// repeat over the whole area.
+    #[inline(always)]
+    fn ram_index(&self, a: u16) -> usize {
+        if self.cart.mbc == MBC_MBC2 {
+            a as usize & 0x1FF
+        } else {
+            self.cart.rambank as usize * 0x2000 + (a as usize & 0x1FFF)
         }
     }
 
     fn mbc_write(&mut self, a: u16, mut b: u8) {
         match self.cart.mbc {
-            MBC_MBC1 => match a & 0xE000 {
-                0x0000 => self.cart.enableram = ((b & 0x0F) == 0x0A) as i32,
-                0x2000 => {
-                    if (b & 0x1F) == 0 {
-                        b = 0x01;
+            MBC_MBC1 => {
+                match a & 0xE000 {
+                    0x0000 => self.cart.enableram = ((b & 0x0F) == 0x0A) as i32,
+                    0x2000 => {
+                        if (b & 0x1F) == 0 {
+                            b = 0x01;
+                        }
+                        self.cart.rombank =
+                            (self.cart.rombank & 0x60) | ((b & 0x1F) as u32);
                     }
-                    self.cart.rombank =
-                        (self.cart.rombank & 0x60) | ((b & 0x1F) as u32);
-                }
-                0x4000 => {
-                    if self.cart.bankmode != 0 {
-                        self.cart.rambank = (b & 0x03) as u32;
-                    } else {
+                    0x4000 => {
                         self.cart.rombank =
                             (self.cart.rombank & 0x1F) | (((b & 3) as u32) << 5);
                     }
+                    _ => self.cart.bankmode = (b & 1) as i32,
                 }
-                0x6000 => self.cart.bankmode = (b & 1) as i32,
-                _ => {}
-            },
-            MBC_MBC2 => {
-                if (a & 0xC100) == 0x0000 {
+                // Mode 1 also puts the 2-bit register on the RAM bank lines.
+                self.cart.rambank = if self.cart.bankmode != 0 {
+                    (self.cart.rombank >> 5) & (self.cart.ramsize - 1)
+                } else {
+                    0
+                };
+            }
+            // One register range; address line 8 chooses the register.
+            MBC_MBC2 if a < 0x4000 => {
+                if a & 0x0100 == 0 {
                     self.cart.enableram = ((b & 0x0F) == 0x0A) as i32;
-                } else if (a & 0xC100) == 0x0100 {
-                    self.cart.rombank = (b & 0x0F) as u32;
+                } else {
+                    self.cart.rombank = core::cmp::max(b & 0x0F, 1) as u32;
                 }
             }
             MBC_HUC3 | MBC_MBC3 => match a & 0xE000 {
@@ -450,8 +540,7 @@ impl Gnuboy {
         match a & 0xE000 {
             0x0000 | 0x2000 | 0x4000 | 0x6000 => self.mbc_write(a, b),
             0x8000 => {
-                let bank = (self.ioregs[RI_VBK] & 1) as usize;
-                let idx = bank * 0x2000 + (a as usize & 0x1FFF);
+                let idx = self.vram_bank() * 0x2000 + (a as usize & 0x1FFF);
                 self.vram[idx] = b;
             }
             0xA000 => {
@@ -461,8 +550,7 @@ impl Gnuboy {
                 if matches!(self.cart.rtc.sel & 0xf, 0x8..=0xC) {
                     self.rtc_write(b);
                 } else {
-                    let idx = self.cart.rambank as usize * 0x2000
-                        + (a as usize & 0x1FFF);
+                    let idx = self.ram_index(a);
                     if self.ram[idx] != b {
                         self.ram[idx] = b;
                         self.cart.sram_dirty |= 1 << self.cart.rambank;
@@ -473,8 +561,7 @@ impl Gnuboy {
                 let bank = if (a & 0xF000) == 0xC000 {
                     0usize
                 } else {
-                    let svbk = self.ioregs[RI_SVBK] & 7;
-                    (if svbk != 0 { svbk } else { 1 }) as usize
+                    self.wram_bank()
                 };
                 let idx = bank * 0x1000 + (a as usize & 0x0FFF);
                 self.wram[idx] = b;
@@ -507,12 +594,17 @@ impl Gnuboy {
                             } else {
                                 self.serial = 0;
                             }
-                            self.ioregs[r] = b;
+                            self.ioregs[r] = b | if self.is_cgb() { 0x7C } else { 0x7E };
                         }
-                        RI_DIV => self.ioregs[r] = 0,
+                        RI_DIV => {
+                            // The timer counts the same clock divider.
+                            self.ioregs[r] = 0;
+                            cpu.div = 0;
+                            cpu.timer = 0;
+                        }
                         RI_TIMA | RI_TMA => self.ioregs[r] = b,
                         RI_TAC => {
-                            self.ioregs[r] = b;
+                            self.ioregs[r] = b | 0xF8;
                             cpu.timer_shift = if b & 0x04 != 0 {
                                 (((0i32.wrapping_sub(b as i32)) & 3) << 1) + 1
                             } else {
@@ -520,13 +612,13 @@ impl Gnuboy {
                             };
                         }
                         RI_IF => {
-                            self.ioregs[r] = b & 0x1F;
+                            self.ioregs[r] = b | 0xE0;
                             cpu.irq_take = cpu.ime && (self.ioregs[r] & cpu.ie) != 0;
                         }
                         RI_LCDC => self.lcd_lcdc_change(cpu, b),
                         RI_STAT => {
                             self.ioregs[r] =
-                                (self.ioregs[r] & 0x07) | (b & 0x78);
+                                0x80 | (self.ioregs[r] & 0x07) | (b & 0x78);
                             if !self.is_cgb() && (self.ioregs[r] & 2) == 0 {
                                 hw_interrupt_fields(
                                     &mut self.ilines,
@@ -557,7 +649,7 @@ impl Gnuboy {
                         }
                         RI_IE => {
                             let v = b & 0x1F;
-                            self.ioregs[r] = v;
+                            self.ioregs[r] = b;
                             cpu.ie = v;
                             cpu.irq_take = cpu.ime && (self.ioregs[RI_IF] & v) != 0;
                         }
@@ -568,7 +660,7 @@ impl Gnuboy {
                             match r {
                                 RI_KEY1 => {
                                     self.ioregs[r] =
-                                        (self.ioregs[r] & 0x80) | (b & 0x01);
+                                        0x7E | (self.ioregs[r] & 0x80) | (b & 0x01);
                                 }
                                 RI_VBK => {
                                     self.ioregs[r] = b | 0xFE;
@@ -654,14 +746,13 @@ impl Gnuboy {
             return self.ioregs[(a & 0xFF) as usize];
         }
         match a & 0xE000 {
-            0x0000 | 0x2000 => self.rom[(a & 0x3FFF) as usize],
+            0x0000 | 0x2000 => self.rom[self.rom_banks().0 * 0x4000 + (a & 0x3FFF) as usize],
             0x4000 | 0x6000 => {
-                let bank = (self.cart.rombank & (self.cart.romsize - 1)) as usize;
+                let bank = self.rom_banks().1;
                 self.rom[bank * 0x4000 + (a & 0x3FFF) as usize]
             }
             0x8000 => {
-                let bank = (self.ioregs[RI_VBK] & 1) as usize;
-                self.vram[bank * 0x2000 + (a & 0x1FFF) as usize]
+                self.vram[self.vram_bank() * 0x2000 + (a & 0x1FFF) as usize]
             }
             0xA000 => {
                 if self.cart.enableram == 0 {
@@ -670,16 +761,15 @@ impl Gnuboy {
                 if matches!(self.cart.rtc.sel & 0xf, 0x8..=0xC) {
                     return self.cart.rtc.regs[(self.cart.rtc.sel & 7) as usize] as u8;
                 }
-                let idx =
-                    self.cart.rambank as usize * 0x2000 + (a & 0x1FFF) as usize;
-                self.ram[idx]
+                let v = self.ram[self.ram_index(a)];
+                // MBC2 has 4-bit RAM; the upper data lines float high.
+                if self.cart.mbc == MBC_MBC2 { v | 0xF0 } else { v }
             }
             0xC000 => {
                 let bank = if (a & 0xF000) == 0xC000 {
                     0usize
                 } else {
-                    let svbk = self.ioregs[RI_SVBK] & 7;
-                    (if svbk != 0 { svbk } else { 1 }) as usize
+                    self.wram_bank()
                 };
                 self.wram[bank * 0x1000 + (a & 0x0FFF) as usize]
             }

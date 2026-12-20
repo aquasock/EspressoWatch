@@ -2937,3 +2937,42 @@ Continue the approved accuracy work on the host: run the test ROM collections on
 - User Test: PASS
 
 ---
+
+## 86 COMMIT Unreleased 2026-12-19T23:56:15-07:00
+
+#### Coming From:
+
+Unreleased 76b7985
+
+#### Purpose:
+
+Correct the Game Boy core's visible and crash-prone accuracy faults found by public test ROMs without slowing the heaviest Game Boy Color games.
+
+#### Outcome:
+
+The operator set the goal as the most accuracy possible without the heaviest Game Boy Color games dropping below full speed, not cycle accuracy, and approved three batches of fixes; this entry is batch 1. Comparing the Rust core with the original C gnuboy showed that nearly all the failures are inherited, not port errors. The core now has correct MBC1 and MBC2 banking including MBC1 multicarts (one MBC1 ROM used to panic it), a window line counter that replaces a per-game correction, sprite priority with LCDC bit 0 clear, a white picture while the LCD is off with the first frame after it returns not shown, HALT that does not sleep when an interrupt is already waiting, unused register bits that read as 1, and an MBC3 clock that counts emulated cycles. The new `tools/gameboy_accuracy.py` downloads the ROM collection by hash, keeps it out of the repository and scores the core in about 11 seconds: 1,247 of 4,210 tests passed before and 1,639 now, with 410 gained and 18 lost. The lost ones are mostly timer and interrupt timing and were judged, not proven, to have passed only through the 8-cycle rounding. The first build was about 13% slower on the watch (Harry Potter and the Sorcerer's Stone 13,066 us, Zelda DX 11,130 us) because wrapping the opcode match in a loop for the HALT bug made the compiler spill more of `cpu_emulate` to the stack; that bug's repeated opcode was therefore left out, which gave up 10 tests, and the sprite case was moved out of `spr_scan`. The final build averages 11,531 us with 5 of 2,000 frames over budget and 10,019 us with none over, against 11,559 us and 10,111 us before. On the host, savestates made by the old core load, and of 12,000 scripted frames from a savestate 100 differ in Zelda DX and 464 in Harry Potter; those inspected were LCD-off frames, where the old core left a half-erased menu on screen. Four new host cases cover the mappers, window, LCD-off and HALT changes and fail on the old core, and the suite ran 714 tests with none failing. The image (2,832,048 bytes, sha256 `3e0c8e207aa9c1de93e93d6fee8d8bd08649cf35580162d34d333bf3564b6ed8`) was flashed at `0x20000` with the hash verified. The operator tested Harry Potter only and passed it; Zelda DX and original Game Boy games have not been tested by the operator on this build, and the session was still running when this was written, so its counters were not collected. README and reference record DEV-017 were updated and TOL-009 was added. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry against the template.
+
+#### Next Steps:
+
+First have the operator finish checking this build, which is on the watch: Zelda DX's menu and an existing savestate, and an original non-Color Game Boy game, as only test ROMs have exercised that path. Then do approved batch 2, sound: register read masks, length counters and their extra clocking on trigger, sweep calculation on trigger with period 0 counted as 8, channels silenced when their DAC is off, and registers cleared at power-off; start from the Blargg `cgb_sound` messages. Batch 3 follows on its own because it is the riskiest: replace the fixed 8-cycle hardware batch with updates on I/O access or at the next event, which should recover the lost timing tests and the rtc3test clock test that still reads wrong. Effects within a scanline and cycle-exact sound or memory timing are agreed to be skipped. For each batch save a score with `tools/gameboy_accuracy.py --save` first, compare with `--against`, then run `gbc <rom> 2000 stats` on the watch for both games against the averages above; anything that takes Harry Potter below full speed comes back out, and the size and stack frame of `cpu_emulate` in the disassembly show a bad compile before flashing. Harry Potter still has a few frames of about 31 ms and small audio drops, neither diagnosed, and the 120 MHz memory setting has not been tested hot or on a low battery.
+
+#### Files Modified:
+
+- README.md
+- tools/gameboy_accuracy.py
+- tools/gameboy_accuracy/runner.rs
+- tools/tests/gnuboy_core_tests.py
+- tools/tests/gnuboy_host/main.rs
+- vendor/gnuboy/src/cpu.rs
+- vendor/gnuboy/src/hw.rs
+- vendor/gnuboy/src/lcd.rs
+- vendor/gnuboy/src/lib.rs
+- vendor/gnuboy/src/state.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

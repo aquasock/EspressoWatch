@@ -154,7 +154,7 @@ impl Scene {
             vram,
             oam,
             palettes: (0..128).map(|_| rng.next()).collect(),
-            lcdc: 0x81 | rng.next() & 0x7E,
+            lcdc: 0x80 | rng.next() & 0x7F,
             scy: rng.next(),
             scx: rng.next(),
             wy: rng.next() % 160,
@@ -242,7 +242,8 @@ impl Scene {
                 // The highest-priority opaque sprite takes the pixel first,
                 // even if the background then covers it; only that sprite's
                 // priority decides whether the background is drawn instead.
-                if back == 0 || (o[3] | attr) & 0x80 == 0 {
+                // LCDC bit 0 clear puts every sprite in front.
+                if back == 0 || self.lcdc & 0x01 == 0 || (o[3] | attr) & 0x80 == 0 {
                     colour = 32 + (o[3] & 7) as usize * 4 + front as usize;
                 }
                 break;
@@ -431,6 +432,191 @@ fn sent_frame() -> u32 {
     if several == 0 {
         eprintln!("no frame used more than one palette");
         failed += 1;
+    }
+    failed
+}
+
+/// Runs `code` from 0x150 on a cartridge of type `kind` with `banks` ROM banks
+/// and the header's RAM size `ram`. Each bank's number is at its start + 0x3FF0,
+/// and the code is in all of them, as some mappers can move the low one.
+fn cartridge(kind: u8, banks: usize, ram: u8, code: &[u8]) -> Vec<u8> {
+    let mut rom = vec![0u8; banks * 0x4000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x147] = kind;
+    rom[0x148] = (banks / 2).trailing_zeros() as u8;
+    rom[0x149] = ram;
+    rom[0x150..0x150 + code.len()].copy_from_slice(code);
+    let first = rom[..0x4000].to_vec();
+    for (n, bank) in rom.chunks_mut(0x4000).enumerate() {
+        bank.copy_from_slice(&first);
+        bank[0x3FF0] = n as u8;
+    }
+    rom
+}
+
+/// Writes (address, value) pairs.
+fn pokes(writes: &[(u16, u8)]) -> Vec<u8> {
+    writes.iter().flat_map(|&(a, v)| [0x3E, v, 0xEA, a as u8, (a >> 8) as u8]).collect()
+}
+
+/// Reads each address and keeps the values in work RAM, which is then shown by
+/// copying it to save RAM bank 0.
+fn mappers() -> u32 {
+    let mut failed = 0;
+    let mut case = |name: &str, kind: u8, banks: usize, ram: u8, writes: &[(u16, u8)],
+                    reads: &[u16], back: &[(u16, u8)], want: &[u8]| {
+        let mut code = pokes(writes);
+        for (i, a) in reads.iter().enumerate() {
+            code.extend([0xFA, *a as u8, (a >> 8) as u8, 0xEA, i as u8, 0xC0]);
+        }
+        code.extend(pokes(back));
+        for i in 0..reads.len() as u8 {
+            code.extend([0xFA, i, 0xC0, 0xEA, 0x40 + i, 0xA0]);
+        }
+        code.extend([0x18, 0xFE]);
+        let mut gb = boot(cartridge(kind, banks, ram, &code));
+        for _ in 0..3 {
+            gb.run_frame(false);
+        }
+        let got: Vec<u8> = gb.sram()[0x40..0x40 + want.len()].to_vec();
+        if got != want {
+            eprintln!("{name}: read {got:02x?}, want {want:02x?}");
+            failed += 1;
+        }
+    };
+    let (low, high) = (0x3FF0, 0x7FF0);
+    // MBC1, 2 MiB: both bank registers make the bank in mode 0, and in mode 1
+    // the upper one also moves the low area.
+    case("MBC1 mode 0", 3, 128, 2, &[(0x0000, 0x0A), (0x2000, 0x05), (0x4000, 2)],
+         &[low, high], &[], &[0x00, 0x45]);
+    case("MBC1 mode 1 set last", 3, 128, 2,
+         &[(0x0000, 0x0A), (0x2000, 0x05), (0x4000, 2), (0x6000, 1)],
+         &[low, high], &[(0x6000, 0)], &[0x40, 0x45]);
+    case("MBC1 mode 1 set first", 3, 128, 2,
+         &[(0x0000, 0x0A), (0x6000, 1), (0x2000, 0x05), (0x4000, 3)],
+         &[low, high], &[(0x6000, 0)], &[0x60, 0x65]);
+    // RAM banks, and one bank's worth of RAM seen through every bank number.
+    case("MBC1 32 KiB RAM", 3, 8, 3,
+         &[(0x0000, 0x0A), (0xA000, 0x11), (0x6000, 1), (0x4000, 3), (0xA000, 0x44)],
+         &[0xA000], &[(0x4000, 0)], &[0x44]);
+    case("MBC1 8 KiB RAM", 3, 8, 2,
+         &[(0x0000, 0x0A), (0xA000, 0x11), (0x6000, 1), (0x4000, 3)],
+         &[0xA000], &[], &[0x11]);
+    // MBC2: address line 8 picks the register, bank 0 reads as 1, and the RAM is
+    // 512 four-bit cells that repeat.
+    case("MBC2 ROM", 6, 16, 0, &[(0x0000, 0x0A), (0x2000, 0x00), (0x2100, 0x0B), (0x3E00, 0x0A)],
+         &[high], &[], &[0x0B]);
+    case("MBC2 bank 0", 6, 16, 0, &[(0x0000, 0x0A), (0x2100, 0x00)], &[high], &[], &[0x01]);
+    case("MBC2 RAM", 6, 16, 0, &[(0x0000, 0x0A), (0xA012, 0x35)],
+         &[0xA012, 0xBE12], &[], &[0xF5, 0xF5]);
+    failed
+}
+
+/// A game that hides the window on lines 40 to 79. It must carry on at its own
+/// next row, and moving WY once it has started must not matter.
+fn window_rows() -> u32 {
+    let mut scene = Scene::random(&mut Rng(9));
+    scene.lcdc = 0xB1; // LCD, window and background on, sprites off
+    (scene.wy, scene.wx) = (8, 7);
+    let wait = |line: u8| [0xF0, 0x44, 0xFE, line, 0x20, 0xFA]; // until LY is line
+    let mut tail = vec![];
+    for (line, lcdc, wy) in [(40u8, 0x91u8, 8u8), (80, 0xB1, 200), (145, 0xB1, 8)] {
+        tail.extend(wait(line));
+        tail.extend([0x3E, lcdc, 0xE0, 0x40, 0x3E, wy, 0xE0, 0x4A]);
+    }
+    tail.extend([0x18, 0u8.wrapping_sub(tail.len() as u8 + 2)]);
+    let mut gb = boot(scene.rom(&tail));
+    for _ in 0..30 {
+        gb.run_frame(true);
+    }
+    let mut failed = 0;
+    for y in [8usize, 39, 60, 81, 100, 143] {
+        // The same picture row from a window that was never hidden.
+        let mut still = Scene { vram: scene.vram.clone(), oam: scene.oam.clone(),
+                                palettes: scene.palettes.clone(), ..scene };
+        let row = match y {
+            41..=79 => { still.lcdc = 0x91; y }
+            0..=40 => y,
+            _ => { still.wy = 0; y - 48 }
+        };
+        // A line drawn just as the registers change may belong to either side.
+        let want: Vec<u16> = (0..160).map(|x| still.pixel(x, row)).collect();
+        let got = |y: usize| -> Vec<u16> { (0..160).map(|x| gb.frame().colour(x, y)).collect() };
+        if got(y) != want && !(y > 80 && (got(y - 1) == want || got(y + 1) == want)) {
+            eprintln!("window row on line {y} is wrong");
+            failed += 1;
+        }
+    }
+    failed
+}
+
+/// With the LCD off the picture turns white once, and the first frame after it
+/// comes back on is not shown.
+fn lcd_off() -> u32 {
+    let mut scene = Scene::random(&mut Rng(4));
+    scene.lcdc = 0x91;
+    let spin = |n: u8| [0x0E, n, 0x06, 0x00, 0x05, 0x20, 0xFD, 0x0D, 0x20, 0xF8];
+    let mut tail = vec![];
+    for lcdc in [0x91, 0x11] {
+        tail.extend([0x3E, lcdc, 0xE0, 0x40]);
+        tail.extend(spin(200));
+    }
+    tail.extend([0x18, 0u8.wrapping_sub(tail.len() as u8 + 2)]);
+    let mut gb = boot(scene.rom(&tail));
+    let mut shown = Frame::new(new_palettes());
+    let (mut white, mut whole, mut other) = (0, 0, 0);
+    for f in 0..200 {
+        gb.run_frame(true);
+        if !gb.finish_frame(&shown) {
+            continue;
+        }
+        gb.swap_frame(&mut shown);
+        let all = |want: &dyn Fn(usize, usize) -> u16| {
+            (0..144 * 160).all(|i| shown.colour(i % 160, i / 160) == want(i % 160, i / 160))
+        };
+        if all(&|_, _| 0xFFDF) {
+            white += 1;
+        } else if all(&|x, y| scene.pixel(x, y)) {
+            whole += 1;
+        } else if f > 20 {
+            other += 1;
+        }
+    }
+    if white < 3 || white > 20 || whole < 20 || other != 0 {
+        eprintln!("LCD off: {white} white, {whole} whole and {other} other frames");
+        return 1;
+    }
+    0
+}
+
+/// HALT with an interrupt already waiting does not wait for another one.
+fn halt_pending() -> u32 {
+    let mut failed = 0;
+    let ready = [0x3E, 0x04, 0xE0, 0xFF, 0xE0, 0x0F]; // IE = IF = timer
+    let keep = [0x3E, 0x0A, 0xEA, 0x00, 0x00, 0x78, 0xEA, 0x00, 0xA0, 0x18, 0xFE]; // B to RAM
+    // With IME off it goes on. (Hardware also reads the next byte twice, which
+    // the core leaves out, so a NOP follows.)
+    let mut off = vec![0xF3, 0x06, 0x00];
+    off.extend(ready);
+    off.extend([0x76, 0x00, 0x04]);
+    off.extend(keep);
+    // After EI the interrupt is taken, and returns to HALT, which is at 0x15A.
+    let mut on = vec![0xF3, 0x06, 0x00];
+    on.extend(ready);
+    on.extend([0xFB, 0x76, 0xF3]);
+    on.extend(keep);
+    let mut on = cartridge(3, 2, 2, &on);
+    // POP HL; PUSH HL; LD B,L; then IF = timer, so that this HALT ends; RET
+    on[0x50..0x58].copy_from_slice(&[0xE1, 0xE5, 0x45, 0x3E, 0x04, 0xE0, 0x0F, 0xC9]);
+    for (name, rom, want) in [("IME off", cartridge(3, 2, 2, &off), 1u8), ("after EI", on, 0x5A)] {
+        let mut gb = boot(rom);
+        for _ in 0..4 {
+            gb.run_frame(false);
+        }
+        if gb.sram()[0] != want {
+            eprintln!("HALT {name}: {:02x}, want {want:02x}", gb.sram()[0]);
+            failed += 1;
+        }
     }
     failed
 }
@@ -948,6 +1134,10 @@ fn main() {
         "sprite_priority" => std::process::exit((sprite_priority() != 0) as i32),
         "two_buffers" => std::process::exit((two_buffers() != 0) as i32),
         "sent_frame" => std::process::exit((sent_frame() != 0) as i32),
+        "mappers" => std::process::exit((mappers() != 0) as i32),
+        "window_rows" => std::process::exit((window_rows() != 0) as i32),
+        "lcd_off" => std::process::exit((lcd_off() != 0) as i32),
+        "halt_pending" => std::process::exit((halt_pending() != 0) as i32),
         "audio" => std::process::exit((audio() != 0) as i32),
         "battery_sram" => std::process::exit((battery_sram() != 0) as i32),
         "rtc" => std::process::exit((rtc() != 0) as i32),

@@ -276,6 +276,7 @@ impl Gnuboy {
         if !cpu.double_speed {
             remaining >>= 1;
         }
+        let budget = remaining;
         let mut count: i32 = 0;
         // Hardware updates (timers, LCD, sound clock) run once per batch of
         // cycles. Kept at the original 8-cycle batch: larger batches shift
@@ -343,7 +344,17 @@ impl Gnuboy {
                     0x00 => {}
 
                     0x76 => {
-                        cpu.halted = true;
+                        if self.ioregs[RI_IF] & cpu.ie == 0 {
+                            cpu.halted = true;
+                        } else if cpu.ime {
+                            // HALT straight after EI with an interrupt waiting:
+                            // it is taken now and returns to the HALT.
+                            cpu.pc = cpu.pc.wrapping_sub(1);
+                        }
+                        // With IME off it does not wait. Hardware then reads the
+                        // next opcode twice, which is left out: games put a NOP
+                        // there, and repeating the dispatch made every
+                        // instruction slower.
                     }
 
                     0x40..=0x7F => {
@@ -807,7 +818,7 @@ impl Gnuboy {
                         cpu.pc = cpu.pc.wrapping_add(1);
                         if self.ioregs[RI_KEY1] & 1 != 0 {
                             cpu.double_speed = !cpu.double_speed;
-                            self.ioregs[RI_KEY1] = (self.ioregs[RI_KEY1] & 0x7E)
+                            self.ioregs[RI_KEY1] = 0x7E
                                 | ((cpu.double_speed as u8) << 7);
                         }
                     }
@@ -841,6 +852,7 @@ impl Gnuboy {
         }
 
         self.cpu = cpu;
+        self.rtc_advance((budget - remaining) << !cpu.double_speed as i32);
         original - remaining
     }
 }

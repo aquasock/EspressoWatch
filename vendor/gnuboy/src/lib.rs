@@ -182,6 +182,14 @@ impl Frame {
         }
     }
 
+    /// Makes the whole picture white, as the display is with the LCD off.
+    fn blank(&mut self, white: u16) {
+        self.used = 0;
+        let white = self.add_palette(&[white; PALETTE_LEN]);
+        self.row_palette.fill(white);
+        self.drawn = [u32::MAX; 5];
+    }
+
     fn begin(&mut self) {
         self.used = 0;
         self.drawn = [0; 5];
@@ -341,6 +349,8 @@ pub(crate) struct Cart {
     pub enableram: i32,
     pub rombank: u32,
     pub rambank: u32,
+    /// Several games in one MBC1 cartridge, with its own ROM bank wiring.
+    pub multicart: bool,
 }
 
 impl Cart {
@@ -361,8 +371,20 @@ impl Cart {
             enableram: 0,
             rombank: 0,
             rambank: 0,
+            multicart: false,
         }
     }
+}
+
+/// What the display shows. Turning the LCD off clears it, and turning it on
+/// leaves it as it was until the second frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LcdShow {
+    /// Off for a whole frame, and cleared.
+    Blank,
+    /// Turned on; this frame is not shown.
+    FirstFrame,
+    On,
 }
 
 /// The Game Boy / Game Boy Color emulator.
@@ -381,19 +403,21 @@ pub struct Gnuboy {
     pub(crate) snd: sound::Sound,
 
     pub(crate) lcd_cycles: i32,
-    pub(crate) lcd_wx: i32,
-    pub(crate) lcd_wy: i32,
+    /// The window's next row, or -1 until LY has matched WY in this frame.
+    /// It moves on only on lines that show the window, so a game can hide the
+    /// window partway down and carry on with it later.
+    pub(crate) window_row: i32,
     pub(crate) serial: i32,
     pub(crate) hdma: i32,
     pub(crate) frames: u32,
     pub(crate) colorize: i32,
     pub(crate) samplerate: i32,
-    pub(crate) window_offset: i32,
 
     pub(crate) ilines: u8,
     pub(crate) pad: u8,
     pub(crate) hwtype: u8,
     pub(crate) vid_enabled: bool,
+    pub(crate) lcd_show: LcdShow,
     pub(crate) vid_format: VideoFormat,
     pub(crate) pal_dirty: bool,
 
@@ -458,18 +482,17 @@ impl Gnuboy {
             hwtype: HwType::Dmg as u8,
             frames: 0,
             vid_enabled: false,
+            lcd_show: LcdShow::On,
             vid_format: video_format,
             colorize: GB_PALETTE_CGB,
             palette: [0; 64],
             frame: Frame::new(palettes),
             palette_slot: None,
             lcd_buf: LcdBuf([0; 320]),
-            lcd_wx: 0,
-            lcd_wy: 0,
+            window_row: -1,
             pal_dirty: true,
             snd: sound::Sound::new(),
             samplerate: samplerate as i32,
-            window_offset: 0,
             audio_pcm: Vec::new(),
             audio_enabled: false,
         }
@@ -556,14 +579,10 @@ impl Gnuboy {
         self.rom = data;
         self.ram = vec![0u8; ram_banks as usize * 0x2000];
 
-        let name = &self.cart.name;
-        if name.starts_with(b"SIREN GB2 ") || name.starts_with(b"DONKEY KONG") {
-            self.window_offset = 12;
-        } else if name.starts_with(b"RES EVIL GD") || name.starts_with(b"BIOHAZARDGDB") {
-            self.window_offset = 10;
-        } else {
-            self.window_offset = 0;
-        }
+        // Each game starts at a multiple of 256 KiB with a header of its own.
+        self.cart.multicart = self.cart.mbc == MBC_MBC1
+            && rom_banks == 64
+            && self.rom[0x40104..0x40134] == self.rom[0x0104..0x0134];
 
         self.hw_updatemap();
         Ok(())
@@ -621,6 +640,15 @@ impl Gnuboy {
         if self.ioregs[RI_LCDC] & 0x80 == 0 {
             cycles += 154 * 228;
             let _ = self.cpu_emulate(cycles);
+            if draw && self.ioregs[RI_LCDC] & 0x80 == 0 && self.lcd_show != LcdShow::Blank {
+                // As `sync_palette` gives it, with the sixth green bit clear.
+                self.frame.blank(match self.vid_format {
+                    VideoFormat::Rgb565Be => 0xDFFF,
+                    _ => 0xFFDF,
+                });
+                self.palette_slot = None;
+                self.lcd_show = LcdShow::Blank;
+            }
             return;
         }
 
