@@ -3233,3 +3233,34 @@ None.
 - User Test: N/A
 
 ---
+
+## 95 COMMIT Unreleased 2026-12-20T14:13:17-07:00
+
+#### Coming From:
+
+Unreleased bc8abfd
+
+#### Purpose:
+
+Design the Files app's file-launcher screen as a static mockup and record the approved UI for the upcoming `files` app.
+
+#### Outcome:
+
+`tools/file_launcher_mockup.py` renders the 410x502 glass mockup with the firmware's real Lumen 2x glyphs, the current margin geometry and status strip, and the launcher chrome: a `media/gbc/retail` location bar with a green `1/542` counter, a violet `0x58CB` divider, single-line file entries (dummy labels taken from the GBC retail folder) clipped on the right for later horizontal scrolling, a full-width green `0x07E0` selection bar with black text, and a right-hand scrollbar. Through operator iterations the parent `..` entry, the bottom `A OPEN`/`B BACK` footer and its divider were removed, and the margin buttons were relabelled for app mode: the right column's left and right arrows became counter-clockwise 2x `PgUp` and `PgDn` and the bottom strip's `Next` became `Up`, with the remaining arrows, `Enter` and `Quit` unchanged. The rendered mockups are written under `ci-artifacts/` (gitignored) and the operator approved the design with `looks great` and directed that it become the `files` app. No firmware was built, flashed or tested in this design-only cycle, so Build and Deployment are N/A and User Test is PASS for the mockup review. README's tools directory line now lists the mockup script. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry ninety-five of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Implement the approved launcher design as a new userland app named `files` on the watch, wired to the panel, touch and margin buttons so the operator can navigate the SD card; `.gb` and `.gbc` file associations will follow once the launcher works.
+
+#### Files Modified:
+
+- README.md
+- tools/file_launcher_mockup.py
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---

@@ -858,7 +858,7 @@ EspressoOS/
 │   │   ├── prelude.rs       # Memory layout, system constants, and prelude imports
 │   │   └── session.rs       # Session channels (UART / SSH)
 │   └── Cargo.toml
-├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), smp_stress.py (repeated shell-command stress test), gameboy_accuracy.py (scores the Game Boy core against public test ROMs), and tests/ (716 host unit tests)
+├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), smp_stress.py (repeated shell-command stress test), gameboy_accuracy.py (scores the Game Boy core against public test ROMs), file_launcher_mockup.py (renders the Files app launcher mockup), and tests/ (716 host unit tests)
 ├── userland/                # no_std userland workspace (executes from PSRAM)
 │   ├── apps/src/bin/        # Source code for 225 userland binaries (/bin/*)
 │   ├── libc/                # Userland base library: _start, syscall wrappers, allocator
