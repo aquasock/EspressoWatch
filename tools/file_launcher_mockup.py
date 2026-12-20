@@ -387,16 +387,29 @@ entries = [
     "3D Pocket Pool (Europe) (En,Fr,De,Es,It,Nl).gbc",
     "720 Degrees (USA, Europe) (GB Compatible).gbc",
     "Action Man - Search for Base X (USA, Europe).gbc",
+    "Adventures of the Smurfs, The (Europe) (En,Fr,De,Es,It,Nl).gbc",
+    "AirForce Delta (USA).gbc",
+    "Aladdin (USA).gbc",
+    "Alfred's Adventure (Europe) (En,Fr,De,Es,It).gbc",
+    "Alice in Wonderland (USA, Australia).gbc",
+    "Aliens - Thanatos Encounter (USA, Europe).gbc",
+    "All Star Tennis 2000 (Europe) (AZTP) (GB Compatible).gbc",
+    "All-Star Baseball 2000 (USA, Europe).gbc",
+    "All-Star Baseball 2001 (USA).gbc",
+    "Alone in the Dark - The New Nightmare (USA) (En,Fr,Es).gbc",
 ]
 
 LIST_TOP = 32
-ROW_H = 42
-visible = 8
+# One 2x font row per entry: the 20 px cell height, no second-row padding.
+ROW_H = CH * SCALE
+LIST_BOTTOM = FB_H - 4
+visible = (LIST_BOTTOM - LIST_TOP) // ROW_H
 selected = 0
 
 # Scrollbar track and thumb
 fb_rect(315, LIST_TOP, 319, LIST_TOP + visible * ROW_H, COL_FILL)
-fb_rect(315, LIST_TOP + 2, 319, LIST_TOP + 2 + 28, COL_LABEL)
+thumb_h = max(28, (visible * ROW_H * visible) // len(entries))
+fb_rect(315, LIST_TOP + 2, 319, LIST_TOP + 2 + thumb_h, COL_LABEL)
 
 for i in range(visible):
     name = entries[i]
@@ -408,7 +421,7 @@ for i in range(visible):
         ink = WHITE
     # Single-line entry, clipped at the right edge; scrolling text comes later.
     max_chars = 322 // (CW * SCALE)
-    fb_text(name[:max_chars], 4, top + (ROW_H - CH * SCALE) // 2, ink)
+    fb_text(name[:max_chars], 4, top, ink)
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)

@@ -3302,3 +3302,35 @@ The Files app launches and navigates; next work is wiring `.gb` and `.gbc` file 
 - User Test: PASS
 
 ---
+
+## 97 COMMIT Unreleased 2026-12-20T14:34:26-07:00
+
+#### Coming From:
+
+Unreleased fabc031
+
+#### Purpose:
+
+Compact the Files app's file list to one 20 px row per entry and port the approved mockup layout to the watch.
+
+#### Outcome:
+
+`tools/file_launcher_mockup.py` was updated to the dense layout and the operator approved it with `much better`, so `userland/apps/src/bin/files.rs` now uses a row height of one 2x Lumen cell (`FONT_CELL_H * 2`, 20 px), 18 visible entries from y 32 to y 392 with text drawn at the row top and a 20 px green selection bar, and PgUp/PgDn page by 18 rows; the 42 px layout had left too much space per item and showed only 8 entries. The scrollbar track spans the taller list and its thumb scales with the 18-row window. The host suite passed 717 of 717 tests with one skip, the release build passed, and image `/tmp/eswatch_files2.img` (2,854,944 bytes, sha256 `3b7c64e416e42ebab6499513204ebf817b2fe4ce39a7a18f144c8c996709e330`) was flashed at `0x20000` with the hash verified and booted. The operator tested the compact launcher on the watch and reported `looks great. pass`. README and reference record DEV-023 were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry ninety-seven of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The compact launcher is in place; next work remains wiring `.gb` and `.gbc` file associations, scrolling long filenames, touch row selection, and launching `files` from the APPS margin button.
+
+#### Files Modified:
+
+- README.md
+- tools/file_launcher_mockup.py
+- userland/apps/src/bin/files.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

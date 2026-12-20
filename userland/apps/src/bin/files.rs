@@ -42,8 +42,10 @@ const FB_W: usize = 320;
 const FB_H: usize = 400;
 const SCALE: isize = 2;
 const LIST_TOP: isize = 32;
-const ROW_H: isize = 42;
-const VISIBLE: usize = 8;
+/// One entry is one 2x Lumen cell tall: 20 px, no second-row padding.
+const ROW_H: isize = FONT_CELL_H as isize * SCALE;
+/// Rows that fit between the divider and the bottom of the framebuffer.
+const VISIBLE: usize = 18;
 const LIST_CLIP_X1: isize = 314;
 
 const COL_BLACK: u16 = 0x0000;
@@ -331,8 +333,7 @@ fn render(fb: &mut Fb, st: &State) {
         } else {
             COL_WHITE
         };
-        let ty = top + (ROW_H - FONT_CELL_H as isize * SCALE) / 2;
-        draw_text(fb, &st.entries[idx].name, 4, ty, SCALE, color, LIST_CLIP_X1);
+        draw_text(fb, &st.entries[idx].name, 4, top, SCALE, color, LIST_CLIP_X1);
         row += 1;
     }
 

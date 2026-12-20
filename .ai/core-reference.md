@@ -2098,7 +2098,7 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "kernel/src/drivers/margins.rs: MarginMode, app_right_label, paint_app; kernel/src/drivers/touch.rs: TOUCH_IOC_APP_MODE, TOUCH_IOC_APP_BUTTON, button_code; kernel/src/drivers/wifi.rs: APP_MODE, enter_app_mode, leave_app_mode"
     - "tools/tests/margin_host/main.rs: case_app_controls; userland/apps/src/bin/files.rs"
     - "Measurement on this watch 2026-12-20 (core-log entry 96)"
-  verification: "Confirmed on the watch 2026-12-20 (core-log entry 96): the Files app launched from the serial console entered app mode, displayed the launcher and relabelled margins, accepted the margin buttons for navigation, and exited back to the main chrome on Quit; killing the process restored the main margins and Wi-Fi. The host suite passed 717 of 717 with one skip, and the operator reported `looks great. pass`."
+  verification: "Confirmed on the watch 2026-12-20 (core-log entry 96): the Files app launched from the serial console entered app mode, displayed the launcher and relabelled margins, accepted the margin buttons for navigation, and exited back to the main chrome on Quit; killing the process restored the main margins and Wi-Fi. The host suite passed 717 of 717 with one skip, and the operator reported `looks great. pass`. Revised 2026-12-20 (core-log entry 97): the Files app list was compacted to one 20 px 2x Lumen cell per entry with 18 visible rows and PgUp/PgDn paging by 18 (the 42 px layout left too much space per item), and the operator reported `looks great. pass`."
 
 ---
 
