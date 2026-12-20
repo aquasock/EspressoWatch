@@ -2829,3 +2829,36 @@ The operator needs to test the flashed image (`bec8f31d...`) to confirm the bott
 - User Test: NOT RUN
 
 ---
+
+## 83 COMMIT Unreleased 2026-12-19T21:49:14-07:00
+
+#### Coming From:
+
+Unreleased 1dd68ea
+
+#### Purpose:
+
+Restore the 32 KB instruction cache that esp-hal's PSRAM setup halves, so the Game Boy emulator can hold full speed in double-speed games.
+
+#### Outcome:
+
+The operator first tested the image from core-log entry 82 and reported the bottom-of-screen glitch in Harry Potter and the Sorcerer's Stone gone but the audio still lagging with the frame rate; the audio counters from that session put it at about 90 percent of full speed with 1,091 of 2,469 buffer refills running short. Comparing the memory setup with TinyDesk showed that esp-hal 0.23.1 sets a 32 KB instruction cache at reset and then cuts it to 16 KB in `init_psram`, although its linker script reserves the full 32 KB, so `vendor/esp-hal/src/soc/esp32s3/psram.rs` now keeps 32 KB at no RAM cost and the new `tools/tests/icache_size_tests.py` guards the setting. A full 16 MiB flash backup was taken first as `backups/espressowatch-2026-12-19T2118.bin` (sha256 `e3ed0faac2aa09e70e200e65a45afcd617ee6d6c03c6333d0575a8121b76c698`), whose app region matches the entry 82 image. The release build passed, the host suite ran 700 tests with none failing and one skipped, and the image (2,827,040 bytes, sha256 `54cedf76c3e0a2ed2af91f2abd8c43f6fe73ca96ce3f7b21f7a84267eb873cc0`) was flashed at `0x20000`; a JTAG read of the cache control register went from 0xB to 0xF, confirming 16 KB before and 32 KB after. With the same emulator core, 2,000 Harry Potter frames went from `emu_avg_us` 15379 with `over` 988 to 11943 with `over` 5, and 2,000 Zelda DX frames from 12796 with `over` 198 to 10395 with `over` 0. 25 of 25 hard-reset boots and 1,000 of 1,000 program launches with Zelda DX drawing were clean, which is a shorter run than the 300 boots used for earlier boot faults. The operator reported Harry Potter much faster but still not perfect, with counters at about 99 percent speed and 165 of 6,393 refills short, and Zelda DX's speed good, with 6,268 frames at 59.5 fps, one over budget and 24 of 4,922 refills short. The flicker when the Zelda DX menu closes remained, about three or four flickers, in a session with a longest emulation time of 13.9 ms and `te_timeouts` 0, so slow frames and missed panel syncs are ruled out as its cause. README and THIRD_PARTY.md were updated, reference record SOC-003 was added with routing and index entries, and DEV-016 was revised. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry against the template.
+
+#### Next Steps:
+
+The operator has an idea for fixing the Zelda DX menu-close flicker, which should be heard before a plan is proposed. The operator also wants 120 MHz PSRAM explored as its own cycle, which needs ESP-IDF's read-timing tuning ported into the vendored esp-hal, flash moved to a compatible clock and a fallback to 80 MHz, since the attempt in core-log entry 34 crashed without tuning. Harry Potter and the Sorcerer's Stone still has a few slow frames, the longest about 37 ms, and drops 0.5 to 0.9 s of audio per scripted run, neither diagnosed, and a 300-boot soak of this image remains to be run.
+
+#### Files Modified:
+
+- README.md
+- THIRD_PARTY.md
+- tools/tests/icache_size_tests.py
+- vendor/esp-hal/src/soc/esp32s3/psram.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

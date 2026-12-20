@@ -117,7 +117,10 @@ pub(crate) fn init_psram(config: PsramConfig) {
     let mut config = config;
     utils::psram_init(&mut config);
 
-    const CONFIG_ESP32S3_INSTRUCTION_CACHE_SIZE: u32 = 0x4000;
+    // EspressoWatch patch: upstream sets 0x4000 here, which halves the 32 KB
+    // cache that `configure_cpu_caches` set up at reset. The linker script
+    // already reserves the full 32 KB (RESERVE_ICACHE), so this costs no RAM.
+    const CONFIG_ESP32S3_INSTRUCTION_CACHE_SIZE: u32 = 0x8000;
     const CONFIG_ESP32S3_ICACHE_ASSOCIATED_WAYS: u8 = 8;
     const CONFIG_ESP32S3_INSTRUCTION_CACHE_LINE_SIZE: u8 = 32;
     const CONFIG_ESP32S3_DATA_CACHE_SIZE: u32 = 0x8000;
