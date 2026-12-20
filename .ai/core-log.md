@@ -3006,3 +3006,33 @@ The operator's Zelda DX check is closed; the remaining check entry 86 named is a
 - User Test: PASS
 
 ---
+
+## 88 COMMIT Unreleased 2026-12-20T08:30:46-07:00
+
+#### Coming From:
+
+Unreleased 763f698
+
+#### Purpose:
+
+Record the operator's acceptance of the entry 86 Game Boy accuracy build on the watch with Super Mario Land.
+
+#### Outcome:
+
+The operator tested the entry 86 image (2,832,048 bytes, sha256 `3e0c8e207aa9c1de93e93d6fee8d8bd08649cf35580162d34d333bf3564b6ed8`) with Super Mario Land, an original non-Color Game Boy game, on the watch on 2026-12-20 and reported `works perfect, pass`, closing the second check entry 86 and entry 87 left open alongside Zelda DX. The ROM was extracted from the operator's zip, copied to `/mnt/sd/super_mario_land.gb` over SFTP, and its SHA-256 on the watch matched the host (`49fbd2f61f953d5ef28cab73e357e524c3009ad19fcf30f6a9ee0ae273be41dc`) before `gbc /mnt/sd/super_mario_land.gb` was started; the emulator ran on the watch and exited back to Wi-Fi and SSH with no fault. No firmware was built, flashed or changed in this documentation-only cycle, so Build and Deployment are N/A and User Test is PASS. README's accuracy known-issue item now also records the Super Mario Land pass, and reference record DEV-017's verification gained the same revision note. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry eighty-eight of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Both operator checks named in entries 86 and 87 are closed on the entry 86 build, and the next engineering work is the approved batch 2 accuracy pass on Game Boy sound (register read masks, length counters and their extra clocking on trigger, sweep calculation on trigger with period 0 counted as 8, channels silenced when their DAC is off, and registers cleared at power-off), scored before and after with `tools/gameboy_accuracy.py --save` and `--against`, then timed on the watch with `gbc <rom> 2000 stats` against the entry 86 averages so Harry Potter and the Sorcerer's Stone stays at full speed; batch 3 timing work follows separately.
+
+#### Files Modified:
+
+- README.md
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---
