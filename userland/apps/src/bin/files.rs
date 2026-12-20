@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt::Write as _;
 
-use libc::{arg, close, ioctl, open, readdir, sleep_ms, write, O_RDONLY};
+use libc::{arg, close, ioctl, open, readdir, sleep_ms, uptime_ms, write, O_RDONLY};
 use libfb::Fb;
 
 #[path = "../../../../kernel/src/drivers/font_lumen.rs"]
@@ -46,7 +46,13 @@ const LIST_TOP: isize = 32;
 const ROW_H: isize = FONT_CELL_H as isize * SCALE;
 /// Rows that fit between the divider and the bottom of the framebuffer.
 const VISIBLE: usize = 18;
+const LIST_CLIP_X0: isize = 4;
 const LIST_CLIP_X1: isize = 314;
+/// Delay before a selected label that does not fit starts scrolling, and the
+/// pause at the end before it jumps back to the start: 1 s.
+const SCROLL_DELAY_MS: usize = 1000;
+/// Marquee speed in pixels per second, slow enough to read at 2x.
+const SCROLL_SPEED_PX_S: usize = 40;
 
 const COL_BLACK: u16 = 0x0000;
 const COL_WHITE: u16 = 0xFFFF;
@@ -166,6 +172,7 @@ fn draw_text(
     y: isize,
     scale: isize,
     color: u16,
+    clip_x0: isize,
     clip_x1: isize,
 ) {
     let mut cx = x;
@@ -174,6 +181,11 @@ fn draw_text(
     for byte in text.bytes() {
         if cx >= clip_x1 {
             break;
+        }
+        let cell_w_px = cell_w * scale;
+        if cx + cell_w_px <= clip_x0 {
+            cx += cell_w_px;
+            continue;
         }
         let cp = if byte >= FONT_FIRST && byte <= FONT_LAST {
             byte
@@ -191,10 +203,16 @@ fn draw_text(
                     while gx < cell_w && (row & (0x40 >> gx)) != 0 {
                         gx += 1;
                     }
-                    let px = cx + start * scale;
-                    let w = (gx - start) * scale;
+                    let mut px = cx + start * scale;
+                    let mut w = (gx - start) * scale;
+                    if px < clip_x0 {
+                        w -= clip_x0 - px;
+                        px = clip_x0;
+                    }
                     if px < clip_x1 {
-                        let w = if px + w > clip_x1 { clip_x1 - px } else { w };
+                        if px + w > clip_x1 {
+                            w = clip_x1 - px;
+                        }
                         if w > 0 {
                             fb.fill_rect(
                                 px,
@@ -211,7 +229,7 @@ fn draw_text(
             }
             gy += 1;
         }
-        cx += cell_w * scale;
+        cx += cell_w_px;
     }
 }
 
@@ -302,14 +320,122 @@ impl State {
     }
 }
 
-fn render(fb: &mut Fb, st: &State) {
+/// How far the selected label must travel left for its end to be visible.
+fn selected_max_offset(st: &State) -> isize {
+    if st.selected >= st.entries.len() {
+        return 0;
+    }
+    let w = text_width_px(&st.entries[st.selected].name);
+    let avail = LIST_CLIP_X1 - LIST_CLIP_X0;
+    if w > avail { w - avail } else { 0 }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScrollPhase {
+    /// First 1 s after the selection lands on an entry that does not fit.
+    StartDelay,
+    /// Sliding left until the label's end is visible.
+    Scrolling,
+    /// 1 s pause at the end before jumping back to the start.
+    EndHold,
+}
+
+/// Marquee state for the selected row: after 1 s at the start it scrolls left
+/// at `SCROLL_SPEED_PX_S` until the end of the name is visible, holds 1 s,
+/// jumps back to the start and scrolls again.
+struct ScrollState {
+    path: String,
+    selected: usize,
+    phase: ScrollPhase,
+    t0: usize,
+    offset: isize,
+    max: isize,
+}
+
+impl ScrollState {
+    fn new(st: &State) -> Self {
+        ScrollState {
+            path: st.path.clone(),
+            selected: st.selected,
+            phase: ScrollPhase::StartDelay,
+            t0: uptime_ms(),
+            offset: 0,
+            max: selected_max_offset(st),
+        }
+    }
+
+    fn reset(&mut self, st: &State, now: usize) {
+        self.path.clear();
+        self.path.push_str(&st.path);
+        self.selected = st.selected;
+        self.phase = ScrollPhase::StartDelay;
+        self.t0 = now;
+        self.offset = 0;
+        self.max = selected_max_offset(st);
+    }
+
+    /// Advances the marquee; returns true when the rendered offset changed.
+    fn update(&mut self, st: &State, now: usize) -> bool {
+        if self.path != st.path || self.selected != st.selected {
+            self.reset(st, now);
+            return true;
+        }
+        self.max = selected_max_offset(st);
+        if self.max <= 0 {
+            if self.offset != 0 {
+                self.offset = 0;
+                return true;
+            }
+            return false;
+        }
+        match self.phase {
+            ScrollPhase::StartDelay => {
+                if now.saturating_sub(self.t0) >= SCROLL_DELAY_MS {
+                    self.phase = ScrollPhase::Scrolling;
+                    self.t0 = now;
+                }
+                false
+            }
+            ScrollPhase::Scrolling => {
+                let elapsed = now.saturating_sub(self.t0);
+                let off = ((elapsed as u64 * SCROLL_SPEED_PX_S as u64) / 1000) as isize;
+                if off >= self.max {
+                    let changed = self.offset != self.max;
+                    self.offset = self.max;
+                    self.phase = ScrollPhase::EndHold;
+                    self.t0 = now;
+                    changed
+                } else if off != self.offset {
+                    self.offset = off;
+                    true
+                } else {
+                    false
+                }
+            }
+            ScrollPhase::EndHold => {
+                if now.saturating_sub(self.t0) >= SCROLL_DELAY_MS {
+                    // Snap back to the start, then wait the same 1 s before
+                    // starting the next pass.
+                    self.offset = 0;
+                    self.phase = ScrollPhase::StartDelay;
+                    self.t0 = now;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
+fn render(fb: &mut Fb, st: &State, scroll_offset: isize) {
     fb.fill_rect(0, 0, FB_W, FB_H, COL_BLACK);
 
     let count = counter_string(st.selected, st.entries.len());
     let count_w = text_width_px(&count);
     let count_x = FB_W as isize - 4 - count_w;
-    draw_text(fb, &count, count_x, 4, SCALE, COL_GREEN, FB_W as isize);
-    draw_text(fb, display_path(&st.path), 4, 4, SCALE, COL_WHITE, count_x - 8);
+    draw_text(fb, &count, count_x, 4, SCALE, COL_GREEN, count_x, FB_W as isize);
+    draw_text(fb, display_path(&st.path), 4, 4, SCALE, COL_WHITE, 4, count_x - 8);
 
     // Violet divider under the location bar.
     fb.fill_rect(4, 28, 312, 2, COL_VIOLET);
@@ -333,7 +459,21 @@ fn render(fb: &mut Fb, st: &State) {
         } else {
             COL_WHITE
         };
-        draw_text(fb, &st.entries[idx].name, 4, top, SCALE, color, LIST_CLIP_X1);
+        let tx = if selected {
+            LIST_CLIP_X0 - scroll_offset
+        } else {
+            LIST_CLIP_X0
+        };
+        draw_text(
+            fb,
+            &st.entries[idx].name,
+            tx,
+            top,
+            SCALE,
+            color,
+            LIST_CLIP_X0,
+            LIST_CLIP_X1,
+        );
         row += 1;
     }
 
@@ -402,7 +542,8 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let wlan_fd = open("/dev/wlan0", O_RDONLY) as i32;
     let mut st = State::new(initial);
     st.clamp();
-    render(&mut fb, &st);
+    let mut scroll = ScrollState::new(&st);
+    render(&mut fb, &st, scroll.offset);
 
     let mut quit = false;
     while !quit {
@@ -450,8 +591,9 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         if quit {
             break;
         }
-        if changed {
-            render(&mut fb, &st);
+        let scroll_changed = scroll.update(&st, uptime_ms());
+        if changed || scroll_changed {
+            render(&mut fb, &st, scroll.offset);
         }
         sleep_ms(20);
     }

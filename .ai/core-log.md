@@ -3334,3 +3334,34 @@ The compact launcher is in place; next work remains wiring `.gb` and `.gbc` file
 - User Test: PASS
 
 ---
+
+## 98 COMMIT Unreleased 2026-12-20T15:19:23-07:00
+
+#### Coming From:
+
+Unreleased bc906cf
+
+#### Purpose:
+
+Add marquee scrolling to the Files app's selected label so long filenames can be read in full.
+
+#### Outcome:
+
+`userland/apps/src/bin/files.rs` now keeps per-selection marquee state (`ScrollState` with `StartDelay`, `Scrolling` and `EndHold` phases, keyed by the current path and selected index) and draws the selected row clipped to the list area with a horizontal offset. A label that does not fit waits 1 s at the start, scrolls left at `SCROLL_SPEED_PX_S` until its last character is fully visible, holds 1 s at the end, snaps back to the start and waits 1 s before the next pass; selecting another entry resets the cycle, and labels that fit do not move. The first build used 20 px/s and the operator asked for faster, so the speed was doubled to 40 px/s, and after a pass the operator asked for the 1 s wait to apply after the snap-back as well, which now returns to `StartDelay`. The host suite passed 717 of 717 tests with one skip, the release build passed, and images `/tmp/eswatch_files3.img` (sha256 `6f933f6f2443f6087f9f095e8b0bd7428c9f4f2f1b54c53f1648737ac0f3221e`), `/tmp/eswatch_files4.img` (sha256 `f64e864786a0d489f91d597d76137ec1708273bcd415662de10767a82a298653`) and the final `/tmp/eswatch_files5.img` (2,855,968 bytes, sha256 `50560169f256d053e7c782f5d03e247d977498c961b256bc2774226e62e5d99e`) were flashed at `0x20000` with the hash verified and booted; the operator reported `works great!` for the first scroll, `the speed is good now` for 40 px/s, and `works perfect now. pass` for the snap-back delay. README and reference record DEV-023 were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry ninety-eight of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The marquee is closed on the operator's pass; next work remains wiring `.gb` and `.gbc` file associations, touch row selection, and launching `files` from the APPS margin button.
+
+#### Files Modified:
+
+- README.md
+- userland/apps/src/bin/files.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
