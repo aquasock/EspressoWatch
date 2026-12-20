@@ -34,10 +34,15 @@ const WLAN_EMU_STATE: u32 = 7;
 const EMU_STATE_LOAD: usize = 1;
 const EMU_STATE_SAVE: usize = 2;
 
-/// Battery-save directory on the SD card, matching TinyDesk's layout
-/// (`<sd root>/saves/gbc`, the SD card mounted at `/mnt/sd` here).
-const SAVE_DIR: &str = "/mnt/sd/saves/gbc";
-const SAVE_PATH_MAX: usize = 128;
+/// SD-card save layout: the card's media/gb and media/gbc trees keep their
+/// battery saves, RTC sidecars and savestates beside them in saves/gb and
+/// saves/gbc.
+const SAVE_ROOT: &str = "/mnt/sd/saves";
+const SAVE_DIR_GB: &str = "/mnt/sd/saves/gb";
+const SAVE_DIR_GBC: &str = "/mnt/sd/saves/gbc";
+const MEDIA_DIR_GB: &str = "/mnt/sd/media/gb/";
+const MEDIA_DIR_GBC: &str = "/mnt/sd/media/gbc/";
+const SAVE_PATH_MAX: usize = 320;
 
 // /dev/snd0 ioctls (kernel/src/drivers/audio.rs).
 const SND_IOC_START: u32 = 0x5001;
@@ -368,6 +373,19 @@ fn poll_touch(fd: i32) -> u8 {
     bits
 }
 
+/// Save directory for a ROM: the SD card's media/gb and media/gbc trees map to
+/// saves/gb and saves/gbc by path, while a ROM outside those trees follows the
+/// loaded cartridge's hardware mode.
+fn save_dir_for_rom(rom_path: &str, mode: u8) -> &'static str {
+    if rom_path.starts_with(MEDIA_DIR_GB) {
+        SAVE_DIR_GB
+    } else if rom_path.starts_with(MEDIA_DIR_GBC) || mode == HwType::Cgb as u8 {
+        SAVE_DIR_GBC
+    } else {
+        SAVE_DIR_GB
+    }
+}
+
 /// Byte range of the ROM's basename without its extension inside `rom_path`:
 /// TinyDesk's save name, e.g. `/mnt/sd/zelda_dx.gbc` -> `zelda_dx`.
 fn save_stem_range(rom_path: &str) -> (usize, usize) {
@@ -683,7 +701,9 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     gb.reset(true);
     let mode = gb.hwtype();
 
-    // Battery-save path: <SAVE_DIR>/<rom stem>.sav, TinyDesk's layout.
+    // Battery-save path: <saves/gb or saves/gbc>/<rom stem>.sav, chosen from
+    // the ROM's media tree.
+    let save_dir = save_dir_for_rom(path, mode);
     let mut save_path = [0u8; SAVE_PATH_MAX];
     let mut save_len = 0usize;
     let mut state_path = [0u8; SAVE_PATH_MAX];
@@ -691,7 +711,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     {
         let (sb, se) = save_stem_range(path);
         let bytes = path.as_bytes();
-        let dir = SAVE_DIR.as_bytes();
+        let dir = save_dir.as_bytes();
         let stem = &bytes[sb..se];
         if dir.len() + 1 + stem.len() + 10 <= SAVE_PATH_MAX {
             save_path[..dir.len()].copy_from_slice(dir);
@@ -878,8 +898,8 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
                 out("gbc: no state\n");
             }
         } else if state_cmd == EMU_STATE_SAVE as isize && state_len != 0 {
-            let _ = mkdir(&SAVE_DIR[..13]);
-            let _ = mkdir(SAVE_DIR);
+            let _ = mkdir(SAVE_ROOT);
+            let _ = mkdir(save_dir);
             let data = gb.save_state();
             if write_file_atomic(&mut state_path, state_len, &data) {
                 out("gbc: state saved\n");
@@ -970,8 +990,8 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let need_sram = gb.has_battery() && gb.sram_dirty() && save_len != 0;
     let need_rtc = has_rtc && rtc_active && save_len != 0;
     if (need_sram || need_rtc) && save_len + 4 <= SAVE_PATH_MAX {
-        let _ = mkdir(&SAVE_DIR[..13]);
-        let _ = mkdir(SAVE_DIR);
+        let _ = mkdir(SAVE_ROOT);
+        let _ = mkdir(save_dir);
     }
     if need_sram && save_len + 4 <= SAVE_PATH_MAX {
         if write_save_atomic(&mut save_path, save_len, b".sav", gb.sram()) {

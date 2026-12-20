@@ -129,6 +129,7 @@ rules:
 | Why can a FAT rename not be atomic | `FS-011` |
 | When may a failed operation clear the clean-shutdown bit | `FS-012` |
 | Why is a FAT write path quadratic without a chain cache | `FS-013` |
+| Why does listing a large FAT directory stall the board | `FS-022` |
 | What does fsck.fat -a do with orphaned chains | `FS-014` |
 | How must a truncate order its entry write and chain free | `FS-015` |
 | Where may a slow chain free be deferred to | `FS-016` |
@@ -277,6 +278,7 @@ FS-018: "Espfs is an append-only log whose replay calls splice_extent per Write 
 FS-019: "Espfs compacts automatically when the active half is at least 60% used and at least a quarter of the live bytes are dead, both at mount after replay and in append before writing; compaction erases only the destination range as records reach it (64 KiB ROM block erase at 0x40000a08, unlock 0x40000a2c, sector fallback at unaligned ends) and rewrites files in 16 KiB chunks, bringing a 1.6 MB compaction from ~19 s with a full-half erase to ~10.4 s"
 FS-020: "Espfs must verify or erase the flash ahead of every append, because compaction erases only as far as it copies and the rest of the half still holds an older log; a record programmed over it fails its CRC and hides itself and every later record from replay, so espfs blanks ahead sector by sector and compacts at mount when the log ends in a damaged record"
 FS-021: "FAT32 held the filesystem Mutex across a whole file read and the Mutex masks interrupts, so a large SD read starved the heartbeat past the 10 s RTC watchdog and reset the board; reads are now chunked with the lock dropped between chunks, a per-inode chain cursor avoids re-walking from cluster 0, and SD block waits and directory scans feed the watchdog"
+FS-022: "A FAT32 directory scan that re-walks the cluster chain and re-reads the containing sector for every 32-byte entry is quadratic on large directories and can wedge the board while holding the filesystem lock; DirScan keeps the chain cursor and last sector across entries, and readdir, name lookup, free-slot scans and short-name checks all use it"
 TOL-001: "The image is built with cargo against the esp Rust toolchain and flashed by saving a full image with espflash and writing it at 0x20000 with esptool, because espflash 3.3.0 connects over the native USB port for board-info but has not been confirmed to flash, so esptool remains the writer"
 TOL-002: "The esp toolchain's rust-src is pruned and cannot build a std-using component, which is worked around with a full nightly rust-src at ~/esp-rust/esp-os, and the build must be pointed at that rustc"
 TOL-003: "A userland binary must be named in the APPS list in kernel/build.rs, which rebuilds and embeds it into the espfs image at kernel build time, so a new binary that is not listed never reaches the board"
@@ -2066,6 +2068,20 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "kernel/src/drivers/sd.rs: read_block, write_block, wait_for_token, try_init, init"
     - "kernel/src/arch/xtensa/sync.rs: Mutex::lock masks interrupts for the guard"
   verification: "Confirmed on the watch 2026-12-15: after flashing image 2,807,872 bytes sha256 88e0583ec0fb66c91ee0cb25d19c460ac90c803ca9bcb85e22a243b22b69aaa1 the boot log showed card ready and [fat32] mounted on /mnt/sd, and sha256sum of the 1,048,576-byte Zelda ROM on SD returned 5dee5816ed9b46cfc4a2d94f275e555dd3c5080eca00ded975a41a881a6d4c06 over SSH with uptime advancing 26,967 to 34,793 ms and no reset (reset_reason Other / Unknown Reset); gbc loaded the same 1 MiB ROM in 3,429 ms and ran 10 frames without a reset. The host suite passed 661 of 661 tests with one skip."
+
+- record_id: FS-022
+  kind: PROTOCOL
+  topic_id: FS
+  title: "A FAT32 directory scan must keep its chain cursor and sector between entries"
+  status: VERIFIED
+  verified_date: 2026-12-20
+  statement: "FAT32 directory scans in this kernel read one 32-byte directory entry at a time. Reading an entry through read_dirent walked the directory's cluster chain from its first cluster on every entry and re-read the containing 512-byte sector for each of the sixteen entries that share it, so a 600-entry directory with long names cost quadratic chain reads and sixteen times too many card reads while holding the interrupt-masking filesystem lock; listing /mnt/sd/media/gb/retail over SSH failed to answer and wedged the board. A directory scan must keep its chain position and the last sector read between entries, and listings, name lookups, free-slot scans and short-name collision checks must all use that scan."
+  consequence: "kernel/src/fs/fat32.rs adds DirScan, which carries the chain cursor and caches the current 512-byte sector, advancing the chain only when the byte offset crosses a cluster; FatInode::readdir stores a DirScan in its per-inode scan resumption point, and find_entry, find_free_run, short_names and readdir use it. The block reads in kernel/src/drivers/sd.rs are unchanged; the scan still runs under the filesystem lock but now walks the chain once and reads a sector per sixteen entries."
+  sources:
+    - "FAT32 directory entries are 32 bytes and a 512-byte sector holds sixteen; long-name entries precede the 8.3 entry they belong to (FS-002, FS-003)"
+    - "kernel/src/fs/fat32.rs: DirScan, read_dirent, FatInode::readdir, find_entry, find_free_run, short_names"
+    - "Measurement on this bench 2026-12-20 (core-log entry 93): listing media/gb/retail after populating 1,143 ROMs on the SD card"
+  verification: "Confirmed on the watch 2026-12-20 (core-log entry 93): after the change, listing the 601-file /mnt/sd/media/gb/retail plus /mnt/sd/saves/gb over SSH completed in 0.79 s; before it the same listing failed to answer and the board stopped answering SSH. gbc loaded a ROM at the end of the 601-file folder (Zool - Ninja of the 'Nth' Dimension) and ran 30 frames, and ran zelda_dx.gbc and Super Mario Land from the new media paths with saves directed to saves/gbc and saves/gb; the host suite passed 716 of 716 with one skip."
 
 ---
 

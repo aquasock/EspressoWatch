@@ -3171,3 +3171,35 @@ No work remains for this cycle; the APPS button and the main-UI Hold button have
 - User Test: PASS
 
 ---
+
+## 93 COMMIT Unreleased 2026-12-20T13:31:19-07:00
+
+#### Coming From:
+
+Unreleased 82be51f
+
+#### Purpose:
+
+Adapt `gbc` to the reorganized SD-card media and saves tree and move the Game Boy and Game Boy Color ROM collections into it.
+
+#### Outcome:
+
+The SD card layout moved to `/mnt/sd/media/gb/{retail,homebrew,diagnostic}` and `/mnt/sd/media/gbc/{retail,homebrew,diagnostic}` with matching `/mnt/sd/saves/gb` and `/mnt/sd/saves/gbc`. All 1,143 ROMs from `/run/media/vash/MiSTer_Data/games/GBC` and `/run/media/vash/MiSTer_Data/games/Gameboy` were extracted from their zips into that tree and each SHA-256 was rechecked against the source zip: 542 GBC retail, 1 GBC homebrew (`(Hack) Link's Awakening Redux.gbc`), and 600 GB retail, plus the existing `zelda_dx.gbc`, `zelda.gbc`, `zelda2.gbc`, `crystal.gbc`, `hp_stone.gbc`, `hp_chamber.gbc`, `Legend of Zelda, The - Link's Awakening DX.gbc` and `super_mario_land.gb`, leaving the diagnostic folders empty and skipping MiSTer's `mister-boot.gb`, `boot1.rom` and `Palettes` folders. `userland/apps/src/bin/gbc.rs` now chooses the save directory from the ROM path (`media/gb/` to `saves/gb`, `media/gbc/` to `saves/gbc`, and a ROM outside those trees by the cartridge header's DMG/CGB mode) for `.sav`, `.rtc` and `.state` files, raises `SAVE_PATH_MAX` from 128 to 320 so full No-Intro names fit, and creates `saves` and the matching per-system directory before writing. `kernel/src/fs/fat32.rs` adds `DirScan`, which keeps the directory chain cursor and the current 512-byte sector across entries and is used by `readdir`, `find_entry`, `find_free_run` and `short_names`; the old per-entry path re-walked the chain from cluster 0 and re-read each sector sixteen times under the interrupt-masking filesystem lock, so listing the 601-file `media/gb/retail` over SSH stalled the board until this fix. The host suite passed 716 of 716 with one skip, the release build passed, and image `/tmp/eswatch_sdlayout3.img` (2,835,344 bytes, sha256 `42566105247ba7292b98970e029d120409ff2f8cb1c690637ea3bb7ff04d3d2d`) was flashed at `0x20000` with the hash verified and booted. On the watch, SSH listing of `media/gb/retail` and `saves/gb` completed in 0.79 s, `gbc /mnt/sd/media/gbc/retail/zelda_dx.gbc 120 stats` averaged 11,872 us per frame with over 0, Super Mario Land from `media/gb/retail` ran 60 frames, Zool from the end of the 601-file folder loaded and ran 30 frames, and Crystal and Link's Awakening wrote saves under `saves/gbc` and `saves/gb`; the operator tested the build and reported `pass` while noting further testing comes with a later feature. README and reference record FS-022 were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry ninety-three of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle; the new media and saves layout is in place and `gbc` uses it, with further SD-card testing deferred to the next feature cycle. The open items from entry 90 are unchanged.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/fs/fat32.rs
+- userland/apps/src/bin/gbc.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

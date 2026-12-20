@@ -510,10 +510,11 @@ impl Fat32Inner {
         name: &str,
     ) -> KResult<Option<(u64, u64, [u8; DIR_ENTRY_LEN], String)>> {
         let mut off = 0u64;
+        let mut scan = DirScan::new(dir);
         let mut run_start: Option<u64> = None;
         let mut lfn = LfnBuf::new();
         loop {
-            let entry = match self.read_dirent(dir, off)? {
+            let entry = match scan.entry(self, off)? {
                 Some(e) => e,
                 None => return Ok(None),
             };
@@ -623,10 +624,11 @@ impl Fat32Inner {
     /// the directory by one zeroed cluster if the chain runs out first.
     fn find_free_run(&self, dir_first: u32, needed: usize) -> KResult<u64> {
         let mut off = 0u64;
+        let mut scan = DirScan::new(dir_first);
         let mut run_start = 0u64;
         let mut run = 0usize;
         loop {
-            match self.read_dirent(dir_first, off)? {
+            match scan.entry(self, off)? {
                 None => {
                     // Past the last cluster: grow the chain and place the run at
                     // the start of the new cluster. `off` is already that offset,
@@ -1162,6 +1164,86 @@ struct WriteState {
 /// back to walking from the first cluster, so the read stays correct.
 type ReadCursor = Option<(u32, u64, u32)>;
 
+/// A sequential directory scan that keeps its cluster cursor and the last
+/// sector it read between entries.
+///
+/// Reading a directory one 32-byte entry at a time through `read_dirent` walks
+/// the cluster chain from the first cluster on every entry and re-reads the
+/// containing 512-byte sector for each of the sixteen entries it holds. Over a
+/// directory with hundreds of long names that is quadratic in the clusters and
+/// sixteen times too many card reads, which is slow enough to look like a hang.
+/// This walks the chain once and serves entries from the cached sector until
+/// the offset crosses into the next one.
+#[derive(Clone)]
+struct DirScan {
+    first: u32,
+    cursor: ReadCursor,
+    sec_lba: u32,
+    sec_valid: bool,
+    sec: [u8; SECTOR_SIZE],
+}
+
+impl DirScan {
+    fn new(first: u32) -> Self {
+        DirScan {
+            first,
+            cursor: None,
+            sec_lba: 0,
+            sec_valid: false,
+            sec: [0u8; SECTOR_SIZE],
+        }
+    }
+
+    /// Reads the 32-byte entry at `off`, or `None` past the end of the chain.
+    fn entry(&mut self, fs: &Fat32Inner, off: u64) -> KResult<Option<[u8; DIR_ENTRY_LEN]>> {
+        let clus_bytes = fs.cluster_bytes() as u64;
+        let idx = off / clus_bytes;
+        let cluster = match self.cursor {
+            Some((cf, coff, ccl)) if cf == self.first && coff / clus_bytes <= idx => {
+                let mut c = ccl;
+                let mut i = coff / clus_bytes;
+                while i < idx {
+                    match fs.next_cluster(c)? {
+                        Some(n) => {
+                            c = n;
+                            i += 1;
+                        }
+                        None => return Ok(None),
+                    }
+                }
+                self.cursor = Some((self.first, i * clus_bytes, c));
+                c
+            }
+            _ => {
+                let mut c = self.first;
+                let mut i = 0u64;
+                while i < idx {
+                    match fs.next_cluster(c)? {
+                        Some(n) => {
+                            c = n;
+                            i += 1;
+                        }
+                        None => return Ok(None),
+                    }
+                }
+                self.cursor = Some((self.first, i * clus_bytes, c));
+                c
+            }
+        };
+        let within = (off % clus_bytes) as usize;
+        let lba = fs.cluster_lba(cluster)? + (within / SECTOR_SIZE) as u32;
+        if !self.sec_valid || self.sec_lba != lba {
+            sd::read_block(lba, &mut self.sec)?;
+            self.sec_lba = lba;
+            self.sec_valid = true;
+        }
+        let in_sec = within % SECTOR_SIZE;
+        let mut e = [0u8; DIR_ENTRY_LEN];
+        e.copy_from_slice(&self.sec[in_sec..in_sec + DIR_ENTRY_LEN]);
+        Ok(Some(e))
+    }
+}
+
 /// One file or directory on the volume.
 pub struct FatInode {
     fs: Arc<Fat32Inner>,
@@ -1197,7 +1279,7 @@ pub struct FatInode {
     /// the cache serves exactly the caller it was built for; a second process
     /// listing the same directory does so through a different inode and neither
     /// disturbs the other. A miss leaves the scan correct, only slower.
-    scan: Mutex<Option<(usize, u64)>>,
+    scan: Mutex<Option<(usize, u64, DirScan)>>,
     /// Sequential-read position, invalidated whenever this inode's chain changes.
     rpos: Mutex<ReadCursor>,
 }
@@ -1258,8 +1340,9 @@ impl FatInode {
         let mut out: Vec<String> = Vec::new();
         let first = self.live().0;
         let mut off = 0u64;
+        let mut scan = DirScan::new(first);
         loop {
-            let entry = match self.fs.read_dirent(first, off)? {
+            let entry = match scan.entry(&self.fs, off)? {
                 Some(e) => e,
                 None => break,
             };
@@ -1307,6 +1390,7 @@ impl FatInode {
         }
         Ok(Some(e))
     }
+
 }
 
 /// Accumulates long-name fragments from the 0x0F entries that precede a short
@@ -2017,12 +2101,15 @@ impl Inode for FatInode {
         // the start, which is what every call did before.
         let mut seen = 0usize;
         let mut off = 0u64;
+        let first_cluster = self.live().0;
+        let mut scan = DirScan::new(first_cluster);
         {
             let mut cache = self.scan.lock();
-            match *cache {
-                Some((last, resume)) if last + 1 == index => {
+            match &*cache {
+                Some((last, resume, cached_scan)) if *last + 1 == index => {
                     seen = index;
-                    off = resume;
+                    off = *resume;
+                    scan = cached_scan.clone();
                 }
                 // Anything else is either the first entry or a caller walking in
                 // an order this cache cannot serve, so start over and reset what
@@ -2039,7 +2126,7 @@ impl Inode for FatInode {
             if scanned % 64 == 0 {
                 crate::drivers::watchdog::feed();
             }
-            let entry = match self.entry_at(off)? {
+            let entry = match scan.entry(&self.fs, off)? {
                 Some(e) => e,
                 None => return Ok(None),
             };
@@ -2072,7 +2159,7 @@ impl Inode for FatInode {
             }
 
             if seen == index {
-                *self.scan.lock() = Some((index, off));
+                *self.scan.lock() = Some((index, off, scan.clone()));
                 let clus = cluster_of(&entry);
                 let is_dir = attr & ATTR_DIRECTORY != 0;
                 // The same metadata `FatInode::meta` would produce, built from the
