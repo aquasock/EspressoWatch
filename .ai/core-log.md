@@ -3203,3 +3203,33 @@ No work remains for this cycle; the new media and saves layout is in place and `
 - User Test: PASS
 
 ---
+
+## 94 COMMIT Unreleased 2026-12-20T13:36:41-07:00
+
+#### Coming From:
+
+Unreleased 11c7015
+
+#### Purpose:
+
+Take a verified full 16 MiB flash backup of the watch after the SD layout and FAT32 scan cycle.
+
+#### Outcome:
+
+The full 16 MiB flash was read with `esptool --chip esp32s3 -p /dev/ttyACM0 -b 1500000 --before default_reset --after no_reset read_flash 0x0 0x1000000` into `backups/espressowatch-2026-12-20T1333.bin`, 16777216 bytes in 184.0 seconds at 729.3 kbit/s (the normal stub rate, unlike the 370.9 kbit/s of entry 91), sha256 `e09e5a004fe634dc6fef4139b02f46fbf653b34167bd27b3fa91af4e4dbdd522`; the app region at 0x20000 compared byte for byte with the last flashed image `/tmp/eswatch_sdlayout3.img` (2835344 bytes, sha256 `42566105247ba7292b98970e029d120409ff2f8cb1c690637ea3bb7ff04d3d2d`), the partition table at 0x8000 began with the `aa50` magic, and `git check-ignore` confirmed the dump is excluded by the `backups/` rule. The board was hard-reset out of the bootloader afterwards. No firmware was built, deployed or tested in this diagnostic-only cycle, so Files Modified is None and the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry ninety-four of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, no Files Modified entries, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle; the verified backup is kept locally and untracked, and the watch is back out of the bootloader. The open items from entry 90 are unchanged, and further SD-card testing is deferred to the next feature cycle.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
