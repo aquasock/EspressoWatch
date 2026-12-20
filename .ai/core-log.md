@@ -3108,3 +3108,33 @@ All three approved accuracy batches are closed on the operator's pass; the Game 
 - User Test: PASS
 
 ---
+
+## 91 COMMIT Unreleased 2026-12-20T10:34:07-07:00
+
+#### Coming From:
+
+Unreleased 928ce60
+
+#### Purpose:
+
+Take a verified full 16 MiB flash backup of the watch after the Game Boy timing cycle.
+
+#### Outcome:
+
+The full 16 MiB flash was read with `esptool --chip esp32s3 -p /dev/ttyACM0 -b 1500000 --before default_reset --after no_reset read_flash 0x0 0x1000000` into `backups/espressowatch-2026-12-20T1027.bin`, 16777216 bytes in 361.8 seconds at 370.9 kbit/s, sha256 `38b8d5a80370c64875b2b4bd77a812b25afbc45805af2a1bfb732bc71986e865`; the rate was the slow stub state seen before, about half the 743.2 kbit/s measured on another run. The app region at 0x20000 compared byte for byte with the last flashed image `/tmp/eswatch_b3.img` (2834224 bytes, sha256 `c2e8c5d4b0fc9b531ca80429e8b47b23023dc65b331e5fabd24636d1f12759a8`), the partition table at 0x8000 began with the `aa50` magic, and `git check-ignore` confirmed the dump is excluded by the `backups/` rule. The board was hard-reset out of the bootloader afterwards and answered over SSH (`up 0:00:28`). No firmware was built, deployed or tested in this diagnostic-only cycle, so Files Modified is None and the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry ninety-one of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, no Files Modified entries, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle; the verified backup is kept locally and untracked, and the watch is running the entry 90 image with the console up. The open items from entry 90 are unchanged: Harry Potter and the Sorcerer's Stone's few slow frames and small audio drops are undiagnosed, the 120 MHz memory setting has not been tested hot or on a low battery, and a 300-boot soak of the current image has not been run.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
