@@ -379,6 +379,62 @@ fn two_buffers() -> u32 {
     failed
 }
 
+/// A frame is handed to the sender by address just before the swap, and read
+/// while the next one is drawn. The addresses must go on giving that picture.
+fn sent_frame() -> u32 {
+    use std::ptr::read_volatile;
+    let mut rng = Rng(3);
+    let (mut failed, mut several) = (0, 0);
+    for n in 0..40u8 {
+        let scene = Scene::random(&mut rng);
+        let tail = [
+            0xF0, 0x43, 0x3C, 0xE0, 0x43, // SCX += 1
+            0xE0, 0x69, // write it to the palette too
+            0x0E, 20 + n, // LD C,period
+            0x06, 0x00, 0x05, 0x20, 0xFD, // LD B,0; DEC B; JR NZ
+            0x0D, 0x20, 0xF8, // DEC C; JR NZ, to LD B
+            0x18, 0xED, // JR to the start
+        ];
+        let mut gb = boot(scene.rom(&tail));
+        let mut shown = Frame::new(new_palettes());
+        for f in 0..200 {
+            gb.run_frame(true);
+            if !gb.finish_frame(&shown) {
+                continue;
+            }
+            let sent = gb.frame();
+            let want: Vec<u16> = (0..144 * 160).map(|i| sent.colour(i % 160, i / 160)).collect();
+            several += (sent.row_palette.iter().any(|&r| r != sent.row_palette[0])) as u32;
+            let (pixels, rows, palettes) =
+                (sent.pixels.as_ptr(), sent.row_palette.as_ptr(), sent.palettes.as_ptr());
+            let differs = || {
+                (0..144 * 160).any(|i| unsafe {
+                    let row = read_volatile(rows.add(i / 160)) as usize;
+                    let colour = read_volatile(pixels.add(i)) as usize;
+                    want[i] != read_volatile(palettes.add(row).cast::<u16>().add(colour))
+                })
+            };
+            gb.swap_frame(&mut shown);
+            let at_once = differs();
+            gb.run_frame(true);
+            if at_once || differs() {
+                eprintln!("program {n}: frame {f} changed while it was being sent");
+                failed += 1;
+                break;
+            }
+            if gb.finish_frame(&shown) {
+                gb.swap_frame(&mut shown);
+            }
+        }
+    }
+    // Frames with one palette pass whatever the row table holds.
+    if several == 0 {
+        eprintln!("no frame used more than one palette");
+        failed += 1;
+    }
+    failed
+}
+
 /// Builds a cartridge whose only code is `writes`, then a jump to itself.
 fn audio_rom(writes: &[(u8, u8)]) -> Vec<u8> {
     let mut code = Vec::new();
@@ -891,6 +947,7 @@ fn main() {
         "pictures" => std::process::exit((pictures() != 0) as i32),
         "sprite_priority" => std::process::exit((sprite_priority() != 0) as i32),
         "two_buffers" => std::process::exit((two_buffers() != 0) as i32),
+        "sent_frame" => std::process::exit((sent_frame() != 0) as i32),
         "audio" => std::process::exit((audio() != 0) as i32),
         "battery_sram" => std::process::exit((battery_sram() != 0) as i32),
         "rtc" => std::process::exit((rtc() != 0) as i32),

@@ -63,6 +63,9 @@ class TestGnuboyCore(unittest.TestCase):
     def test_two_buffers_show_what_one_does(self):
         self.run_case("two_buffers")
 
+    def test_sent_frame_stays_the_same_while_the_next_is_drawn(self):
+        self.run_case("sent_frame")
+
     def test_audio(self):
         self.run_case("audio")
 

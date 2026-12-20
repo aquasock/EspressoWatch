@@ -2862,6 +2862,7 @@ The operator has an idea for fixing the Zelda DX menu-close flicker, which shoul
 - User Test: PASS
 
 ---
+
 ## 84 COMMIT Unreleased 2026-12-19T23:05:53-07:00
 
 #### Coming From:
@@ -2895,6 +2896,39 @@ The operator has an idea for fixing the Zelda DX menu-close flicker, which shoul
 - vendor/esp-hal/src/soc/esp32s3/mspi_select.rs
 - vendor/esp-hal/src/soc/esp32s3/mspi_tuning.rs
 - vendor/esp-hal/src/soc/esp32s3/psram.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
+
+## 85 COMMIT Unreleased 2026-12-19T23:18:32-07:00
+
+#### Coming From:
+
+Unreleased 43ac48c
+
+#### Purpose:
+
+Stop the picture flickering while the Zelda DX menu closes by keeping each frame's row palette table with the frame while it is being sent.
+
+#### Outcome:
+
+The operator proposed validating the emulator against Game Boy test ROMs, suspecting that the flicker and other small glitches were emulation errors, and approved starting on that plan. The flicker was examined first: the operator's Zelda DX savestate was copied from the watch and the menu closed under scripted input in the host build of the core, and the emulated frames showed a clean fade that agreed with binjgb, another emulator, run from the same battery save. The fault was in the hand-off to the panel. `gbc` gives the frame sender the addresses of a frame's pixels, palettes and row palette table and then calls `swap_frame`, but the row table was an array inside the `Frame` struct, so the swap exchanged its contents in place and the sender read the next frame's table; this has been so since commit dfd798c. Replaying the menu close as the sender reads it gave three fully white frames in the fade-in, which matches the two to four full-screen refreshes the operator described. `Frame::row_palette` in `vendor/gnuboy/src/lib.rs` is now a separate heap allocation, after which the same replay gave no wrong frame and all 300 emulated pictures were unchanged. A new `sent_frame` host test reads a frame through the submitted addresses while the next is drawn; it failed on the old code and passes now. The release build passed, the host suite ran 710 tests with none failing and one skipped, and the image (2,831,536 bytes, sha256 `fda93bbbbdfe0a1d6d89cc6dcb6c4733ad9302b3bbf2fc0902e086fc767d17e8`) was flashed at `0x20000` with the hash verified. The operator tested Zelda DX on the watch and reported the flicker fixed. The speed benchmark was not repeated, and the session was still running when this was written, so its counters were not collected. README was updated and reference records DEV-016 and DEV-020 were revised; the missing blank line before entry 84 was added as a mechanical correction. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry against the template.
+
+#### Next Steps:
+
+Continue the approved accuracy work on the host: run the test ROM collections on the Rust core and on the original C gnuboy to separate port errors from inherited ones, then bring the operator a list of fixes ranked by visible effect and speed cost, skipping tests that need pixel-by-pixel drawing. A first run of the Blargg ROMs passed all 11 CPU instruction tests and failed the instruction timing, interrupt timing and HALT bug tests, all 12 Game Boy Color sound tests, and at least the first two memory timing tests. The window layer is also suspected of counting its lines wrongly when a game moves or hides it partway down the screen. Check with the operator which small glitches remain, since this fix may have removed some. Harry Potter and the Sorcerer's Stone still has a few slow frames and drops under a second of audio per run, neither diagnosed.
+
+#### Files Modified:
+
+- README.md
+- tools/tests/gnuboy_core_tests.py
+- tools/tests/gnuboy_host/main.rs
+- vendor/gnuboy/src/lib.rs
 
 #### Status:
 

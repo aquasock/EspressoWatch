@@ -14,6 +14,7 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -156,8 +157,10 @@ pub fn new_palettes() -> Palettes {
 pub struct Frame {
     /// `GB_WIDTH * GB_HEIGHT` palette numbers, each below [`PALETTE_LEN`].
     pub pixels: Vec<u8>,
-    /// For each row, its index in `palettes`.
-    pub row_palette: [u8; GB_HEIGHT],
+    /// For each row, its index in `palettes`. On the heap like the other two, so
+    /// that its address goes with the picture in [`Gnuboy::swap_frame`]: the
+    /// kernel reads all three by address while the next frame is drawn.
+    pub row_palette: Box<[u8; GB_HEIGHT]>,
     /// Colours in the configured video format.
     pub palettes: Palettes,
     /// Snapshots handed out so far.
@@ -172,7 +175,7 @@ impl Frame {
         assert!(palettes.len() == PALETTE_SLOTS);
         Frame {
             pixels: vec![0; GB_WIDTH * GB_HEIGHT],
-            row_palette: [0; GB_HEIGHT],
+            row_palette: Box::new([0; GB_HEIGHT]),
             palettes,
             used: 1,
             drawn: [0; 5],
