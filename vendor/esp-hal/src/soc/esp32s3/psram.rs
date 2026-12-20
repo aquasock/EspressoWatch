@@ -58,6 +58,18 @@
 
 pub use crate::soc::psram_common::*;
 
+// EspressoWatch patch: see the module's own description.
+#[cfg(feature = "quad-psram")]
+#[path = "mspi_tuning.rs"]
+mod mspi_tuning;
+#[cfg(feature = "quad-psram")]
+pub use mspi_tuning::{
+    abandon_fast_timing,
+    timing_report,
+    with_flash_command_timing,
+    TimingReport,
+};
+
 const EXTMEM_ORIGIN: u32 = 0x3C000000;
 
 /// Frequency of flash memory
@@ -298,15 +310,62 @@ pub(crate) mod utils {
         // SPI1: send QPI enable command
         psram_enable_qio_mode_spi1();
 
-        // Do PSRAM timing tuning, we use SPI1 to do the tuning, and set the SPI0 PSRAM
-        // timing related registers accordingly
-        mspi_timing_psram_tuning();
+        // EspressoWatch patch: upstream has an empty function here and runs 120 MHz
+        // untuned. Sweep for a sampling point, then configure the 80 MHz setting
+        // whatever the outcome; 120 MHz is entered from it below.
+        let fast = matches!(config.ram_frequency, SpiRamFreq::Freq120m)
+            && matches!(config.flash_frequency, FlashFreq::FlashFreq120m);
+        if fast {
+            mspi_tuning::sweep(tuning_psram_write, tuning_psram_read);
+            config.core_clock = SpiTimingConfigCoreClock::SpiTimingConfigCoreClock160m;
+            config.flash_frequency = FlashFreq::FlashFreq80m;
+            config.ram_frequency = SpiRamFreq::Freq80m;
+        }
 
         // Configure SPI0 PSRAM related SPI Phases
         config_psram_spi_phases();
         // Back to the high speed mode. Flash/PSRAM clocks are set to the clock that
         // user selected. SPI0/1 registers are all set correctly
         mspi_timing_enter_high_speed_mode(true, config);
+        if fast {
+            mspi_tuning::enter_fast();
+        }
+    }
+
+    #[ram]
+    fn tuning_psram_write(addr: u32, data: &[u32; 8]) {
+        psram_exec_cmd(
+            CommandMode::PsramCmdQpi,
+            PSRAM_QUAD_WRITE as u16,
+            8,
+            addr,
+            24,
+            0,
+            data.as_ptr() as *const u8,
+            256,
+            core::ptr::null_mut(),
+            0,
+            CS_PSRAM_SEL,
+            false,
+        );
+    }
+
+    #[ram]
+    fn tuning_psram_read(addr: u32, extra_dummy: u32, data: &mut [u32; 8]) {
+        psram_exec_cmd(
+            CommandMode::PsramCmdQpi,
+            PSRAM_FAST_READ_QUAD as u16,
+            8,
+            addr,
+            24,
+            PSRAM_FAST_READ_QUAD_DUMMY + extra_dummy,
+            core::ptr::null(),
+            0,
+            data.as_mut_ptr() as *mut u8,
+            256,
+            CS_PSRAM_SEL,
+            false,
+        );
     }
 
     const PSRAM_CS_IO: u8 = 26;
@@ -411,12 +470,6 @@ pub(crate) mod utils {
             // ENABLE SPI0 CS1 TO PSRAM(CS0--FLASH; CS1--SRAM)
             spi.misc().modify(|_, w| w.cs1_dis().clear_bit());
         }
-    }
-
-    #[ram]
-    fn mspi_timing_psram_tuning() {
-        // currently we only support !SPI_TIMING_PSRAM_NEEDS_TUNING
-        // see https://github.com/espressif/esp-idf/blob/4e24516ee2731eb55687182d4e061b5b93a9e33f/components/esp_hw_support/mspi_timing_tuning.c#L391-L415
     }
 
     /// Set SPI0 FLASH and PSRAM module clock, din_num, din_mode and extra

@@ -39,14 +39,24 @@ pub fn io_stats() -> FlashIoStats {
     }
 }
 
+/// Runs one flash command with the bus to itself and at a speed at which the
+/// command's own replies can be read.
+///
+/// The caches run flash and PSRAM at 120 MHz with a tuned read delay. The delay
+/// is shared with the controller that runs commands, and a status read has no
+/// dummy cycles to absorb it, so the bus goes back to 80 MHz for the duration.
+fn with_flash_bus<R>(f: impl FnOnce() -> R) -> R {
+    with_other_core_held(|| esp_hal::psram::with_flash_command_timing(f))
+}
+
 /// Serialises the driver. Every operation inside it goes through
-/// [`with_other_core_held`], one sector at a time: the caches and this driver
+/// [`with_flash_bus`], one sector at a time: the caches and this driver
 /// share the flash chip, and a cache miss on the other core during an SPI1
 /// operation returns garbage. The calling core is safe in ROM with interrupts
 /// masked.
 fn with_flash<R>(f: impl FnOnce(&mut FlashStorage) -> R) -> R {
     let mut guard = FLASH.lock();
-    let fs = guard.get_or_insert_with(|| with_other_core_held(FlashStorage::new));
+    let fs = guard.get_or_insert_with(|| with_flash_bus(FlashStorage::new));
     f(fs)
 }
 
@@ -81,7 +91,7 @@ pub fn read(offset: u32, buf: &mut [u8]) -> KResult<()> {
         while !rest.is_empty() {
             let room = SECTOR_SIZE - at as usize % SECTOR_SIZE;
             let (chunk, tail) = rest.split_at_mut(room.min(rest.len()));
-            with_other_core_held(|| fs.read(at, chunk)).map_err(|_| KError::IoError)?;
+            with_flash_bus(|| fs.read(at, chunk)).map_err(|_| KError::IoError)?;
             at += chunk.len() as u32;
             rest = tail;
         }
@@ -111,7 +121,7 @@ pub fn write(offset: u32, buf: &[u8]) -> KResult<()> {
         while !rest.is_empty() {
             let room = SECTOR_SIZE - at as usize % SECTOR_SIZE;
             let (chunk, tail) = rest.split_at(room.min(rest.len()));
-            with_other_core_held(|| fs.write(at, chunk)).map_err(|_| KError::IoError)?;
+            with_flash_bus(|| fs.write(at, chunk)).map_err(|_| KError::IoError)?;
             at += chunk.len() as u32;
             rest = tail;
         }
@@ -132,7 +142,7 @@ pub fn erase_sector(offset: u32) -> KResult<()> {
     let end = base + SECTOR_SIZE as u32;
 
     let res = with_flash(|fs| {
-        with_other_core_held(|| fs.erase(base, end)).map_err(|_| KError::IoError)
+        with_flash_bus(|| fs.erase(base, end)).map_err(|_| KError::IoError)
     });
     if res.is_ok() {
         ERASE_OPS.fetch_add(1, Ordering::Relaxed);
@@ -178,7 +188,7 @@ pub fn erase_block(offset: u32) -> KResult<()> {
     check_range(offset, BLOCK_SIZE)?;
     let block = offset / BLOCK_SIZE as u32;
     let res = with_flash(|_fs| {
-        with_other_core_held(|| {
+        with_flash_bus(|| {
             if rom_spiflash_unlock() != 0 || rom_spiflash_erase_block(block) != 0 {
                 return Err(KError::IoError);
             }

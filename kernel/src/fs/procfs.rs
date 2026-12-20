@@ -160,6 +160,9 @@ impl Inode for ProcFsRoot {
         if name == "bootstat" {
             return Ok(Arc::new(ProcFsFile::BootStat));
         }
+        if name == "mspi" {
+            return Ok(Arc::new(ProcFsFile::Mspi));
+        }
         if name == "self" {
             return Ok(Arc::new(ProcFsSelfLink));
         }
@@ -445,16 +448,24 @@ impl Inode for ProcFsRoot {
                 meta: None,
             }));
         }
+        if index == 34 {
+            return Ok(Some(DirEntry {
+                name: "mspi".to_string(),
+                kind: InodeKind::File,
+                ino: 34,
+                meta: None,
+            }));
+        }
 
         let pids: Vec<u32> = {
             let pt = crate::scheduler::process::PROCESS_TABLE.lock();
             pt.table.keys().copied().collect()
         };
 
-        if index < 34 {
+        if index < 35 {
             return Ok(None);
         }
-        let pid_idx = index - 34;
+        let pid_idx = index - 35;
         if pid_idx < pids.len() {
             let pid = pids[pid_idx];
             return Ok(Some(DirEntry {
@@ -956,6 +967,7 @@ enum ProcFsFile {
     Locks,
     Coredump,
     BootStat,
+    Mspi,
 }
 
 impl Inode for ProcFsFile {
@@ -1537,6 +1549,13 @@ ble0 16384 1 - Live 0x403aa000\n"
                 out
             }
             ProcFsFile::Coredump => crate::coredump::format_table(),
+            ProcFsFile::Mspi => {
+                // Reading from the start runs one check of both chips.
+                if off == 0 {
+                    crate::mm::mspi::check_now();
+                }
+                alloc::format!("{}\n", crate::mm::mspi::Status)
+            }
             ProcFsFile::BootStat => {
                 let vfs_ms = crate::BOOT_VFS_MS.load(core::sync::atomic::Ordering::Relaxed);
                 let ul_ms = crate::BOOT_USERLAND_MS.load(core::sync::atomic::Ordering::Relaxed);

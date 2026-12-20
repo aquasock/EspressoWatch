@@ -72,12 +72,16 @@ modified by this project.
 
 `esp-hal` 0.23.1 has a locally patched copy at `vendor/esp-hal` (MIT OR
 Apache-2.0, see the crate's `Cargo.toml`), selected with `[patch.crates-io]`.
-It has two changes. The first bounds the blocking I2C RX- and TX-FIFO waits in
+It has three changes. The first bounds the blocking I2C RX- and TX-FIFO waits in
 `src/i2c/master/mod.rs` at 10 ms and resets the peripheral on expiry; upstream
 loops forever when a slave acknowledges its address and then supplies no bytes,
 which froze the board with interrupts masked until the RTC watchdog fired. The
 second keeps the instruction cache at 32 KB in `src/soc/esp32s3/psram.rs`;
-upstream's PSRAM setup halves the 32 KB its own reset code configured.
+upstream's PSRAM setup halves the 32 KB its own reset code configured. The third
+measures the read delay that flash and quad PSRAM need at 120 MHz, in
+`src/soc/esp32s3/mspi_tuning.rs` and `mspi_select.rs`; upstream selects 120 MHz
+without it. That code and its table are ported from ESP-IDF v5.3.1
+(`components/esp_hw_support`, Apache-2.0, Espressif Systems).
 
 ## smoltcp
 

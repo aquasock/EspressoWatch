@@ -49,8 +49,8 @@ All runtime output and shells are in **English**, identifying the system as **Es
 | :--- | :--- |
 | Board | LilyGo T-Watch Ultra (ESP32-S3, 16 MB flash, 8 MB QUAD PSRAM) |
 | CPU | Xtensa LX7 dual-core (ProCpu + AppCpu), max frequency `CpuClock::max()` |
-| Flash | 16 MB external SPI NOR |
-| PSRAM | 8 MB **QUAD** (`quad-psram`) — requires a release build (`--release`) |
+| Flash | 16 MB external SPI NOR, DIO at 120 MHz for code and data, 80 MHz for commands |
+| PSRAM | 8 MB **QUAD** (`quad-psram`) at 120 MHz — requires a release build (`--release`) |
 | Console | Native USB Serial/JTAG (`303a:1001`), no UART bridge fitted |
 | Display | CO5300 AMOLED 410x502, four-lane QSPI (SCLK 40, D0-D3 38/39/42/45, CS 41, RST 37, TE 6) |
 | Display window | 320x400 at origin 45,45; controller RAM is 22 columns left of the glass |
@@ -148,7 +148,7 @@ Module tree declared in `kernel/src/main.rs`: `arch`, `coredump`, `drivers`, `fs
 
 Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
 
-1. **HAL Init**: `esp_hal::init` at max clock frequency (`CpuClock::max()`) with `quad-psram` selected, which is the mode this board's PSRAM is wired for; the octal feature does not find the part here.
+1. **HAL Init**: `esp_hal::init` at max clock frequency (`CpuClock::max()`) with `quad-psram` selected, which is the mode this board's PSRAM is wired for; the octal feature does not find the part here. Flash and PSRAM then run at 120 MHz with a read delay measured on every boot, or at 80 MHz if the measurement has no clear answer; `mm::mspi::check_at_boot` reads both back through the caches before the heap is given any PSRAM.
 2. **PSRAM Carve-up**: 2 MB reserved at the PSRAM base for the userland executable slot pool (`psram_exec::set_data_base`). Remaining ~6 MB added to kernel heap (`mm::heap::add_psram`).
 3. **PSRAM-Exec Verification**: Instruction mapping (`map_instruction`) and `selftest()` execution, copying a `movi a2, 42 / ret` template into a slot, syncing caches, and asserting return value 42.
 4. **Core Driver Init**: Power management (`power`), UART (`uart`), interrupts (`arch::xtensa::interrupts::init`).
@@ -295,6 +295,7 @@ The system call ABI spans 52 syscalls (`0..=51` in `kernel/src/syscall/table.rs`
 - **ProcFs Synthesized Files (`/proc`)**:
   - `/proc/uptime`: Uptime in milliseconds.
   - `/proc/meminfo`: Memory usage breakdown (SRAM heap, PSRAM heap, PSRAM exec slots).
+  - `/proc/mspi`: Flash and PSRAM clock, the read delays that passed and the one in use. Each read also checks 256 KB of PSRAM and 64 KB of flash and counts the errors.
   - `/proc/swaps`: System swap partition configuration, allocation metrics, and zero-swap usage reporting.
   - `/proc/misc`: Miscellaneous system drivers, watchdog hooks, and hardware auxiliary interfaces.
   - `/proc/stacks`, `/proc/tasks`: Complete kernel task listing, states, and stack watermarks.

@@ -2862,3 +2862,44 @@ The operator has an idea for fixing the Zelda DX menu-close flicker, which shoul
 - User Test: PASS
 
 ---
+## 84 COMMIT Unreleased 2026-12-19T23:05:53-07:00
+
+#### Coming From:
+
+Unreleased 9fdf680
+
+#### Purpose:
+
+Run flash and PSRAM at 120 MHz with a read delay measured at boot, so that cache misses cost the emulator less.
+
+#### Outcome:
+
+ESP-IDF v5.3.1's read-timing sweep was ported into the vendored esp-hal (`mspi_tuning.rs`, with the choice of sampling point in `mspi_select.rs`), and the kernel now asks for 120 MHz flash and PSRAM and keeps the previous 80 MHz setting if the sweep has no clear answer. Because flash commands share the delay registers with the caches, `drivers::flash` now freezes the caches and returns the bus to 80 MHz around each command; a boot check reads both chips through the caches and can also fall back, and the new `/proc/mspi` reports the result and checks both chips on every read. The release build passed, the host suite ran 709 tests with none failing and one skipped, and the image (2,831,664 bytes, sha256 `8ee7a81631440bf37aff0451dadf6de35397cf49756a2cc81cb185adffb03f67`) was flashed at `0x20000`; the backup from core-log entry 83 was the fallback. The first boot ran at 120 MHz with flash passing at sampling points 2 to 4, PSRAM at 2 to 5, and 3 used for both. Forty of 40 hard-reset boots and 1,000 of 1,000 program launches with Zelda DX drawing were clean, 3,094 memory checks over seven minutes with Zelda DX drawing found no error, and eight files written to flash hashed correctly before and after a software reboot. The speed gain is small: 2,000 scripted frames of Harry Potter and the Sorcerer's Stone went from `emu_avg_us` 11943 to 11559 and `emu_max_us` 37333 to 31569 with `over` 5 both times, and Zelda DX from 10395 to 10111 with `over` 0. The operator reported Harry Potter smoother, with 4,029 frames at 99.5 percent speed and 63 of 3,152 audio refills short, and Zelda DX good, with 4,974 frames, two over budget, 17 of 3,136 refills short and `te_timeouts` 0. That Zelda DX session also dropped 1,796,740 bytes of audio, roughly ten seconds, with `snd_avail_errors` 37 where the two other recorded play sessions had 0, meaning the audio task reached its buffer too late 37 times; the operator attributes this to loading a savestate, which was done twice, and a longer run to confirm that was declined, so the cause is not established by measurement. Refused back-to-back SSH connections were seen during testing and occur equally on the previous image. README and THIRD_PARTY.md were updated, reference record SOC-004 was added with routing and index entries, and SOC-003 and DEV-016 were revised. The core-syntax audit re-read `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry against the template.
+
+#### Next Steps:
+
+The operator has an idea for fixing the Zelda DX menu-close flicker, which should be heard before a plan is proposed. If sound drops out in play without a savestate load, read `snd_avail_errors` in `/dev/snd0` first and compare with 80 MHz. Harry Potter and the Sorcerer's Stone still has a few slow frames, the longest about 32 ms, and drops under a second of audio per run, neither diagnosed. The 120 MHz setting has not been tested with the watch hot or on a low battery, and the read delay is measured only at boot.
+
+#### Files Modified:
+
+- README.md
+- THIRD_PARTY.md
+- kernel/src/drivers/flash.rs
+- kernel/src/fs/procfs.rs
+- kernel/src/main.rs
+- kernel/src/mm/mod.rs
+- kernel/src/mm/mspi.rs
+- tools/tests/flash_guard_tests.py
+- tools/tests/mspi_select_host/main.rs
+- tools/tests/mspi_select_tests.py
+- vendor/esp-hal/src/soc/esp32s3/mspi_select.rs
+- vendor/esp-hal/src/soc/esp32s3/mspi_tuning.rs
+- vendor/esp-hal/src/soc/esp32s3/psram.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

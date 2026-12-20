@@ -35,11 +35,17 @@ class TestFlashGuard(unittest.TestCase):
         ops = re.findall(r"[^\n]*(?:fs\.(?:read|write|erase)\(|FlashStorage::new\b)[^\n]*", self.src)
         self.assertEqual(len(ops), 4, ops)
         for op in ops:
-            self.assertIn("with_other_core_held(", op)
+            self.assertIn("with_flash_bus(", op)
         self.assertRegex(
             self.fn_body("erase_block"),
-            r"with_other_core_held\(\|\| \{\s*if rom_spiflash_unlock\(\) != 0 "
+            r"with_flash_bus\(\|\| \{\s*if rom_spiflash_unlock\(\) != 0 "
             r"\|\| rom_spiflash_erase_block\(block\) != 0",
+        )
+
+    def test_the_guard_holds_the_other_core_and_slows_the_bus(self):
+        self.assertRegex(
+            self.fn_body("with_flash_bus"),
+            r"with_other_core_held\(\|\| esp_hal::psram::with_flash_command_timing\(f\)\)",
         )
 
     def test_flash_is_reached_only_through_this_driver(self):
