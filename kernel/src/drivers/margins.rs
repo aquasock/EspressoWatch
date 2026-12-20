@@ -8,14 +8,16 @@
 //! (`0x58CB`) two pixels thick with the ten-pixel corner radius, over the black
 //! background the boot clear leaves.
 //!
-//! The three bottom-strip buttons are labelled \"Next\", \"Enter\" and \"Quit\" in
+//! The three bottom-strip buttons are labelled "Next", "Enter" and "Quit" in
 //! Lumen at 2x, bright green, centred in the button faces; the left column's
-//! top button is labelled \"OPT\" and the four below it \"ABCD\", all at 2x
+//! top button is labelled "OPT" and the second "APPS" in the main UI (the
+//! emulator repurposes it for LOAD/SAVE) and the next three "ABCD", all at 2x
 //! rotated 90 degrees clockwise so the text reads top to bottom (TinyDesk's
-//! LABEL_CW); and the right column carries
-//! the arrow keys from top to bottom -- empty, left, right, up, down -- drawn
-//! upright at 2x from the custom arrow table in `font_symbol`, because rotating
-//! an arrow turns it into a different arrow (TinyDesk's right_label). The
+//! LABEL_CW); and the right column carries the arrow keys from top to bottom
+//! -- the top button is a green unlabelled Hold key, then left, right, up,
+//! down -- drawn upright at 2x from the custom arrow table in `font_symbol`,
+//! because rotating an arrow turns it into a different arrow (TinyDesk's
+//! right_label). The
 //! corner rules are the ones TinyDesk measured and the
 //! operator accepted: a button rounds where it faces the desktop and at the
 //! outer end of its group, and stays square where it runs into a neighbour
@@ -67,8 +69,10 @@ use crate::drivers::font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FON
 /// The bottom-strip labels, left to right, all at 2x.
 const BTN_LABELS: [&str; BTN_N as usize] = ["Next", "Enter", "Quit"];
 /// The left-column labels, top to bottom, all at 2x and rotated clockwise.
-/// The top button reads `OPT` and stays inert like the four `ABCD` ones.
-const LEFT_LABELS: [&str; COL_N as usize] = ["OPT", "ABCD", "ABCD", "ABCD", "ABCD"];
+/// The top button reads `OPT` and stays inert like the `APPS` and `ABCD`
+/// ones; the second button reads `APPS` in the main UI (the emulator uses it
+/// for LOAD/SAVE).
+const LEFT_LABELS: [&str; COL_N as usize] = ["OPT", "APPS", "ABCD", "ABCD", "ABCD"];
 /// The right-column labels, top to bottom: the reserved blank slot, then the
 /// four arrow keys. Upright, not rotated.
 const RIGHT_ARROWS: [Option<u16>; COL_N as usize] = [
@@ -78,9 +82,10 @@ const RIGHT_ARROWS: [Option<u16>; COL_N as usize] = [
     Some(0x2191), // upwards arrow
     Some(0x2193), // downwards arrow
 ];
-/// Whether the emulator Hold button is being held down. While set, the other
-/// five labelled buttons in the two columns show no label.
-static EMU_HOLD_DOWN: AtomicBool = AtomicBool::new(false);
+/// Whether the top-right Hold button is being held down, in either the main
+/// UI or the emulator. While set, the labelled buttons in the two side columns
+/// show no label.
+static HOLD_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// Right-column labels while the emulator owns the glass: the top Hold slot
 /// stays blank and is told apart by its lighter fill; Select on the second,
@@ -91,9 +96,9 @@ fn emu_right_label(s: i32) -> Option<&'static str> {
     if s == EMU_HOLD_SLOT {
         None
     } else if s == EMU_SELECT_SLOT {
-        if EMU_HOLD_DOWN.load(Ordering::Relaxed) { Some("") } else { Some("SEL") }
+        if HOLD_DOWN.load(Ordering::Relaxed) { Some("") } else { Some("SEL") }
     } else if s == EMU_START_SLOT {
-        if EMU_HOLD_DOWN.load(Ordering::Relaxed) { Some("") } else { Some("STRT") }
+        if HOLD_DOWN.load(Ordering::Relaxed) { Some("") } else { Some("STRT") }
     } else {
         None
     }
@@ -108,7 +113,7 @@ static EMU_VOLUME_STATE: AtomicU8 = AtomicU8::new(0);
 /// down; the third shows the volume label; the others keep their OPT/ABCD
 /// labels except while Hold is down, when they clear.
 fn emu_left_label(s: i32) -> &'static str {
-    let held = EMU_HOLD_DOWN.load(Ordering::Relaxed);
+    let held = HOLD_DOWN.load(Ordering::Relaxed);
     if s == EMU_LOAD_SLOT {
         return if held { EMU_SAVE_LABEL } else { EMU_LOAD_LABEL };
     }
@@ -242,7 +247,7 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, emu: bool) -
         if y < g0 || y > g1 {
             continue;
         }
-        let fill = if emu && !desk_right && s == EMU_HOLD_SLOT {
+        let fill = if !desk_right && s == EMU_HOLD_SLOT {
             COL_FILL_HOLD
         } else {
             COL_FILL
@@ -257,7 +262,10 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, emu: bool) -
                     emu_right_label_pixel(s, x, y, x0, x1, g0, g1)
                 }
             } else if desk_right {
-                clockwise_label_pixel(LEFT_LABELS[s as usize], x, y, x0, x1, g0, g1)
+                let label = if HOLD_DOWN.load(Ordering::Relaxed) { "" } else { LEFT_LABELS[s as usize] };
+                clockwise_label_pixel(label, x, y, x0, x1, g0, g1)
+            } else if HOLD_DOWN.load(Ordering::Relaxed) {
+                None
             } else {
                 column_arrow_pixel(s, x, y, x0, x1, g0, g1)
             };
@@ -573,19 +581,27 @@ pub fn paint_emu_left() -> Result<(), esp_hal::spi::Error> {
 pub fn reset_emu_left() {
     EMU_VOLUME_STATE.store(0, Ordering::Relaxed);
     crate::drivers::audio::set_volume_step(0);
-    EMU_HOLD_DOWN.store(false, Ordering::Relaxed);
+    HOLD_DOWN.store(false, Ordering::Relaxed);
     let _ = paint_emu_left();
 }
 
-/// Records whether the emulator Hold button is held down. When the state
-/// changes, repaints both visible columns so the other five labels clear while
-/// held and return on release.
-pub fn set_emu_hold(held: bool) {
-    if EMU_HOLD_DOWN.swap(held, Ordering::Relaxed) == held {
+/// Records whether the top-right Hold button is held down. When the state
+/// changes, repaints the side columns so the other labels clear while held
+/// and return on release: the top three visible slots in emulator mode, the
+/// full columns in the main UI.
+pub fn set_hold(held: bool, emu: bool) {
+    if HOLD_DOWN.swap(held, Ordering::Relaxed) == held {
         return;
     }
-    let _ = paint_emu_left();
-    let _ = paint_emu_right();
+    if emu {
+        let _ = paint_emu_left();
+        let _ = paint_emu_right();
+    } else {
+        let _ = paint_columns();
+        // The right column's sacrificial pixel column overlaps the
+        // framebuffer's last column; ask the console to repaint it.
+        crate::drivers::panelterm::request_redraw();
+    }
 }
 
 /// Advances the emulator volume label one step on a tap and repaints it:
@@ -599,9 +615,9 @@ pub fn cycle_emu_volume() -> u8 {
     next
 }
 
-/// Paints all three margin groups: the two side columns and the bottom strip.
-pub fn paint() -> Result<(), esp_hal::spi::Error> {
-    EMU_HOLD_DOWN.store(false, Ordering::Relaxed);
+/// Paints the two full side columns in main-UI mode with the current Hold
+/// state, including the sacrificial margins.
+fn paint_columns() -> Result<(), esp_hal::spi::Error> {
     if !co5300::is_ready() {
         return Ok(());
     }
@@ -626,6 +642,19 @@ pub fn paint() -> Result<(), esp_hal::spi::Error> {
         (COL_Y1 - COL_Y0 + 2) as u16,
         |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false, false),
     )?;
+
+    Ok(())
+}
+
+/// Paints all three margin groups: the two side columns and the bottom strip.
+pub fn paint() -> Result<(), esp_hal::spi::Error> {
+    HOLD_DOWN.store(false, Ordering::Relaxed);
+    if !co5300::is_ready() {
+        return Ok(());
+    }
+    let off = co5300::PANEL_COL_OFFSET as i32;
+
+    paint_columns()?;
 
     // Bottom strip: one sacrificial column in the black margin below the left
     // column; no row can be spent without touching the framebuffer's last row.

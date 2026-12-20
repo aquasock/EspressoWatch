@@ -3138,3 +3138,36 @@ None.
 - User Test: N/A
 
 ---
+
+## 92 COMMIT Unreleased 2026-12-20T10:54:54-07:00
+
+#### Coming From:
+
+Unreleased 9d6b503
+
+#### Purpose:
+
+Add the green Hold key and an APPS label to the main UI margins.
+
+#### Outcome:
+
+`kernel/src/drivers/margins.rs` now gives the topmost right-column button the unlabelled green (`0x07E0`, `COL_FILL_HOLD`) Hold face in the main UI as well as the emulator, renames the left column's second button from `ABCD` to `APPS` in the main UI (the emulator keeps `LOAD`/`SAVE` there), renames the hold state to `HOLD_DOWN`, and clears the other left-column labels and right-column arrows while the Hold button is down in main mode, repainting the full columns through a factored `paint_columns` helper and asking the panel console for a redraw because the right column's sacrificial pixel overruns the framebuffer; `kernel/src/drivers/touch.rs` tracks any finger on the Hold face in both modes, fires a haptic tap on a fresh main-mode press, and calls `margins::set_hold(held, emu)`; `kernel/src/drivers/wifi.rs` calls `reset_emu_left` before `paint_emu_right` when entering emulator mode so the Held state and volume label are reset before the right column is painted. The host suite passed 716 of 716 tests with one skip, the release build passed, and image `/tmp/eswatch_ui_hold.img` (2,833,984 bytes, sha256 `f5ad8568137ed91cabb3461e7fc6b4970eb9a6d1bd3ca11a6427006bed5a71b9`) was flashed at `0x20000` with the hash verified and booted; the operator tested the glass and reported `pass. looks great`. README and reference record DEV-011 were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry ninety-two of the active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle; the APPS button and the main-UI Hold button have no further action wired yet, and the open items from entry 90 remain unchanged.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/drivers/wifi.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

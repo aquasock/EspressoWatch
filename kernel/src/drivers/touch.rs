@@ -373,11 +373,9 @@ pub fn service() {
         }
 
         let emu = emu_now;
-        if emu {
-            for i in 0..r.count as usize {
-                if crate::drivers::margins_geom::emu_hold_hit(r.x[i], r.y[i]) {
-                    hold_now = true;
-                }
+        for i in 0..r.count as usize {
+            if crate::drivers::margins_geom::emu_hold_hit(r.x[i], r.y[i]) {
+                hold_now = true;
             }
         }
         if first_down {
@@ -400,6 +398,13 @@ pub fn service() {
         // A finger arriving while another is already down is a new control
         // press; the frame stays multi-touch so a second finger can land on A
         // or B while the d-pad is held.
+        if !emu && r.count > prev_n {
+            for i in prev_n as usize..r.count as usize {
+                if crate::drivers::margins_geom::emu_hold_hit(r.x[i], r.y[i]) {
+                    haptic_press = true;
+                }
+            }
+        }
         if emu && r.count > prev_n {
             for i in 0..r.count as usize {
                 let x = r.x[i];
@@ -428,9 +433,7 @@ pub fn service() {
         }
     }
     drop(st);
-    if emu_now {
-        crate::drivers::margins::set_emu_hold(hold_now);
-    }
+    crate::drivers::margins::set_hold(hold_now, emu_now);
     if emu_vol_tap {
         crate::drivers::margins::cycle_emu_volume();
         haptic_press = true;

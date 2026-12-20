@@ -194,8 +194,8 @@ pub fn enter_emu_mode() -> KResult<()> {
         EMU_STOP_REQUESTED.store(false, Ordering::Release);
         EMU_STATE_CMD.store(0, Ordering::Release);
         let _ = crate::drivers::margins::hide_for_emu();
-        let _ = crate::drivers::margins::paint_emu_right();
         crate::drivers::margins::reset_emu_left();
+        let _ = crate::drivers::margins::paint_emu_right();
         let _ = crate::drivers::gamepad::paint();
     }
     Ok(())
