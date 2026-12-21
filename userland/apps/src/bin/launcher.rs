@@ -49,10 +49,12 @@ const SELECTED: usize = 0;
 const COL_BLACK: u16 = 0x0000;
 const COL_WHITE: u16 = 0xFFFF;
 const COL_GREEN: u16 = 0x07E0;
+/// Exact margin-border purple, used for inactive launcher icons.
+const COL_PURPLE: u16 = 0x58CB;
 
-/// RGB565 shades for the 2-bit coverage levels (0, 1/3, 2/3, full) of a white
-/// icon and of a selection-green icon on the black framebuffer.
-const WHITE_LEVELS: [u16; 4] = [COL_BLACK, 0x52AA, 0xAD55, COL_WHITE];
+/// RGB565 shades for the 2-bit coverage levels (0, 1/3, 2/3, full) of an
+/// inactive purple icon and of a selection-green icon on the black framebuffer.
+const PURPLE_LEVELS: [u16; 4] = [COL_BLACK, 0x2044, 0x3887, COL_PURPLE];
 const GREEN_LEVELS: [u16; 4] = [COL_BLACK, 0x02A0, 0x0540, COL_GREEN];
 
 fn out(s: &str) {
@@ -205,7 +207,7 @@ fn render(fb: &mut Fb) {
     while i < ICONS.len() {
         let (x, y) = icon_position(i);
         let selected = i == SELECTED;
-        let levels = if selected { GREEN_LEVELS } else { WHITE_LEVELS };
+        let levels = if selected { GREEN_LEVELS } else { PURPLE_LEVELS };
         draw_icon(fb, i, x, y, &levels);
 
         let label = ICONS[i].label;

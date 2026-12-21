@@ -199,3 +199,34 @@ Apply the approved purple-and-green color scheme to the Launcher app, update its
 - User Test: PASS
 
 ---
+
+## 7 COMMIT Unreleased 2026-12-20T19:05:49-07:00
+
+#### Coming From:
+
+Unreleased 515f53d
+
+#### Purpose:
+
+Apply the approved purple-and-green color scheme to the Launcher app and run it on the watch.
+
+#### Outcome:
+
+`userland/apps/src/bin/launcher.rs` now tints the nine 64x64 Tabler outline icons with the margin-border purple (`0x58CB`) for inactive tiles and selection green (`0x07E0`) for the selected tile through new four-step `PURPLE_LEVELS` and existing `GREEN_LEVELS` alpha shades; the selected label keeps its green rounded bar with black inverted text, and all other labels remain white on the black framebuffer. App mode, geometry and the Quit-only exit are unchanged, and README's launcher entry now describes the purple inactive tint and white labels. The release build passed, the host suite passed 717 of 717 tests with one skip, and image `/tmp/eswatch_launcher3.img` (2,870,560 bytes, sha256 `819c3ba8894023d917a790ab561a571f7ce536ecf66d4a3af36c0a0527ba1f6a`) was flashed at `0x20000` with the hash verified and booted. `/bin/launcher` was launched over the serial console, app mode engaged, and the operator checked the purple-and-green screen and reported `looks great. pass`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry seven of the rolled-over active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The Launcher color scheme is approved; next work is adding tile navigation and app launching. The Files app file associations and touch selection remain open, as do the previously carried emulator performance, memory-setting, soak and README items.
+
+#### Files Modified:
+
+- README.md
+- userland/apps/src/bin/launcher.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
