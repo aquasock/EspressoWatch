@@ -27,3 +27,34 @@ None.
 - User Test: N/A
 
 ---
+
+## 2 COMMIT Unreleased 2026-12-20T17:32:54-07:00
+
+#### Coming From:
+
+Unreleased 76f4aad
+
+#### Purpose:
+
+Replace the separate SD Storage and Internal Storage entries with a single Filesystem entry on the virtual storage root.
+
+#### Outcome:
+
+`userland/apps/src/bin/files.rs` simplified the virtual storage root above `/` to one entry labelled `Filesystem`, which opens the watch's filesystem root `/`; the earlier `SD Storage` entry and the intermediate `Internal Storage` label were removed, and `/mnt/sd` is now reached by navigating the filesystem tree under `/`. The location bar shows `/` at the virtual root, `Filesystem` at `/`, and relative paths below `/`; when launched directly at the card root it shows `/mnt/sd`. The host suite passed 717 of 717 tests with one skip, the release build passed, and image `/tmp/eswatch_files8.img` (2,856,992 bytes, sha256 `17cf8f1d8cd0d2b0cd27210f8dae085960c38c0b59bb59c30aea4e9241d2de4f`) was flashed at `0x20000` with the hash verified and booted; the operator tested it and reported `pass`. README and reference record DEV-023 were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry two of the rolled-over active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The Files app storage root is complete; next work is wiring `.gb` and `.gbc` file associations, touch row selection, and launching `files` from the APPS margin button. Further SD-card testing remains deferred to those features, and the open items from the rollover handoff are unchanged.
+
+#### Files Modified:
+
+- README.md
+- userland/apps/src/bin/files.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

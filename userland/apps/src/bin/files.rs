@@ -37,9 +37,11 @@ const BUTTON_UP: isize = 6;
 const BUTTON_DOWN: isize = 7;
 
 const SD_ROOT: &str = "/mnt/sd";
-/// Virtual root above the SD card root, listing the storage volumes.
+/// The watch's filesystem root.
+const INTERNAL_ROOT: &str = "/";
+/// Virtual root above the filesystem root.
 const STORAGE_ROOT: &str = "";
-const SD_STORAGE_LABEL: &str = "SD Storage";
+const FILESYSTEM_LABEL: &str = "Filesystem";
 
 const FB_W: usize = 320;
 const FB_H: usize = 400;
@@ -96,10 +98,27 @@ fn cmp_names(a: &str, b: &str) -> Ordering {
     ab.len().cmp(&bb.len())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Volume {
+    Storage,
+    Sd,
+    Internal,
+}
+
+fn volume_for_path(path: &str) -> Volume {
+    if path.is_empty() {
+        Volume::Storage
+    } else if path == SD_ROOT || path.starts_with("/mnt/sd/") {
+        Volume::Sd
+    } else {
+        Volume::Internal
+    }
+}
+
 fn storage_entries() -> Vec<Entry> {
     let mut entries = Vec::new();
     entries.push(Entry {
-        name: String::from(SD_STORAGE_LABEL),
+        name: String::from(FILESYSTEM_LABEL),
         is_dir: true,
     });
     entries
@@ -158,28 +177,52 @@ fn join_path(dir: &str, name: &str) -> String {
     s
 }
 
-fn parent_path(path: &str) -> String {
-    if path == SD_ROOT {
-        return String::from(STORAGE_ROOT);
-    }
-    if path == STORAGE_ROOT {
-        return String::from(STORAGE_ROOT);
-    }
-    if let Some(idx) = path.rfind('/') {
-        if idx >= SD_ROOT.len() {
-            return String::from(&path[..idx]);
+fn parent_path(path: &str, volume: Volume) -> String {
+    match volume {
+        Volume::Storage => String::from(STORAGE_ROOT),
+        Volume::Sd => {
+            if path == SD_ROOT {
+                return String::from(STORAGE_ROOT);
+            }
+            if let Some(idx) = path.rfind('/') {
+                if idx >= SD_ROOT.len() {
+                    return String::from(&path[..idx]);
+                }
+            }
+            String::from(SD_ROOT)
+        }
+        Volume::Internal => {
+            if path == INTERNAL_ROOT {
+                return String::from(STORAGE_ROOT);
+            }
+            if let Some(idx) = path.rfind('/') {
+                if idx == 0 {
+                    return String::from(INTERNAL_ROOT);
+                }
+                return String::from(&path[..idx]);
+            }
+            String::from(INTERNAL_ROOT)
         }
     }
-    String::from(SD_ROOT)
 }
 
-fn display_path(path: &str) -> &str {
-    if path == STORAGE_ROOT {
-        "/"
-    } else if path == SD_ROOT {
-        SD_STORAGE_LABEL
-    } else {
-        path.strip_prefix("/mnt/sd/").unwrap_or(path)
+fn display_path(path: &str, volume: Volume) -> &str {
+    match volume {
+        Volume::Storage => "/",
+        Volume::Sd => {
+            if path == SD_ROOT {
+                "/mnt/sd"
+            } else {
+                path.strip_prefix("/mnt/sd/").unwrap_or(path)
+            }
+        }
+        Volume::Internal => {
+            if path == INTERNAL_ROOT {
+                FILESYSTEM_LABEL
+            } else {
+                path.strip_prefix('/').unwrap_or(path)
+            }
+        }
     }
 }
 
@@ -264,6 +307,7 @@ fn text_width_px(s: &str) -> isize {
 
 struct State {
     path: String,
+    volume: Volume,
     entries: Vec<Entry>,
     selected: usize,
     top: usize,
@@ -271,9 +315,11 @@ struct State {
 
 impl State {
     fn new(path: String) -> Self {
+        let volume = volume_for_path(&path);
         let entries = entries_for(&path);
         State {
             path,
+            volume,
             entries,
             selected: 0,
             top: 0,
@@ -324,25 +370,40 @@ impl State {
         if !self.entries[self.selected].is_dir {
             return;
         }
-        let next = if self.path == STORAGE_ROOT {
-            String::from(SD_ROOT)
+        let (next, next_volume) = if self.volume == Volume::Storage {
+            let name = self.entries[self.selected].name.as_str();
+            if name == FILESYSTEM_LABEL {
+                (String::from(INTERNAL_ROOT), Volume::Internal)
+            } else {
+                return;
+            }
         } else {
-            join_path(&self.path, &self.entries[self.selected].name)
+            (
+                join_path(&self.path, &self.entries[self.selected].name),
+                self.volume,
+            )
         };
         let entries = entries_for(&next);
         self.path = next;
+        self.volume = next_volume;
         self.entries = entries;
         self.selected = 0;
         self.top = 0;
     }
 
     fn up(&mut self) {
-        let next = parent_path(&self.path);
-        if next == self.path {
+        let next = parent_path(&self.path, self.volume);
+        let next_volume = if next == STORAGE_ROOT {
+            Volume::Storage
+        } else {
+            self.volume
+        };
+        if next == self.path && next_volume == self.volume {
             return;
         }
         let entries = entries_for(&next);
         self.path = next;
+        self.volume = next_volume;
         self.entries = entries;
         self.selected = 0;
         self.top = 0;
@@ -464,7 +525,16 @@ fn render(fb: &mut Fb, st: &State, scroll_offset: isize) {
     let count_w = text_width_px(&count);
     let count_x = FB_W as isize - 4 - count_w;
     draw_text(fb, &count, count_x, 4, SCALE, COL_GREEN, count_x, FB_W as isize);
-    draw_text(fb, display_path(&st.path), 4, 4, SCALE, COL_WHITE, 4, count_x - 8);
+    draw_text(
+        fb,
+        display_path(&st.path, st.volume),
+        4,
+        4,
+        SCALE,
+        COL_WHITE,
+        4,
+        count_x - 8,
+    );
 
     // Violet divider under the location bar.
     fb.fill_rect(4, 28, 312, 2, COL_VIOLET);
