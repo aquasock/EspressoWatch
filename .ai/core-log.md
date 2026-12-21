@@ -136,3 +136,36 @@ Implement the approved 3x3 Tabler outline design in the Launcher app, build, fla
 - User Test: PASS
 
 ---
+
+## 5 COMMIT Unreleased 2026-12-20T18:34:05-07:00
+
+#### Coming From:
+
+Unreleased 9c4c35d
+
+#### Purpose:
+
+Implement the approved 3x3 Tabler outline icon-grid design in the Launcher app and run it on the watch.
+
+#### Outcome:
+
+`userland/apps/src/bin/launcher.rs` now draws the approved 3x3 grid of nine 64x64 Tabler outline icons at 1x with no tile background or border on the 320x400 framebuffer, each with a 2x Lumen label beneath it: FILES, GBC, CLOCK, MUSIC, NOTES, CONSOLE, CONFIG, CALC and DATE. `tools/launcher_icons.py` was rewritten to rasterise the nine vendored Tabler SVGs at 64x64 through `tools/tabler_raster.py` and pack each icon's alpha into a 2-bit coverage mask (1,024 bytes per icon, four pixels per byte), regenerating `userland/apps/src/launcher_icons.rs`; the app tints each mask white, or selection green (`0x07E0`) for the selected tile, through four-step alpha shades, and draws the selected label on a green rounded bar with black text. App mode and the Quit-only exit are unchanged. The release build passed, the host suite passed 717 of 717 tests with one skip, and image `/tmp/eswatch_launcher2.img` (2,870,560 bytes, sha256 `5f87d392ca6e4cc2b6f2614a024a9b3d684dcc71b0f94c2373db3b0b9d303beb`) was flashed at `0x20000` with the hash verified and booted. `/bin/launcher` was launched over the serial console, app mode engaged, and the operator checked the screen, unplugged the watch, and reported `looks good`. README's launcher entry and tools line were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry five of the rolled-over active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The Launcher look is approved and the operator will continue tweaking the UI; next work is further presentation changes followed by tile navigation and app launching once the visuals settle. The Files app file associations and touch selection remain open, as do the previously carried emulator performance, memory-setting, soak and README items.
+
+#### Files Modified:
+
+- README.md
+- tools/launcher_icons.py
+- userland/apps/src/bin/launcher.rs
+- userland/apps/src/launcher_icons.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
