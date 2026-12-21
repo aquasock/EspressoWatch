@@ -169,3 +169,33 @@ The Launcher look is approved and the operator will continue tweaking the UI; ne
 - User Test: PASS
 
 ---
+
+## 6 COMMIT Unreleased 2026-12-20T18:56:40-07:00
+
+#### Coming From:
+
+Unreleased 93d2701
+
+#### Purpose:
+
+Design and record the Launcher app's purple-and-green color scheme as a static mockup for the next Launcher update.
+
+#### Outcome:
+
+`tools/launcher_mockup.py` now renders the approved color scheme for the 3x3 Tabler outline grid: inactive icons use the exact margin-border purple (`0x58CB`), the selected icon uses selection green (`0x07E0`), the selected label sits on a green rounded bar with black inverted text, and all other labels are white on the black framebuffer. Through operator iterations the mockup also rendered an inverted white-and-green variant, a `0x10A2` dark-grey framebuffer variant, an all-green-icons variant, and an initial purple-and-green variant with a lighter purple and no label bar; the operator settled on the border purple with the green inverted label bar restored and approved it with `looks great!`. The rendered mockups are written under `ci-artifacts/` (gitignored). No firmware was built, flashed or tested in this design-only cycle, so Build and Deployment are N/A and User Test is PASS for the mockup review. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry six of the rolled-over active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Apply the approved purple-and-green color scheme to the Launcher app, update its README entry, build, flash at `0x20000` and leave `/bin/launcher` running on the watch for the operator's approval before logging that build cycle; after approval, add tile navigation and app launching. The Files app file associations and touch selection remain open, as do the previously carried emulator performance, memory-setting, soak and README items.
+
+#### Files Modified:
+
+- tools/launcher_mockup.py
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---

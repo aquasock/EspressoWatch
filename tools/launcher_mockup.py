@@ -5,8 +5,9 @@ The mockup keeps the Files launcher's 410x502 glass, margin buttons, status
 strip and app-mode labels so the icon grid can be reviewed in context. The
 approved design is a 3x3 grid of 64x64 Tabler outline icons on the 320x400
 framebuffer, drawn at 1x with no tile background or border, and a 2x Lumen
-label beneath each icon. The selected icon and its label bar are drawn in the
-selection green.
+label beneath each icon. Inactive icons use the margin-border purple (0x58CB),
+the selected icon uses selection green (0x07E0), the selected label sits on a
+green rounded bar with black text, and all other labels are white.
 
 Usage:
     tools/launcher_mockup.py
@@ -383,7 +384,7 @@ APPS = [
 ]
 SELECTED = 0
 TABLER_ICONS = os.path.join(REPO, "tools", "tabler-icons")
-TABLER_WHITE = "#ffffff"
+TABLER_PURPLE = "#5a185a"
 TABLER_GREEN = "#00ff00"
 
 
@@ -429,7 +430,7 @@ def render(icons_dir=TABLER_ICONS):
         x, y = icon_position(i)
         gx, gy = FB_X0 + x, FB_Y0 + y
         selected = i == SELECTED
-        icon = load_icon(icons_dir, name, TABLER_GREEN if selected else TABLER_WHITE)
+        icon = load_icon(icons_dir, name, TABLER_GREEN if selected else TABLER_PURPLE)
         img.paste(icon, (gx, gy), icon)
         if selected:
             label_w = text_width(label, 2)
