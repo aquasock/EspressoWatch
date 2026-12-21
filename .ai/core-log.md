@@ -292,3 +292,33 @@ The Launcher's four-page scroll and paging work is approved; next work is wiring
 - User Test: PASS
 
 ---
+
+## 9 COMMIT Unreleased 2026-12-20T19:38:59-07:00
+
+#### Coming From:
+
+Unreleased 7760f2b
+
+#### Purpose:
+
+Take a verified full 16 MiB flash backup of the watch after the four-page Launcher cycle.
+
+#### Outcome:
+
+The full 16 MiB flash was read with `esptool --chip esp32s3 -p /dev/ttyACM0 -b 1500000 --before default_reset --after no_reset read_flash 0x0 0x1000000` into `backups/espressowatch-2026-12-20T1932.bin`, 16777216 bytes in 362.2 seconds at 370.6 kbit/s, sha256 `a6f1450f49a6e4c9a4816ca1aaf0790f5281417d5acbe66c5f250c8063e70186`; the app region at 0x20000 compared byte for byte with the last flashed image `/tmp/eswatch_launcher4b.img` (2871328 bytes, sha256 `9c223caec4789520d9e62d9a4211a5a7a82e81c3fd35d6ae02e496bab9645b19`), the partition table at 0x8000 began with the `aa50` magic and parsed six entries, and `git check-ignore` confirmed the dump is excluded by the `backups/` rule. The board was hard-reset out of the bootloader afterwards with `flash_id`. No firmware was built, deployed or tested in this diagnostic-only cycle, so Files Modified is None and the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry nine of the rolled-over active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, no Files Modified entries, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle; the verified backup is kept locally and untracked, and the watch is back out of the bootloader. The active log is at entry nine of the rolled-over log, so the next work is the previously carried Launcher touch activation, Files app file associations and touch selection, and the emulator performance, memory-setting, soak and README items.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
