@@ -85,7 +85,7 @@ Everything below was exercised on the watch itself, not carried over from the bo
 - **Compilation & Linking**: clean `--release` build for `xtensa-esp32s3-none-elf`, and **717 host unit tests passing** across 23 harnesses (`python3 tools/tests/run_all.py`).
 - **Boot**: kernel initialisation, 128 KB SRAM heap plus 6291456 bytes (6 MB) of QUAD PSRAM added, and the full VFS mounted — espfs on `/`, ramfs on `/tmp`, `/run` and `/mnt`, procfs, sysfs, devfs and littlefs on `/mnt/lfs`.
 - **PSRAM Execution**: the instruction-bus window at `0x43800000` maps the reserved region and the boot selftest reports `code EXECUTED from PSRAM returned 42`; userland ELFs then load and run from that pool.
-- **Userland**: **226 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
+- **Userland**: **227 ELF binaries** installed into espfs on first boot and executed from PSRAM, with `argv` support and load-time relocation.
 - **Shells**: an interactive userland shell on the serial console and over SSH. Verified: `uname -a` reports `EspressoOS esp32s3 0.2.0-dev`, `ls /` lists the twelve root directories, and command output round-trips.
 - **Wi-Fi + TCP/IP**: `wifi scan` returns visible access points, `wifi connect` associates and DHCP assigns an address, and `netstat -l` then shows listeners.
 - **SSH-2.0 Server**: `SSH-2.0-EspressoOS_0.1` with curve25519-sha256, ssh-ed25519 and chacha20-poly1305@openssh.com. The Ed25519 host key is generated from the hardware TRNG on first boot and persisted to NVS. Public-key login from a host is verified against `/etc/authorized_keys`.
@@ -158,7 +158,7 @@ Entry point located in `kernel/src/main.rs` (`#[esp_hal::main] fn main() -> !`):
    - Mount root `/` from NOR flash (`EspFs::mount()`). Falls back to `ramfs` if EspFs is unformatted or corrupt.
    - Mount `/tmp` (ramfs, `0o1777`), `/run` (ramfs), `/proc` (procfs), `/sys` (sysfs), `/mnt` (ramfs), and `/mnt/lfs` (`LittleFs` on NOR flash).
 6. **PID 0 File Descriptor Table**: Seed `/dev/console` for standard streams (fd 0, 1, 2).
-7. **Userland Deployment**: `install_userland()` inspects all 226 compacted embedded binaries, deploys or updates `/bin/*` on EspFs, and creates canonical `/bin` symlinks (`[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`).
+7. **Userland Deployment**: `install_userland()` inspects all 227 compacted embedded binaries, deploys or updates `/bin/*` on EspFs, and creates canonical `/bin` symlinks (`[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`).
 8. **System Files & CoreDump Setup**: `coredump::init()` scans `0x00FF_0000` for persisted `ECDP` fault records, and `init_etc_files()` seeds `/etc/rc`, canonical LFS 13.1 configuration files (`/etc/nsswitch.conf`, `/etc/locale.conf`, `/etc/inputrc`, `/etc/services.conf`, `/etc/adjtime`, `/etc/timezone`, `/etc/protocols`, `/etc/services`, `/etc/tmpfiles.d/tmp.conf`), declarative `.service` units under `/etc/services.d/`, and FHS symlinks (`/var/run -> /run`, `/var/lock -> /run/lock`, `/etc/mtab -> /proc/self/mounts`). If `/etc/passwd` exists, the kernel logs a warning noting custom SSH credentials are active.
 9. **I2C and SPI Init**: Initialize `I2C0` and `SPI2`.
 10. **Scheduler & Supervisor Bring-up**: Task creation:
@@ -482,7 +482,7 @@ export RUSTC="$HOME/esp-rust/esp-os/bin/rustc"
 cargo build --release
 ```
 
-`kernel/build.rs` compiles all 226 userland binaries, extracts relocation fixup tables, compacts non-loadable ELF metadata (`compact_elf`), and embeds them into the kernel image. It shells out to `cargo` for each binary, which is why the `esp` toolchain's cargo must come first on `PATH` — the rustup shim resolves instead and the nested build fails with a missing `rust-src` manifest that reads as a dependency problem.
+`kernel/build.rs` compiles all 227 userland binaries, extracts relocation fixup tables, compacts non-loadable ELF metadata (`compact_elf`), and embeds them into the kernel image. It shells out to `cargo` for each binary, which is why the `esp` toolchain's cargo must come first on `PATH` — the rustup shim resolves instead and the nested build fails with a missing `rust-src` manifest that reads as a dependency problem.
 
 Then save an image and write it. The board's console is USB Serial/JTAG and esptool reaches it directly:
 
@@ -516,7 +516,7 @@ The following feature flags are available in `kernel/Cargo.toml`:
 #### Compiling with Custom Profiles:
 
 ```bash
-# Standard Production Build (dual-core, baseline memory protection, 226 ELFs):
+# Standard Production Build (dual-core, baseline memory protection, 227 ELFs):
 cargo run --release
 
 # Single-core build:
@@ -539,7 +539,7 @@ cargo run --release --features pms
 ========================================
 [kernel] flash: 16 MB usable
 [kernel] / mounted on flash (espfs)
-[kernel] userland: 226 binaries installed/updated in EspFs
+[kernel] userland: 227 binaries installed/updated in EspFs
 [net] connecting to SSID '...'
 [net] associated with AP; negotiating DHCP...
 [net] IP = 192.168.2.146
@@ -553,7 +553,7 @@ esp32s3:~$
 
 ## 5. Complete Command Reference
 
-The system includes **226 userland binaries** in `/bin` (plus 6 canonical symlinks: `[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`) alongside shell built-in commands.
+The system includes **227 userland binaries** in `/bin` (plus 6 canonical symlinks: `[`, `gunzip`, `zcat`, `lastb`, `egrep`, `fgrep`) alongside shell built-in commands.
 
 ### Userland Binaries (`/bin/*`)
 
@@ -783,6 +783,7 @@ The system includes **226 userland binaries** in `/bin` (plus 6 canonical symlin
 224. **`touchpad`**: Queries the CST9220 touch controller through `/dev/touch0` (`touchpad status|clear|last`), reporting chip info, counters and the last decoded point.
 225. **`gbc`**: Game Boy / Game Boy Color emulator running a vendored Rust port of gnuboy in userland (`gbc <rom.gbc> [frames]`); loads the ROM from any VFS path into the PSRAM heap, renders 160x144 at 2x top-aligned as a 320x288 image, and maps both `/dev/touch0` points to the Game Boy pad simultaneously, so a direction and A or B can be held together. Emulation runs on the second core; each finished frame goes through `FBIO_SUBMIT_INDEXED` to a kernel task on the first core, which looks up the colours and streams it to the panel while the next frame is emulated into a second buffer. The Rust core matched C gnuboy pixel-for-pixel over 180,000 host frames of random input before the sprite-priority correction; it now follows the hardware rule that a higher-priority sprite hidden by the background still masks lower-priority sprites, where C gnuboy lets the lower sprite show through, and host picture tests compare it against a separate per-pixel hardware-rule renderer. While it runs, `gbc` sends `WLAN_EMU_MODE` (a `/dev/wlan0` ioctl) to park Wi-Fi, Reticulum, the network stack, GNSS, the status bar and the panel console, leaving BLE up, blacking out the lower two buttons of each side margin and the bottom strip, relabelling the right margin's second and third buttons SEL (Select) and STRT (Start) with matching touch and haptic handling, drawing TinyDesk's Game Boy control cluster on the lower glass (an upright 148-pixel violet-outlined d-pad and two 74-pixel A/B circles with Lumen arrows and letters, with the matching 94-pixel d-pad and 111-pixel A/B touch discs), giving one haptic tap per fresh d-pad, A, B, Select or Start press including a second finger arriving while another control is held, and restoring the services, full margin chrome and a console redraw when the process exits or is reaped. It also mixes the four APU channels to stereo 48 kHz PCM in `vendor/gnuboy/src/sound.rs` and writes each frame's samples to `/dev/snd0`, the kernel's MAX98357A I2S speaker driver, which plays through the AXP2101 BLDO2 speaker rail from a 32 KB PSRAM ring into a heap-allocated 16368-byte internal-SRAM circular DMA buffer of four 4092-byte descriptors, with a linear resampler steered by the smoothed ring fill level absorbing producer drift; an earlier build was audible with good tone quality but popped and crackled; the operator tested the final performance build on 2026-12-18 and reported no frame dips, judging the optimization sufficient. On the watch, 4,200 frames of the Zelda DX intro and title ran in 70.3 s, 59.7 fps, which is the Game Boy's own rate, and all were shown; after the first two seconds, emulation averaged 7.4 to 14.2 ms per frame over each 120 frames, and sending 5.1 ms. gnuboy state, WRAM, VRAM and both frame buffers are allocated from the internal-SRAM pool while the ROM, cart RAM and palette lists stay in PSRAM. The `stats` mode also prints `double_speed` and the sender's TE figures (`wake_avg_us`, `wake_max_us`, `te_timeouts`, `te_start_max_us`). On 2026-12-18 the operator reported that the TE-gated build fixed Zelda DX's map-scroll tearing and that audio sounded good, with a small flicker still visible while the menu fades away on close (since fixed, see section 9), and that Harry Potter and the Sorcerer's Stone was not keeping frame rate; that ROM, like Zelda DX, switches the CPU into CGB double speed, so it executes about 14,400 guest instructions a frame instead of about half that. The core was reworked to cut interpreter, sound and renderer cost: one cached `irq_take` flag replaces the per-instruction interrupt test, HALT skips whole hardware batches, the ALU opcode arms fold to one indexed dispatch, the sound mixers step length, envelope and sweep counters inline instead of calling a helper per sample, tile rows expand through 256-entry spread tables, and the PPU's sprite and priority scans are out of line so `lcd_renderline` shrank from 6.0 to 1.7 KB. A first round also raised the hardware update batch from the original 8 cycles to 16 in single-speed and 64 in double-speed mode; that image (sha256 `974f3f236125efc7a5e520caa17e06ae601f8eb97d3346de9535a67098bb1237`) measured `emu_avg_us` 11988 over 600 `hp_stone` frames with `over` 3, and 13157 us for Zelda DX with `over` 3, but the operator then reported the bottom of the Sorcerer's Stone screen glitchy on it and audio still popping as if underrunning. A 1200-frame host comparison showed the enlarged batch changes emulated timing: 243 of 1200 frames differed from the 8-cycle batch, falling to 40 when only the LCD update kept 8-cycle granularity, so the timer and LCD updates are back on the original 8-cycle batch in both CPU modes (the batch-64 speedup is gone), the one-instruction EI delay is restored, and the timer rate shift is cached on the CPU and rebuilt on TAC writes and state loads. With that, the core produces byte-identical audio and identical frame hashes to the pre-optimization core over 400 host frames of both games and the host suite is 698/698 (1 skip); the image (2,827,040 bytes, sha256 `bec8f31d3ccf27243df5e2e681ea0734a11c0d71144ace49265795f87ce4d162`) measured 600 `hp_stone` frames at `emu_avg_us` 13563, `over` 36 of 600, `te_timeouts` 0. The largest single cost turned out to be outside the core: esp-hal's PSRAM setup halved the instruction cache to 16 KB, and the vendored copy now keeps it at 32 KB. On the same core and ROMs, 2,000 `hp_stone` frames went from `emu_avg_us` 15379 with `over` 988 to 11943 with `over` 5, and 2,000 Zelda DX frames from 12796 with `over` 198 to 10395 with `over` 0. On 2026-12-19 the operator found Zelda DX's speed good and Harry Potter and the Sorcerer's Stone much faster though not perfect.
 226. **`files`**: File launcher app (`files [path]`), drawing a 320x400 launcher on the framebuffer with Lumen 2x: a location bar with a green `selected/total` counter, a violet divider, single-line directory entries at one 20 px 2x Lumen cell each, 18 visible (directories first, alphabetical), a 20 px green selection bar and a right-hand scrollbar. A selected label that does not fit waits 1 s at the start, scrolls left at 40 px/s until its end is visible, holds 1 s, snaps back to the start and waits 1 s again before the next pass. It claims launcher app mode through `/dev/touch0` (`TOUCH_IOC_APP_MODE` 0x4905) so the console, status strip and Wi-Fi park like emulator mode and the margins relabel to PgUp/PgDn on the right column and Up/Enter/Quit on the bottom strip; buttons arrive through `TOUCH_IOC_APP_BUTTON` (0x4906), with one haptic tap per accepted press. Up/down move one row, PgUp/PgDn page by eighteen rows, Up returns to the parent folder, Enter opens the selected directory, and Quit exits and restores the main chrome. Going up from the SD card root opens a virtual storage root whose list carries one entry, `Filesystem`, which opens the filesystem root `/`; the SD card is reached under `/mnt/sd` through the filesystem tree. The location bar shows `/` at the virtual root, `Filesystem` at `/`, and relative paths below `/`.
+227. **`launcher`**: App-grid launcher screen (`launcher`), drawing a static 4x4 grid of 64x64 dark-grey tiles with 2-pixel rounded violet borders on the 320x400 framebuffer. Each tile holds a native 32x32 FatCow icon centred inside and a 1x Lumen label beneath it; the 16 icons are embedded as 32-colour RGB565 palettes with 5-bit pixel indices and drawn at 1x. The top-left FILES tile carries a 3-pixel green selection outline and green label bar. It claims launcher app mode through `/dev/touch0` (`TOUCH_IOC_APP_MODE` 0x4905) so the console, status strip and Wi-Fi park and the margins relabel to PgUp/PgDn on the right column and Up/Enter/Quit on the bottom strip; only Quit is wired and exits back to the shell, while navigation and launching are not implemented yet.
 
 ---
 
@@ -842,7 +843,7 @@ EspressoOS/
 │   └── config.toml          # Xtensa target config and espflash runner setup
 ├── bootloader/              # Second-stage bootloader skeleton (future phase)
 ├── kernel/                  # EspressoOS Kernel crate
-│   ├── build.rs             # Build script: compiles & compacts 226 userland ELFs + ESPF fixup tables
+│   ├── build.rs             # Build script: compiles & compacts 227 userland ELFs + ESPF fixup tables
 │   ├── src/
 │   │   ├── arch/xtensa/     # Context switch, ISR vectors, and SYSTIMER driver
 │   │   ├── drivers/         # Drivers: gpio, uart, i2c, spi, crypto, flash, settings, power, ble (ble_hci, att, smp), wifi, ssh
@@ -859,9 +860,9 @@ EspressoOS/
 │   │   ├── prelude.rs       # Memory layout, system constants, and prelude imports
 │   │   └── session.rs       # Session channels (UART / SSH)
 │   └── Cargo.toml
-├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), smp_stress.py (repeated shell-command stress test), gameboy_accuracy.py (scores the Game Boy core against public test ROMs), file_launcher_mockup.py (renders the Files app launcher mockup), and tests/ (717 host unit tests)
+├── tools/                   # Partition and font tools, boot_soak.py (repeated hard-reset boot test), smp_stress.py (repeated shell-command stress test), gameboy_accuracy.py (scores the Game Boy core against public test ROMs), file_launcher_mockup.py (renders the Files app mockup), launcher_mockup.py (renders the Launcher app icon-grid mockup), launcher_icons.py (packs the FatCow icons into the embedded launcher icon table), and tests/ (717 host unit tests)
 ├── userland/                # no_std userland workspace (executes from PSRAM)
-│   ├── apps/src/bin/        # Source code for 226 userland binaries (/bin/*)
+│   ├── apps/src/bin/        # Source code for 227 userland binaries (/bin/*)
 │   ├── libc/                # Userland base library: _start, syscall wrappers, allocator
 │   └── Cargo.toml
 ├── Cargo.lock               # Cargo workspace lockfile
