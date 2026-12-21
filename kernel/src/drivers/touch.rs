@@ -84,8 +84,14 @@ pub const TOUCH_IOC_POINTS: u32 = 0x4904;
 pub const TOUCH_IOC_APP_MODE: u32 = 0x4905;
 /// Pops the next accepted margin button while app mode is active. Returns one
 /// of the `BUTTON_*` codes, or 0 when the queue is empty or the caller does
-/// not own app mode.
+/// not own app or home mode.
 pub const TOUCH_IOC_APP_BUTTON: u32 = 0x4906;
+/// Enter or leave launcher home mode for the calling root process: arg 1
+/// makes the caller the home screen (claims the framebuffer and margin buttons
+/// with the PgUp/PgDn/Up/Enter/Quit labels while the status strip, GNSS and
+/// network keep running), arg 0 restores the main chrome and panel console.
+/// Root only.
+pub const TOUCH_IOC_HOME_MODE: u32 = 0x4907;
 pub const BUTTON_NONE: usize = 0;
 pub const BUTTON_NEXT: usize = 1;
 pub const BUTTON_ENTER: usize = 2;
@@ -365,7 +371,7 @@ pub fn service() {
     st.last_block = b;
 
     let r = touch_report::decode(&b);
-    let app_now = crate::drivers::wifi::app_mode();
+    let app_now = crate::drivers::wifi::launcher_owns_glass();
     let emu_now = crate::drivers::wifi::emu_mode() && !app_now;
     let mut hold_now = false;
     if r.contact {
@@ -489,7 +495,7 @@ pub fn task(_arg: usize) {
         // Accepted presses are dispatched immediately so a margin button does
         // not wait for the panel task's next poll, and the haptic click lands
         // with the key press.
-        if !crate::drivers::wifi::app_mode() {
+        if !crate::drivers::wifi::launcher_owns_glass() {
             while let Some(button) = take_button() {
                 crate::drivers::panelterm::margin_button_pressed(button);
             }
@@ -649,6 +655,18 @@ impl crate::vfs::devfs::Device for TouchDevice {
                     crate::drivers::wifi::enter_app_mode()?;
                 } else {
                     crate::drivers::wifi::leave_app_mode()?;
+                }
+                clear_pending_buttons();
+                Ok(0)
+            }
+            TOUCH_IOC_HOME_MODE => {
+                if crate::scheduler::process::caller_creds().0 != 0 {
+                    return Err(KError::PermissionDenied);
+                }
+                if arg != 0 {
+                    crate::drivers::wifi::enter_home_mode()?;
+                } else {
+                    crate::drivers::wifi::leave_home_mode()?;
                 }
                 clear_pending_buttons();
                 Ok(0)

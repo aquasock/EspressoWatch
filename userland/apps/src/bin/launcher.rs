@@ -9,6 +9,9 @@
 //! white. There is no selector; touch activation comes later. The right
 //! margin's up/down arrows scroll the visible apps by one row, its PgUp/PgDn
 //! buttons jump between the four pages, and the bottom strip's Quit exits.
+//! At boot it runs as the home screen from `/etc/services.d/launcher.service`
+//! and claims `/dev/touch0` home mode, which draws over the panel console
+//! while the status strip, GNSS and network keep running.
 
 extern crate alloc;
 
@@ -26,7 +29,7 @@ use launcher_icons::{
 mod font_lumen;
 use font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FONT_LAST};
 
-const TOUCH_IOC_APP_MODE: u32 = 0x4905;
+const TOUCH_IOC_HOME_MODE: u32 = 0x4907;
 const TOUCH_IOC_APP_BUTTON: u32 = 0x4906;
 const WLAN_EMU_STOP: u32 = 6;
 
@@ -275,8 +278,8 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
         out("launcher: no /dev/touch0\n");
         return 1;
     }
-    if ioctl(touch_fd, TOUCH_IOC_APP_MODE, 1) < 0 {
-        out("launcher: app mode refused\n");
+    if ioctl(touch_fd, TOUCH_IOC_HOME_MODE, 1) < 0 {
+        out("launcher: home mode refused\n");
         close(touch_fd);
         return 1;
     }
@@ -341,7 +344,7 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
         sleep_ms(20);
     }
 
-    let _ = ioctl(touch_fd, TOUCH_IOC_APP_MODE, 0);
+    let _ = ioctl(touch_fd, TOUCH_IOC_HOME_MODE, 0);
     close(touch_fd);
     if wlan_fd >= 0 {
         close(wlan_fd);

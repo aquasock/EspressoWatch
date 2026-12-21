@@ -322,3 +322,38 @@ None.
 - User Test: N/A
 
 ---
+
+## 10 COMMIT Unreleased 2026-12-20T19:52:43-07:00
+
+#### Coming From:
+
+Unreleased 7dad716
+
+#### Purpose:
+
+Start the Launcher at boot as the watch's home screen without parking the status strip, GNSS or network.
+
+#### Outcome:
+
+`kernel/src/drivers/wifi.rs` gained a `HOME_MODE` state with `enter_home_mode`, `leave_home_mode` and `launcher_owns_glass`, which claims the framebuffer and margin buttons for the boot launcher while leaving the status strip, GNSS and Wi-Fi running and parking only the panel console's drawing; `enter_emu_mode`, `enter_app_mode`, the leave paths and `emu_process_exit` respect and clear it. `kernel/src/drivers/touch.rs` added root-only `TOUCH_IOC_HOME_MODE` (0x4907) and routes margin buttons to the home owner through the existing `TOUCH_IOC_APP_BUTTON`; `kernel/src/drivers/panelterm.rs` stops drawing while home mode owns the glass and redraws when released. `kernel/src/main.rs` seeds `/etc/services.d/launcher.service` and enables it in `/etc/services.conf` on first install, leaving later `systemctl disable launcher` alone, so PID 1 starts `/bin/launcher` at boot; `userland/apps/src/bin/launcher.rs` now uses home mode, and the panel shell stays alive as fallback with Quit returning to the console. On the watch, `launcher|simple|enabled|active|running|12|0` was running from boot while Wi-Fi stayed associated at 10.10.0.18 and `coredumpctl` showed no new launcher fault. The release build passed, the host suite passed 717 of 717 tests with one skip, and image `/tmp/eswatch_home1.img` (2,872,672 bytes, sha256 `542750dd73e1b6462aec75ab5f283004e763b4b304de5aa973598eccff1b143e`) was flashed at `0x20000` with the hash verified and booted; the operator tested it and reported `works good. pass`. README's launcher and touch entries and reference record DEV-023 were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry ten of the rolled-over active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The boot home launcher is approved; next work is wiring touch activation of icons to launch apps. The Files app file associations and touch selection remain open, as do the previously carried emulator performance, memory-setting, soak and README items, plus the observed `/run/systemd/units.state.tmp` rename not landing.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/panelterm.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/drivers/wifi.rs
+- kernel/src/main.rs
+- userland/apps/src/bin/launcher.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

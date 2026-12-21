@@ -145,6 +145,11 @@ static EMU_MODE: AtomicBool = AtomicBool::new(false);
 /// and touch margins are parked or repurposed the same way, but the emulator's
 /// gamepad and LOAD/SAVE/SEL/STRT margins are not shown.
 static APP_MODE: AtomicBool = AtomicBool::new(false);
+/// True when the glass belongs to the boot launcher acting as the home screen.
+/// Unlike APP_MODE this does not park the status strip, GNSS or network: the
+/// home screen owns the framebuffer and margin buttons while the clock, battery
+/// and network services stay live.
+static HOME_MODE: AtomicBool = AtomicBool::new(false);
 static EMU_OWNER: AtomicU32 = AtomicU32::new(0);
 /// Cooperative stop request from Pusher A, consumed by the emulator through
 /// `WLAN_EMU_STOP` so it can save and exit cleanly instead of being killed.
@@ -164,10 +169,21 @@ pub fn app_mode() -> bool {
     APP_MODE.load(Ordering::Relaxed)
 }
 
-/// True when the calling process owns the current app mode.
+/// True while the boot launcher owns the glass as the home screen.
+pub fn home_mode() -> bool {
+    HOME_MODE.load(Ordering::Relaxed)
+}
+
+/// True while either a parked launcher app or the home launcher owns the glass
+/// and margin buttons.
+pub fn launcher_owns_glass() -> bool {
+    APP_MODE.load(Ordering::Relaxed) || HOME_MODE.load(Ordering::Relaxed)
+}
+
+/// True when the calling process owns the current app or home mode.
 pub fn app_owned_by_current() -> bool {
     match crate::scheduler::process::get_current_pid() {
-        Some(pid) => APP_MODE.load(Ordering::Relaxed) && EMU_OWNER.load(Ordering::Relaxed) == pid,
+        Some(pid) => launcher_owns_glass() && EMU_OWNER.load(Ordering::Relaxed) == pid,
         None => false,
     }
 }
@@ -202,15 +218,17 @@ pub fn enter_emu_mode() -> KResult<()> {
     let pid = crate::scheduler::process::get_current_pid()
         .ok_or(KError::PermissionDenied)?;
     let owner = EMU_OWNER.load(Ordering::Relaxed);
-    if EMU_MODE.load(Ordering::Acquire) && owner != pid {
+    if (EMU_MODE.load(Ordering::Acquire) || HOME_MODE.load(Ordering::Acquire)) && owner != pid {
         return Err(KError::Busy);
     }
     let was = EMU_MODE.load(Ordering::Acquire);
     let was_app = APP_MODE.load(Ordering::Acquire);
+    let was_home = HOME_MODE.load(Ordering::Acquire);
     EMU_OWNER.store(pid, Ordering::Relaxed);
     EMU_MODE.store(true, Ordering::Release);
     APP_MODE.store(false, Ordering::Release);
-    if !was || was_app {
+    HOME_MODE.store(false, Ordering::Release);
+    if !was || was_app || was_home {
         EMU_STOP_REQUESTED.store(false, Ordering::Release);
         EMU_STATE_CMD.store(0, Ordering::Release);
         let _ = crate::drivers::margins::hide_for_emu();
@@ -228,7 +246,7 @@ pub fn enter_app_mode() -> KResult<()> {
     let pid = crate::scheduler::process::get_current_pid()
         .ok_or(KError::PermissionDenied)?;
     let owner = EMU_OWNER.load(Ordering::Relaxed);
-    if EMU_MODE.load(Ordering::Acquire) && owner != pid {
+    if (EMU_MODE.load(Ordering::Acquire) || HOME_MODE.load(Ordering::Acquire)) && owner != pid {
         return Err(KError::Busy);
     }
     let was = EMU_MODE.load(Ordering::Acquire);
@@ -236,10 +254,50 @@ pub fn enter_app_mode() -> KResult<()> {
     EMU_OWNER.store(pid, Ordering::Relaxed);
     EMU_MODE.store(true, Ordering::Release);
     APP_MODE.store(true, Ordering::Release);
+    HOME_MODE.store(false, Ordering::Release);
     if !was || !was_app {
         EMU_STOP_REQUESTED.store(false, Ordering::Release);
         EMU_STATE_CMD.store(0, Ordering::Release);
         let _ = crate::drivers::margins::paint_app();
+    }
+    Ok(())
+}
+
+/// Claims the glass and margin buttons for the boot launcher's home screen.
+/// Unlike app mode this leaves the status strip, GNSS and network running; the
+/// panel console simply parks its drawing while home mode is active.
+/// Idempotent for its owner.
+pub fn enter_home_mode() -> KResult<()> {
+    let pid = crate::scheduler::process::get_current_pid()
+        .ok_or(KError::PermissionDenied)?;
+    let owner = EMU_OWNER.load(Ordering::Relaxed);
+    if HOME_MODE.load(Ordering::Acquire) && owner == pid {
+        return Ok(());
+    }
+    if (EMU_MODE.load(Ordering::Acquire) || HOME_MODE.load(Ordering::Acquire)) && owner != pid {
+        return Err(KError::Busy);
+    }
+    EMU_OWNER.store(pid, Ordering::Relaxed);
+    EMU_MODE.store(false, Ordering::Release);
+    APP_MODE.store(false, Ordering::Release);
+    HOME_MODE.store(true, Ordering::Release);
+    EMU_STOP_REQUESTED.store(false, Ordering::Release);
+    EMU_STATE_CMD.store(0, Ordering::Release);
+    let _ = crate::drivers::margins::paint_app();
+    Ok(())
+}
+
+/// Releases home mode and restores the main margins and panel console.
+pub fn leave_home_mode() -> KResult<()> {
+    let pid = crate::scheduler::process::get_current_pid()
+        .ok_or(KError::PermissionDenied)?;
+    if EMU_OWNER.load(Ordering::Relaxed) == pid {
+        HOME_MODE.store(false, Ordering::Release);
+        EMU_OWNER.store(0, Ordering::Relaxed);
+        EMU_STOP_REQUESTED.store(false, Ordering::Release);
+        EMU_STATE_CMD.store(0, Ordering::Release);
+        let _ = crate::drivers::margins::paint();
+        crate::drivers::panelterm::request_redraw();
     }
     Ok(())
 }
@@ -251,6 +309,7 @@ pub fn leave_app_mode() -> KResult<()> {
     if EMU_OWNER.load(Ordering::Relaxed) == pid {
         EMU_MODE.store(false, Ordering::Release);
         APP_MODE.store(false, Ordering::Release);
+        HOME_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
         EMU_STOP_REQUESTED.store(false, Ordering::Release);
         EMU_STATE_CMD.store(0, Ordering::Release);
@@ -267,6 +326,7 @@ pub fn leave_emu_mode() -> KResult<()> {
     if EMU_OWNER.load(Ordering::Relaxed) == pid {
         EMU_MODE.store(false, Ordering::Release);
         APP_MODE.store(false, Ordering::Release);
+        HOME_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
         EMU_STOP_REQUESTED.store(false, Ordering::Release);
         EMU_STATE_CMD.store(0, Ordering::Release);
@@ -282,6 +342,7 @@ pub fn emu_process_exit(pid: u32) {
     if EMU_OWNER.load(Ordering::Relaxed) == pid {
         EMU_MODE.store(false, Ordering::Release);
         APP_MODE.store(false, Ordering::Release);
+        HOME_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
         EMU_STOP_REQUESTED.store(false, Ordering::Release);
         EMU_STATE_CMD.store(0, Ordering::Release);

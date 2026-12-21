@@ -1403,6 +1403,40 @@ fn init_etc_files() {
         b"[Unit]\nDescription=BLE Advertising Daemon\nAfter=syslog.service\n\n[Service]\nExecStart=/bin/ble adv on\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n",
     );
 
+    let launcher_unit_new = vfs::mount::resolve("/etc/services.d/launcher.service").is_err();
+    seed_if_missing(
+        "/etc/services.d/launcher.service",
+        b"[Unit]\nDescription=EspressoOS Home Launcher\nAfter=syslog.service\n\n[Service]\nExecStart=/bin/launcher\nRestart=no\n\n[Install]\nWantedBy=multi-user.target\n",
+    );
+    if launcher_unit_new {
+        // First boot with this unit: enable it in /etc/services.conf if the
+        // operator's list does not already mention it. Subsequent boots see
+        // the unit file present, so a later `systemctl disable launcher` is
+        // left alone.
+        let mut conf = [0u8; 512];
+        let mut n = 0usize;
+        if let Ok(fd) = vfs::open("/etc/services.conf", vfs::OpenFlags(vfs::OpenFlags::RDONLY.0)) {
+            n = vfs::read(fd, &mut conf).unwrap_or(0);
+            let _ = vfs::close(fd);
+        }
+        let text = core::str::from_utf8(&conf[..n]).unwrap_or("");
+        let present = text.lines().any(|l| {
+            let t = l.trim();
+            t == "launcher" || t == "launcher.service"
+        });
+        if !present {
+            if let Ok(fd) = vfs::open(
+                "/etc/services.conf",
+                vfs::OpenFlags(vfs::OpenFlags::WRONLY.0 | vfs::OpenFlags::APPEND.0),
+            ) {
+                let prefix: &[u8] = if n > 0 && conf[n - 1] != b'\n' { b"\n" } else { b"" };
+                let _ = vfs::write(fd, prefix);
+                let _ = vfs::write(fd, b"launcher.service\n");
+                let _ = vfs::close(fd);
+            }
+        }
+    }
+
     if vfs::mount::resolve("/var/log/messages").is_err() {
         if let Ok(fd) = vfs::open(
             "/var/log/messages",
