@@ -3,11 +3,10 @@
 
 The mockup keeps the Files launcher's 410x502 glass, margin buttons, status
 strip and app-mode labels so the icon grid can be reviewed in context. The
-approved design is a 3x3 grid of 64x64 Tabler outline icons on the 320x400
-framebuffer, drawn at 1x with no tile background or border, and a 2x Lumen
-label beneath each icon. Inactive icons use the margin-border purple (0x58CB),
-the selected icon uses selection green (0x07E0), the selected label sits on a
-green rounded bar with black text, and all other labels are white.
+approved design is a 4-page grid of 64x64 Tabler outline icons on the 320x400
+framebuffer: each page shows 3x3 icons at 1x with no tile background or border,
+drawn in selection green (0x07E0), with a 2x Lumen label beneath each icon in
+white. There is no selector; this mockup renders page 1.
 
 Usage:
     tools/launcher_mockup.py
@@ -381,10 +380,18 @@ APPS = [
     ("FILES", "folder"), ("GBC", "device-gamepad-2"), ("CLOCK", "clock"),
     ("MUSIC", "music"), ("NOTES", "note"), ("CONSOLE", "terminal-2"),
     ("CONFIG", "settings"), ("CALC", "calculator"), ("DATE", "calendar"),
+    ("WEATHER", "sun"), ("CAMERA", "camera"), ("RADIO", "radio"),
+    ("TIMER", "stopwatch"), ("PHOTOS", "photo"), ("MAIL", "mail"),
+    ("MAPS", "map"), ("WEB", "world"), ("VIDEO", "video"),
+    ("VOICE", "microphone"), ("ALARM", "alarm"), ("LIGHT", "bulb"),
+    ("BATTERY", "battery-charging"), ("WIFI", "wifi"), ("BLE", "bluetooth"),
+    ("GPS", "map-pin"), ("HEALTH", "heartbeat"), ("STEPS", "walk"),
+    ("GAMES", "dice"), ("NEWS", "news"), ("README", "book"),
+    ("SYSTEM", "cpu"), ("STORAGE", "database"), ("NETWORK", "network"),
+    ("RADAR", "radar"), ("LOCK", "shield"), ("ABOUT", "info-circle"),
 ]
-SELECTED = 0
+APPS_PER_PAGE = COLS * ROWS
 TABLER_ICONS = os.path.join(REPO, "tools", "tabler-icons")
-TABLER_PURPLE = "#5a185a"
 TABLER_GREEN = "#00ff00"
 
 
@@ -426,26 +433,15 @@ def render(icons_dir=TABLER_ICONS):
     draw_text(img, draw, "100%", battery_x, small_y, 1, WHITE)
 
     clip = (FB_X0, FB_Y0, FB_X0 + FB_W, FB_Y0 + FB_H)
-    for i, (label, name) in enumerate(APPS):
+    for i, (label, name) in enumerate(APPS[:APPS_PER_PAGE]):
         x, y = icon_position(i)
         gx, gy = FB_X0 + x, FB_Y0 + y
-        selected = i == SELECTED
-        icon = load_icon(icons_dir, name, TABLER_GREEN if selected else TABLER_PURPLE)
+        icon = load_icon(icons_dir, name, TABLER_GREEN)
         img.paste(icon, (gx, gy), icon)
-        if selected:
-            label_w = text_width(label, 2)
-            bar_w = label_w + 4
-            bar_x = gx + ICON // 2 - bar_w // 2
-            bar_y = gy + ICON + ICON_LABEL_GAP - 1
-            draw.rounded_rectangle([bar_x, bar_y, bar_x + bar_w - 1, bar_y + LABEL_H + 2],
-                                   radius=3, fill=COL_LABEL)
-            ink = BLACK
-        else:
-            ink = WHITE
         label_w = text_width(label, 2)
         label_x = gx + (ICON - label_w) // 2
         label_y = gy + ICON + ICON_LABEL_GAP
-        draw_text(img, draw, label, label_x, label_y, 2, ink, clip=clip)
+        draw_text(img, draw, label, label_x, label_y, 2, WHITE, clip=clip)
 
     return img
 

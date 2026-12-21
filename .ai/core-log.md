@@ -230,3 +230,65 @@ The Launcher color scheme is approved; next work is adding tile navigation and a
 - User Test: PASS
 
 ---
+
+## 8 COMMIT Unreleased 2026-12-20T19:29:35-07:00
+
+#### Coming From:
+
+Unreleased d44150c
+
+#### Purpose:
+
+Turn the Launcher into a 4-page, 36-app grid navigated by the right-margin arrows and PgUp/PgDn buttons.
+
+#### Outcome:
+
+`userland/apps/src/bin/launcher.rs` now draws the current 3x3 page of a 4-page, 36-app grid on the 320x400 framebuffer with no selector: all nine visible 64x64 Tabler outline icons are tinted selection green (`0x07E0`) and all 2x Lumen labels are white. The right margin's up and down arrows scroll the visible apps by one row across the 12-row grid, its PgUp/PgDn buttons jump between the four 9-app page starts, and the bottom-strip Quit exits. Pages 2-4 are filled with placeholder apps: WEATHER, CAMERA, RADIO, TIMER, PHOTOS, MAIL, MAPS, WEB, VIDEO; VOICE, ALARM, LIGHT, BATTERY, WIFI, BLE, GPS, HEALTH, STEPS; and GAMES, NEWS, README, SYSTEM, STORAGE, NETWORK, RADAR, LOCK, ABOUT. `tools/launcher_icons.py` now rasterises all 36 icons from the 27 newly vendored Tabler SVGs and compresses the 36,864-byte 2-bit coverage table into an 8,854-byte LZSS stream that `launcher.rs` unpacks into a heap buffer at launch; the first build placed the uncompressed table in `.text.icons`, overflowed the 48 KB text slot and faulted with SIGBUS at load, which the compressed layout resolved. `tools/launcher_mockup.py` was updated to the all-green no-selector design, README's launcher entry and THIRD_PARTY.md's Tabler notice were updated, and the new SVG files were added under `tools/tabler-icons/`. The release build passed, the host suite passed 717 of 717 tests with one skip, and image `/tmp/eswatch_launcher4b.img` (2,871,328 bytes, sha256 `9c223caec4789520d9e62d9a4211a5a7a82e81c3fd35d6ae02e496bab9645b19`) was flashed at `0x20000` with the hash verified and booted. `/bin/launcher` was launched over the serial console, app mode engaged, and the operator tested the four pages and reported `looks great! pass`. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry eight of the rolled-over active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+The Launcher's four-page scroll and paging work is approved; next work is wiring touch activation of icons to launch apps. The Files app file associations and touch selection remain open, as do the previously carried emulator performance, memory-setting, soak and README items.
+
+#### Files Modified:
+
+- README.md
+- THIRD_PARTY.md
+- tools/launcher_icons.py
+- tools/launcher_mockup.py
+- tools/tabler-icons/alarm.svg
+- tools/tabler-icons/battery-charging.svg
+- tools/tabler-icons/bluetooth.svg
+- tools/tabler-icons/book.svg
+- tools/tabler-icons/bulb.svg
+- tools/tabler-icons/camera.svg
+- tools/tabler-icons/cpu.svg
+- tools/tabler-icons/database.svg
+- tools/tabler-icons/dice.svg
+- tools/tabler-icons/heartbeat.svg
+- tools/tabler-icons/info-circle.svg
+- tools/tabler-icons/mail.svg
+- tools/tabler-icons/map-pin.svg
+- tools/tabler-icons/map.svg
+- tools/tabler-icons/microphone.svg
+- tools/tabler-icons/network.svg
+- tools/tabler-icons/news.svg
+- tools/tabler-icons/photo.svg
+- tools/tabler-icons/radar.svg
+- tools/tabler-icons/radio.svg
+- tools/tabler-icons/shield.svg
+- tools/tabler-icons/stopwatch.svg
+- tools/tabler-icons/sun.svg
+- tools/tabler-icons/video.svg
+- tools/tabler-icons/walk.svg
+- tools/tabler-icons/wifi.svg
+- tools/tabler-icons/world.svg
+- userland/apps/src/bin/launcher.rs
+- userland/apps/src/launcher_icons.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

@@ -243,9 +243,9 @@ remains under the GPL.
 
 ## Tabler Icons (MIT)
 
-The Launcher app's nine outline icons come from Tabler Icons. Their SVG files
-are vendored under `tools/tabler-icons/` and rasterised into the embedded
-64x64 bitmaps in `userland/apps/src/launcher_icons.rs`.
+The Launcher app's outline icons come from Tabler Icons. Their SVG files
+are vendored under `tools/tabler-icons/` and rasterised into the compressed
+64x64 icon table in `userland/apps/src/launcher_icons.rs`.
 
 - Source: https://github.com/tabler/tabler-icons
 
