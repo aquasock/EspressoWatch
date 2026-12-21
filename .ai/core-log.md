@@ -93,3 +93,46 @@ The Launcher screen is visually approved; next work is adding navigation between
 - User Test: PASS
 
 ---
+
+## 4 COMMIT Unreleased 2026-12-20T18:30:04-07:00
+
+#### Coming From:
+
+Unreleased 5b7446b
+
+#### Purpose:
+
+Design the Launcher app's 3x3 Tabler outline icon-grid screen as a static mockup and record the approved look for the upcoming Launcher update.
+
+#### Outcome:
+
+`tools/launcher_mockup.py` now renders the approved 410x502 glass mockup using nine Tabler outline icons drawn at their native 64x64 size, 1x scale, with no tile background or border, a 3x3 grid across the 320x400 framebuffer, 2x Lumen labels beneath each icon, and the selected icon plus its green `0x07E0` label bar drawn in the selection green. Through operator iterations the 4x4 FatCow tile design became a 3x3 grid with 2x labels, then bare 64x64 icons, then the Tabler outline set, with the selected icon coloured green, and the labels settled as FILES, GBC, CLOCK, MUSIC, NOTES, CONSOLE, CONFIG, CALC and DATE. The renderer rasterises the SVGs through `tools/tabler_raster.py` (librsvg and cairo via ctypes) from the nine outline SVGs vendored under `tools/tabler-icons/`, whose MIT license is recorded in `THIRD_PARTY.md`. The rendered mockups are written under `ci-artifacts/` (gitignored) and the operator approved the design with `looks great. pass`. No firmware was built, flashed or tested in this design-only cycle, so Build and Deployment are N/A and User Test is PASS for the mockup review. README's tools directory line now lists the Tabler rasteriser and vendored icons. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry four of the rolled-over active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Implement the approved 3x3 Tabler outline design in the Launcher app, build, flash the app at `0x20000` and leave it running on the watch for the operator's approval before logging that build cycle; after approval, add tile navigation and app launching. The Files app file associations and touch selection remain open, as do the previously carried emulator performance, memory-setting, soak and README items.
+
+#### Files Modified:
+
+- README.md
+- THIRD_PARTY.md
+- tools/launcher_mockup.py
+- tools/tabler_raster.py
+- tools/tabler-icons/LICENSE
+- tools/tabler-icons/calculator.svg
+- tools/tabler-icons/calendar.svg
+- tools/tabler-icons/clock.svg
+- tools/tabler-icons/device-gamepad-2.svg
+- tools/tabler-icons/folder.svg
+- tools/tabler-icons/music.svg
+- tools/tabler-icons/note.svg
+- tools/tabler-icons/settings.svg
+- tools/tabler-icons/terminal-2.svg
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: PASS
+
+---

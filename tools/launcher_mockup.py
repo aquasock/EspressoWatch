@@ -3,9 +3,10 @@
 
 The mockup keeps the Files launcher's 410x502 glass, margin buttons, status
 strip and app-mode labels so the icon grid can be reviewed in context. The
-proposal is a 4x4 grid of 64x64 RGB565 icon tiles on the 320x400 framebuffer,
-with a 1x Lumen label under each tile. The icons come from the supplied
-32x32 FatCow set, scaled 2x with nearest-neighbour to fill each tile.
+approved design is a 3x3 grid of 64x64 Tabler outline icons on the 320x400
+framebuffer, drawn at 1x with no tile background or border, and a 2x Lumen
+label beneath each icon. The selected icon and its label bar are drawn in the
+selection green.
 
 Usage:
     tools/launcher_mockup.py
@@ -20,6 +21,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw
+
+from tabler_raster import render_tabler
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LUMEN = os.path.join(REPO, "kernel/src/drivers/font_lumen.rs")
@@ -359,47 +362,43 @@ def draw_text(img, draw, text, x, y, scale=SCALE, color=WHITE, clip=None):
 
 
 # ---------------------------------------------------------------------------
-# Launcher proposal: 4x4 grid of 64x64 purple-bordered tiles with native
-# 32x32 (1x) icons centred inside them on the 320x400 framebuffer.
+# Launcher design: 3x3 grid of 64x64 Tabler outline icons on the 320x400
+# framebuffer, no tile background or border, 2x Lumen labels beneath.
 # ---------------------------------------------------------------------------
-TILE = 64
-ICON = 32
-COLS = 4
-ROWS = 4
-GAP_X = 12
-MARGIN_X = 14
-MARGIN_TOP = 20
-MARGIN_BOTTOM = 20
+ICON = 64
+COLS = 3
+ROWS = 3
+MARGIN_X = 20
+MARGIN_TOP = 24
+GAP_X = (FB_W - 2 * MARGIN_X - COLS * ICON) // (COLS - 1)
 ICON_LABEL_GAP = 4
-LABEL_H = CH
-CELL_H = TILE + ICON_LABEL_GAP + LABEL_H          # 78 px
+LABEL_H = CH * 2
+CELL_H = ICON + ICON_LABEL_GAP + LABEL_H
 GAP_Y = (FB_H - 2 * MARGIN_TOP - ROWS * CELL_H) // (ROWS - 1)
 
 APPS = [
-    ("FILES", "folder.png"), ("GBC", "controller.png"), ("CLOCK", "clock.png"), ("MUSIC", "music.png"),
-    ("NOTES", "note.png"), ("TERMINAL", "terminal.png"), ("SETTINGS", "setting_tools.png"), ("WEATHER", "weather_sun.png"),
-    ("CALENDAR", "calendar.png"), ("CALC", "calculator.png"), ("RADIO", "radio_modern.png"), ("STOPWATCH", "stopwatch_start.png"),
-    ("GALLERY", "photo_album.png"), ("MESSAGES", "envelope.png"), ("VAULT", "safe.png"), ("ABOUT", "information.png"),
+    ("FILES", "folder"), ("GBC", "device-gamepad-2"), ("CLOCK", "clock"),
+    ("MUSIC", "music"), ("NOTES", "note"), ("CONSOLE", "terminal-2"),
+    ("CONFIG", "settings"), ("CALC", "calculator"), ("DATE", "calendar"),
 ]
 SELECTED = 0
-DEFAULT_ICONS = "/run/media/vash/GIT/fatcow/32x32"
+TABLER_ICONS = os.path.join(REPO, "tools", "tabler-icons")
+TABLER_WHITE = "#ffffff"
+TABLER_GREEN = "#00ff00"
 
 
-def icon_tile_position(index):
+def icon_position(index):
     col = index % COLS
     row = index // COLS
-    return MARGIN_X + col * (TILE + GAP_X), MARGIN_TOP + row * (CELL_H + GAP_Y)
+    return MARGIN_X + col * (ICON + GAP_X), MARGIN_TOP + row * (CELL_H + GAP_Y)
 
 
-def load_icon(icons_dir, filename):
-    """Load a 32x32 FatCow icon at its native 1x size."""
-    from PIL import Image as PILImage
-    path = os.path.join(icons_dir, filename)
-    icon = PILImage.open(path).convert("RGBA")
-    return icon.resize((ICON, ICON), PILImage.NEAREST)
+def load_icon(icons_dir, name, color):
+    path = os.path.join(icons_dir, name + ".svg")
+    return render_tabler(path, ICON, ICON, color)
 
 
-def render(icons_dir=DEFAULT_ICONS):
+def render(icons_dir=TABLER_ICONS):
     img = Image.new("RGB", (PANEL_W, PANEL_H), BLACK)
     px = img.load()
 
@@ -425,46 +424,36 @@ def render(icons_dir=DEFAULT_ICONS):
     draw_text(img, draw, time_s, time_x, time_y, 2, WHITE)
     draw_text(img, draw, "100%", battery_x, small_y, 1, WHITE)
 
-    # Framebuffer-local helpers.
-    def fb_text(text, x, y, color=WHITE, scale=1):
-        draw_text(img, draw, text, FB_X0 + x, FB_Y0 + y, scale, color,
-                  clip=(FB_X0, FB_Y0, FB_X0 + FB_W, FB_Y0 + FB_H))
-
-    # Icon grid: 4 columns x 4 rows, 64x64 tiles, 1x label beneath each.
-    # The supplied FatCow icons are 32x32, so each one is drawn at its native
-    # 1x size in a 32x32 tile.
-    for i, (label, filename) in enumerate(APPS):
-        x, y = icon_tile_position(i)
+    clip = (FB_X0, FB_Y0, FB_X0 + FB_W, FB_Y0 + FB_H)
+    for i, (label, name) in enumerate(APPS):
+        x, y = icon_position(i)
         gx, gy = FB_X0 + x, FB_Y0 + y
-        draw.rounded_rectangle([gx, gy, gx + TILE - 1, gy + TILE - 1], radius=10,
-                               fill=COL_FILL, outline=COL_EDGE, width=2)
-        icon = load_icon(icons_dir, filename)
-        ox = gx + (TILE - ICON) // 2
-        oy = gy + (TILE - ICON) // 2
-        img.paste(icon, (ox, oy), icon)
-        if i == SELECTED:
-            draw.rounded_rectangle([gx, gy, gx + TILE - 1, gy + TILE - 1],
-                                   radius=10, outline=COL_LABEL, width=3)
-            bar_w = max(TILE, text_width(label, 1) + 4)
-            bar_x = gx - (bar_w - TILE) // 2
-            bar_y = gy + TILE + ICON_LABEL_GAP - 1
+        selected = i == SELECTED
+        icon = load_icon(icons_dir, name, TABLER_GREEN if selected else TABLER_WHITE)
+        img.paste(icon, (gx, gy), icon)
+        if selected:
+            label_w = text_width(label, 2)
+            bar_w = label_w + 4
+            bar_x = gx + ICON // 2 - bar_w // 2
+            bar_y = gy + ICON + ICON_LABEL_GAP - 1
             draw.rounded_rectangle([bar_x, bar_y, bar_x + bar_w - 1, bar_y + LABEL_H + 2],
                                    radius=3, fill=COL_LABEL)
             ink = BLACK
         else:
             ink = WHITE
-        label_y = gy + TILE + ICON_LABEL_GAP
-        label_x = gx + max(0, (TILE - text_width(label, 1)) // 2)
-        fb_text(label, label_x - FB_X0, label_y - FB_Y0, ink, 1)
+        label_w = text_width(label, 2)
+        label_x = gx + (ICON - label_w) // 2
+        label_y = gy + ICON + ICON_LABEL_GAP
+        draw_text(img, draw, label, label_x, label_y, 2, ink, clip=clip)
 
     return img
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", default=os.path.join(REPO, "ci-artifacts", "launcher-mockup.png"))
-    ap.add_argument("--zoom-out", default=os.path.join(REPO, "ci-artifacts", "launcher-mockup-2x.png"))
-    ap.add_argument("--icons", default=DEFAULT_ICONS)
+    ap.add_argument("--out", default=os.path.join(REPO, "ci-artifacts", "launcher-mockup-tabler-outline.png"))
+    ap.add_argument("--zoom-out", default=os.path.join(REPO, "ci-artifacts", "launcher-mockup-tabler-outline-2x.png"))
+    ap.add_argument("--icons", default=TABLER_ICONS)
     args = ap.parse_args()
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.zoom_out)), exist_ok=True)
