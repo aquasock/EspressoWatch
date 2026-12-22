@@ -996,6 +996,117 @@ fn content_matches(fd: vfs::Fd, want: &[u8]) -> bool {
     true
 }
 
+/// Writes `bytes` to `path` unless the file already holds exactly them, and
+/// reads the result back. Returns whether it wrote. A short write or a failed
+/// read-back removes the file, so a corrupt copy is never left to run.
+fn install_file(path: &str, bytes: &[u8]) -> bool {
+    let mut match_exists = false;
+    let read_flags = vfs::OpenFlags(vfs::OpenFlags::RDONLY.0);
+    if let Ok(fd) = vfs::open(&path, read_flags) {
+        // Length first because it is free and rules out most of the work -- but
+        // length was the ENTIRE test, and it is blind to every change that does not
+        // move it, which is most of them. Changing list("/") to list(".") in ls.rs
+        // builds a 13440-byte binary either way (measured, both ways), so /bin/ls
+        // went on running the previous build across reflash after reflash. EspFs
+        // persists, so "for now" meant "until someone erases the flash".
+        //
+        // A deployer that silently ships the last build is worse than one that
+        // always rewrites: it makes every test downstream a test of the wrong code,
+        // and says nothing.
+        let size_ok = vfs::get_inode(fd)
+            .map(|i| i.size() == bytes.len() as u64)
+            .unwrap_or(false);
+        match_exists = size_ok && content_matches(fd, bytes);
+        let _ = vfs::close(fd);
+    }
+
+    // The diagnostic forced-redeploy that lived here has done its job: two boots of
+    // rewriting all twelve binaries showed every one passing read-back verification
+    // and never triggered a compaction. The write path is exonerated. Leaving it on
+    // was actively harmful -- it appended ~180 KB to the log every boot, marching the
+    // active half toward the compaction that is the remaining suspect.
+    // One binary is a bounded step: a full rewrite on a fresh espfs is a
+    // couple of thousand erase-and-write calls, and no single one of them
+    // may be what the watchdog sees as a stall. Only a rewrite feeds: the
+    // up-to-date path is a read and a compare per binary, which is bounded
+    // as a whole and would otherwise inflate the feed count by the size of
+    // the userland set on every boot.
+    if match_exists {
+        return false;
+    }
+    drivers::watchdog::feed();
+
+    let _ = vfs::unlink(&path);
+
+    let flags = vfs::OpenFlags(
+        vfs::OpenFlags::WRONLY.0 | vfs::OpenFlags::CREATE.0 | vfs::OpenFlags::TRUNC.0,
+    );
+    match vfs::open(&path, flags) {
+        Ok(fd) => {
+            // The write result used to be discarded. A short write -- a record that
+            // did not fit, a NoSpace after a compaction -- left the binary truncated
+            // and still logged "Deployed", and a truncated ELF is exactly the kind
+            // of thing that loads far enough to jump into and then wanders off into
+            // an instruction that neither faults nor returns.
+            let wrote = vfs::write(fd, bytes);
+            let _ = vfs::close(fd);
+            match wrote {
+                Ok(w) if w == bytes.len() => {}
+                Ok(w) => {
+                    println!(
+                        "[kernel] ERROR: {} short write: {} of {} bytes -- removing",
+                        path, w, bytes.len()
+                    );
+                    let _ = vfs::unlink(&path);
+                    return false;
+                }
+                Err(e) => {
+                    println!("[kernel] ERROR: {} write failed: {:?} -- removing", path, e);
+                    let _ = vfs::unlink(&path);
+                    return false;
+                }
+            }
+
+            // Read it straight back. If what the filesystem returns now is not what
+            // was just written, the file on flash is corrupt, and running it would
+            // hang or fault. Better to find that here, loudly, at boot, than to hand
+            // load_elf a bad image. Removing it turns a silent hang into an honest
+            // "command not found".
+            let verified = match vfs::open(&path, read_flags) {
+                Ok(vfd) => {
+                    let ok = vfs::get_inode(vfd)
+                        .map(|i| i.size() == bytes.len() as u64)
+                        .unwrap_or(false)
+                        && content_matches(vfd, bytes);
+                    let _ = vfs::close(vfd);
+                    ok
+                }
+                Err(_) => false,
+            };
+            if !verified {
+                println!(
+                    "[kernel] ERROR: {} FAILED read-back verification -- removing. \
+                     The write reached flash wrong; this is the deploy corruption.",
+                    path
+                );
+                let _ = vfs::unlink(&path);
+                return false;
+            }
+
+            println!(
+                "[kernel] Deployed {} ({} bytes) to EspFs [verified]",
+                path,
+                bytes.len()
+            );
+        }
+        Err(e) => {
+            println!("[kernel] warning: install {} failed: {:?}", path, e);
+            return false;
+        }
+    }
+    true
+}
+
 /// Programs that were once installed into /bin and have left the build. /bin
 /// persists across flashes and install_userland only adds and replaces, so a
 /// retired program would otherwise stay runnable at its old version; the names
@@ -1021,108 +1132,8 @@ fn install_userland() {
     let mut n = 0u32;
     for (name, bytes) in userland_bin::USERLAND_BINARIES {
         let path = alloc::format!("/bin/{}", name);
-
-        let mut match_exists = false;
-        let read_flags = vfs::OpenFlags(vfs::OpenFlags::RDONLY.0);
-        if let Ok(fd) = vfs::open(&path, read_flags) {
-            // Length first because it is free and rules out most of the work -- but
-            // length was the ENTIRE test, and it is blind to every change that does not
-            // move it, which is most of them. Changing list("/") to list(".") in ls.rs
-            // builds a 13440-byte binary either way (measured, both ways), so /bin/ls
-            // went on running the previous build across reflash after reflash. EspFs
-            // persists, so "for now" meant "until someone erases the flash".
-            //
-            // A deployer that silently ships the last build is worse than one that
-            // always rewrites: it makes every test downstream a test of the wrong code,
-            // and says nothing.
-            let size_ok = vfs::get_inode(fd)
-                .map(|i| i.size() == bytes.len() as u64)
-                .unwrap_or(false);
-            match_exists = size_ok && content_matches(fd, bytes);
-            let _ = vfs::close(fd);
-        }
-
-        // The diagnostic forced-redeploy that lived here has done its job: two boots of
-        // rewriting all twelve binaries showed every one passing read-back verification
-        // and never triggered a compaction. The write path is exonerated. Leaving it on
-        // was actively harmful -- it appended ~180 KB to the log every boot, marching the
-        // active half toward the compaction that is the remaining suspect.
-        // One binary is a bounded step: a full rewrite on a fresh espfs is a
-        // couple of thousand erase-and-write calls, and no single one of them
-        // may be what the watchdog sees as a stall. Only a rewrite feeds: the
-        // up-to-date path is a read and a compare per binary, which is bounded
-        // as a whole and would otherwise inflate the feed count by the size of
-        // the userland set on every boot.
-        if match_exists {
-            continue;
-        }
-        drivers::watchdog::feed();
-
-        let _ = vfs::unlink(&path);
-
-        let flags = vfs::OpenFlags(
-            vfs::OpenFlags::WRONLY.0 | vfs::OpenFlags::CREATE.0 | vfs::OpenFlags::TRUNC.0,
-        );
-        match vfs::open(&path, flags) {
-            Ok(fd) => {
-                // The write result used to be discarded. A short write -- a record that
-                // did not fit, a NoSpace after a compaction -- left the binary truncated
-                // and still logged "Deployed", and a truncated ELF is exactly the kind
-                // of thing that loads far enough to jump into and then wanders off into
-                // an instruction that neither faults nor returns.
-                let wrote = vfs::write(fd, bytes);
-                let _ = vfs::close(fd);
-                match wrote {
-                    Ok(w) if w == bytes.len() => {}
-                    Ok(w) => {
-                        println!(
-                            "[kernel] ERROR: /bin/{} short write: {} of {} bytes -- removing",
-                            name, w, bytes.len()
-                        );
-                        let _ = vfs::unlink(&path);
-                        continue;
-                    }
-                    Err(e) => {
-                        println!("[kernel] ERROR: /bin/{} write failed: {:?} -- removing", name, e);
-                        let _ = vfs::unlink(&path);
-                        continue;
-                    }
-                }
-
-                // Read it straight back. If what the filesystem returns now is not what
-                // was just written, the file on flash is corrupt, and running it would
-                // hang or fault. Better to find that here, loudly, at boot, than to hand
-                // load_elf a bad image. Removing it turns a silent hang into an honest
-                // "command not found".
-                let verified = match vfs::open(&path, read_flags) {
-                    Ok(vfd) => {
-                        let ok = vfs::get_inode(vfd)
-                            .map(|i| i.size() == bytes.len() as u64)
-                            .unwrap_or(false)
-                            && content_matches(vfd, bytes);
-                        let _ = vfs::close(vfd);
-                        ok
-                    }
-                    Err(_) => false,
-                };
-                if !verified {
-                    println!(
-                        "[kernel] ERROR: /bin/{} FAILED read-back verification -- removing. \
-                         The write reached flash wrong; this is the deploy corruption.",
-                        name
-                    );
-                    let _ = vfs::unlink(&path);
-                    continue;
-                }
-
-                n += 1;
-                println!(
-                    "[kernel] Deployed /bin/{} ({} bytes) to EspFs [verified]",
-                    name,
-                    bytes.len()
-                );
-            }
-            Err(e) => println!("[kernel] warning: install {} failed: {:?}", path, e),
+        if install_file(&path, bytes) {
+            n += 1;
         }
     }
     if n > 0 {
@@ -1134,6 +1145,8 @@ fn install_userland() {
         println!("[kernel] userland: all binaries are up to date in EspFs");
     }
 
+    install_share();
+
     // LFS 13.1 canonical /bin symlinks ([ -> test, gunzip/zcat -> gzip, lastb -> last, egrep/fgrep -> grep)
     for (link, target) in [
         ("/bin/[", "/bin/test"),
@@ -1144,6 +1157,29 @@ fn install_userland() {
         ("/bin/fgrep", "/bin/grep"),
     ] {
         let _ = vfs::symlink(target, link);
+    }
+}
+
+/// Installs the data files in `userland/share/` at the paths they mirror
+/// (desktop entries, the system mimeapps.list, /etc/mime.types). Like /bin,
+/// these belong to the image: a file that differs is replaced at boot. Local
+/// overrides go where the image never writes -- /etc/xdg/mimeapps.list and
+/// ~/.config/mimeapps.list -- as on a freedesktop system.
+fn install_share() {
+    let mut n = 0u32;
+    for (path, bytes) in userland_bin::USERLAND_SHARE {
+        // mkdir -p the parents; an existing directory is not an error here.
+        let mut at = 0usize;
+        while let Some(slash) = path[at + 1..].find('/') {
+            at += 1 + slash;
+            let _ = vfs::mkdir(&path[..at]);
+        }
+        if install_file(path, bytes) {
+            n += 1;
+        }
+    }
+    if n > 0 {
+        println!("[kernel] share: {} data files installed/updated", n);
     }
 }
 

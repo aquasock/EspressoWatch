@@ -43,6 +43,7 @@ const APPS: &[&str] = &[
     "findmnt", "mountpoint", "lsblk", "lslocks", "uuidgen", "ss",
     "gzip", "awk",
     "sdprobe", "sdread", "button", "lcd", "led", "haptic", "touchpad", "gbc", "launcher",
+    "xdg-open",
 ];
 
 // Every binary links at the same address and the loader relocates it into whatever
@@ -607,6 +608,35 @@ SECTIONS {{\n\
         println!("cargo:rerun-if-changed={}", p.display());
         let ps = p.canonicalize().unwrap().to_str().unwrap().replace('\\', "/");
         writeln!(f, "    (\"{name}\", include_bytes!(\"{ps}\")),").unwrap();
+    }
+    writeln!(f, "];").unwrap();
+
+    // Data files in userland/share/ mirror the paths they are installed at
+    // (userland/share/etc/mime.types -> /etc/mime.types), through the same
+    // verified path as /bin.
+    let share_dir = uland.join("share");
+    println!("cargo:rerun-if-changed={}", share_dir.display());
+    let mut share: Vec<PathBuf> = Vec::new();
+    let mut stack = vec![share_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        println!("cargo:rerun-if-changed={}", dir.display());
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.is_file() {
+                share.push(p);
+            }
+        }
+    }
+    share.sort();
+    writeln!(f, "pub const USERLAND_SHARE: &[(&str, &[u8])] = &[").unwrap();
+    for p in &share {
+        println!("cargo:rerun-if-changed={}", p.display());
+        let rel = p.strip_prefix(&share_dir).unwrap().to_str().unwrap().replace('\\', "/");
+        let ps = p.canonicalize().unwrap().to_str().unwrap().replace('\\', "/");
+        writeln!(f, "    (\"/{rel}\", include_bytes!(\"{ps}\")),").unwrap();
     }
     writeln!(f, "];").unwrap();
 }

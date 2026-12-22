@@ -173,6 +173,8 @@ rules:
 | How does the home launcher receive icon taps and get the glass back from an app it started | `DEV-023`, `API-027` |
 | How does a program get its arguments and environment, and how does a `#!` script start | `API-029` |
 | Why does a variable set in one shell not appear in another, or in a child | `API-029` |
+| How does Files or xdg-open decide which app opens a file, and how is the choice overridden | `API-030` |
+| Where do the image's data files (desktop entries, mime.types) come from, and when are they replaced | `API-030` |
 | Which glyph tables does the firmware font resolve, and where do the arrow glyphs come from | `DEV-012` |
 | How is the DRV2605 haptic motor driven, and why must its rail be raised first | `DEV-013`, `BRD-005` |
 | How is the CST9217/CST9220 touch controller brought up and polled | `DEV-014` |
@@ -344,6 +346,7 @@ API-026: "POSIX _exit closes every file descriptor of the exiting process before
 API-028: "Linux evdev delivers input as 16-byte struct input_event records (timeval, u16 type, u16 code, s32 value on 32-bit) grouped by SYN_REPORT, with keys as EV_KEY value 1 press and 0 release under input-event-codes.h codes, single-touch as ABS_X/ABS_Y plus BTN_TOUCH, and an overflowed client buffer reported as SYN_DROPPED; this kernel's /dev/input/event0 uses that format for the glass owner"
 API-027: "A terminal belongs to its foreground process group, set by tcsetpgrp within the session and by TIOCSCTTY to the caller's group; KDSETMODE KD_GRAPHICS stops the console drawing on a virtual terminal; POSIX shells enable job control (-m) only when interactive, so a script's children stay in its group; this kernel models glass ownership on these"
 API-029: "POSIX execve hands a program argv and an envp of NAME=value strings (environ, getenv), the shell passes only exported variables to children, and Linux binfmt_script runs a #! file by its interpreter with [interpreter, optional argument, script path, argv[1..]]; spawn, libc and /bin/sh follow that model"
+API-030: "freedesktop desktop entries give an app's Exec line with %f/%F/%u/%U field codes, mimeapps.list [Default Applications] names the default desktop file per MIME type read from ~/.config, then /etc/xdg, then the distribution's list, and /etc/mime.types maps extensions to types; xdg-open and Files follow that model"
 ```
 
 ---
@@ -1825,6 +1828,25 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "tools/tests/exec_args_host/main.rs: case_shebang, case_blob"
     - "Measurement on this watch 2026-12-22 (core-log entry 19 in the rolled-over log)"
   verification: "Confirmed on this watch 2026-12-22 (core-log entry 19 in the rolled-over log): on the serial console `sh -c 'echo [$1] [$#] [$0]' x a b` printed `[a] [2] [x]`; after `export FOO=1` and `BAR=2`, `printenv FOO` printed 1 while `printenv BAR` failed, `env BAZ=3 printenv BAZ` printed 3 and `$(printenv BAR)` printed 2; a #!/bin/sh script in /tmp started by name printed its $0, $1, $2, $# and, after shift, $1 and $*; /bin/export was gone after the reflash; over SSH the serial shell's FOO was absent, USER and HOME were the account's, an exported variable reached `sh -c` while an unexported one did not; and the Launcher's GBC icon starts /bin/gbc-menu by name."
+
+- record_id: API-030
+  kind: EXTERNAL
+  topic_id: API
+  title: "freedesktop desktop entries, mimeapps.list and mime.types, as the model for opening files"
+  status: VERIFIED
+  verified_date: 2026-12-22
+  statement: "The freedesktop Desktop Entry Specification describes an application in a key=value file whose [Desktop Entry] group holds Type, Name, Exec, MimeType and NoDisplay. The Exec value is split into arguments, double quotes grouping one argument and a backslash inside them escaping a double quote, backtick, dollar sign or backslash; the field codes %f and %F stand for files, %u and %U for URLs, %% is a literal percent sign, and the deprecated or unused codes are removed. The MIME Applications Associations specification names the default application for a type in the [Default Applications] group of mimeapps.list as a semicolon-separated list of desktop-file ids, tried in order until one is installed, with the user's $XDG_CONFIG_HOME/mimeapps.list (~/.config) read before the system's $XDG_CONFIG_DIRS/mimeapps.list (/etc/xdg) and the distribution's $XDG_DATA_DIRS/applications/mimeapps.list. A directory has the type inode/directory, and /etc/mime.types lists one MIME type per line followed by its file extensions. xdg-utils' xdg-open exits 1 for a usage error, 2 when the file does not exist, 3 when no tool for the action is found and 4 when the action fails."
+  consequence: "userland/apps/src/xdg.rs implements the mime.types lookup by extension without regard to ASCII case, the INI group and key lookup, the default-application list and Exec splitting with field-code expansion; xdg-open (userland/apps/src/bin/xdg-open.rs) uses it, reads only /usr/share/applications for desktop files, does not fall back to MimeType keys or a mimeinfo.cache when no default is named, types an unknown extension as application/octet-stream, resolves the program through $PATH, starts it with the caller's environment and waits, so a graphics application takes the glass from its caller and returns it on exit. Files runs xdg-open on Enter outside --pick through Glass::run in userland/apps/src/glass_input.rs, the same start-wait-reclaim the Launcher uses. The image's data files are kept in userland/share/ at the paths they mirror; kernel/build.rs embeds them as USERLAND_SHARE and kernel/src/main.rs install_share installs them at boot through install_file, the verified write and read-back that /bin uses, replacing a copy that differs, so local choices belong in /etc/xdg/mimeapps.list or ~/.config/mimeapps.list, which the image never writes. The image installs /etc/mime.types (gb, gbc), gbc.desktop (Exec=gbc %f, the Game Boy ROM types, NoDisplay), files.desktop (Exec=files %f, inode/directory) and the default mimeapps.list."
+  sources:
+    - "freedesktop.org Desktop Entry Specification 1.5: Recognized desktop entry keys, The Exec key (quoting and field codes)"
+    - "freedesktop.org Association between MIME types and applications (MIME Applications Associations) 1.0.1: File name and location, Default Application"
+    - "freedesktop.org shared-mime-info: inode/directory, application/x-gameboy-rom, application/x-gameboy-color-rom"
+    - "xdg-utils xdg-open(1): EXIT CODES"
+    - "userland/apps/src/xdg.rs: mime_for_name, ini_value, default_apps, desktop_key, expand_exec; userland/apps/src/bin/xdg-open.rs: find_exec, resolve, main; userland/apps/src/bin/files.rs: open_with_default, State::reload; userland/apps/src/glass_input.rs: Glass::run"
+    - "kernel/build.rs: USERLAND_SHARE; kernel/src/main.rs: install_file, install_share; userland/share/"
+    - "tools/tests/xdg_host/main.rs: case_mime, case_list, case_desktop, case_exec"
+    - "Measurement on this watch 2026-12-22 (core-log entry 20 in the rolled-over log)"
+  verification: "Confirmed on this watch 2026-12-22 (core-log entry 20 in the rolled-over log): /usr/share/applications held files.desktop, gbc.desktop and mimeapps.list and /etc/mime.types was installed; xdg-open exited 2 for a missing file, 3 with `no application for application/octet-stream` for a .zip and 1 with no argument; with a temporary echo.desktop named in /etc/xdg/mimeapps.list for inode/directory, `xdg-open /tmp` printed `opened /tmp`, showing the override read first and %f expanded; `xdg-open` on a .gbc ROM from the root serial shell started gbc, which took the glass, and stopping gbc returned it to the Launcher; and the operator opened a ROM from Files launched by the Launcher, returned to Files on quitting the game and reported `works great. pass`."
 
 - record_id: DEV-007
   kind: DEVICE

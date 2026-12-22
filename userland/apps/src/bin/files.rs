@@ -12,10 +12,11 @@
 //! keep running.
 //!
 //! `files [--pick] [path]`: a path naming a file opens its folder with that
-//! file selected. With `--pick` it is a file chooser in the manner of
-//! `zenity --file-selection`: Enter on a file prints its full path on stdout
-//! and exits 0, Quit (or the power key) exits 1, so a script can write
-//! `rom=$(files --pick /mnt/sd/media)`. Diagnostics go to stderr so they never
+//! file selected. Enter on a file opens it with its default application
+//! through `xdg-open`, waiting underneath until it exits. With `--pick` it is
+//! a file chooser in the manner of `zenity --file-selection`: Enter on a file
+//! prints its full path on stdout and exits 0, Quit (or the power key) exits
+//! 1, so a script can write `rom=$(files --pick /mnt/sd/media)`. Diagnostics go to stderr so they never
 //! land in a captured path.
 
 extern crate alloc;
@@ -358,6 +359,18 @@ impl State {
         }
     }
 
+    /// Reads the current folder again, keeping the selected name selected.
+    fn reload(&mut self) {
+        let name = self.entries.get(self.selected).map(|e| e.name.clone());
+        self.entries = entries_for(&self.path);
+        if let Some(name) = name {
+            if let Some(i) = self.entries.iter().position(|e| e.name == name) {
+                self.selected = i;
+            }
+        }
+        self.clamp();
+    }
+
     fn clamp(&mut self) {
         let n = self.entries.len();
         if n == 0 {
@@ -640,6 +653,17 @@ fn render(fb: &mut Fb, st: &State, scroll_offset: isize) {
     fb.present();
 }
 
+/// Opens `file` with its default application through `xdg-open` and waits,
+/// as a shell runs a program in the foreground; the glass comes back when the
+/// application exits. A file no application handles leaves Files as it was.
+fn open_with_default(glass: &mut Glass, file: &str) {
+    let mut path: Vec<u8> = Vec::with_capacity(file.len() + 1);
+    path.extend_from_slice(file.as_bytes());
+    path.push(0);
+    let argv = [b"xdg-open\0".as_ptr(), path.as_ptr(), core::ptr::null()];
+    let _ = glass.run("/bin/xdg-open", argv.as_ptr());
+}
+
 #[no_mangle]
 pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let mut pick = false;
@@ -718,6 +742,11 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
                             quit = true;
                             break;
                         }
+                        open_with_default(&mut glass, &file);
+                        // The application may have drawn over the frame, and
+                        // the folder may have changed while it ran.
+                        st.reload();
+                        scroll = ScrollState::new(&st);
                     }
                     changed = true;
                 }

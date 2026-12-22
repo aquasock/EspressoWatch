@@ -718,3 +718,47 @@ Step 4 of the architecture plan comes next: `xdg-open`, `mime.types`, `mimeapps.
 - User Test: PASS
 
 ---
+
+## 20 COMMIT Unreleased 2026-12-22T16:00:56-07:00
+
+#### Coming From:
+
+Unreleased 74c0a30
+
+#### Purpose:
+
+Let Files open a file with its default application through a freedesktop-style `xdg-open`, desktop entries, `mime.types` and `mimeapps.list`, as step 4 of the approved architecture plan.
+
+#### Outcome:
+
+The new `xdg-open FILE` (`userland/apps/src/bin/xdg-open.rs`) types a folder as `inode/directory` and a file by its extension in `/etc/mime.types`, takes the first installed desktop file in `/usr/share/applications` that `~/.config/mimeapps.list`, `/etc/xdg/mimeapps.list` or `/usr/share/applications/mimeapps.list` names for the type, expands its `Exec` field codes for the file, starts it through `$PATH` and waits, exiting with xdg-utils' codes 1, 2, 3 and 4 on failure; the parsing lives in the new `userland/apps/src/xdg.rs`, covered by the new host harness `tools/tests/xdg_tests.py`. Files runs `xdg-open` on Enter outside `--pick` and rereads the folder keeping the selection when it returns, through a new `Glass::run` in `userland/apps/src/glass_input.rs` that the Launcher now also uses. The image's data files live in the new `userland/share/` tree at the paths they mirror (`/etc/mime.types` with `gb` and `gbc`, `gbc.desktop`, `files.desktop` and the default `mimeapps.list`), embedded by `kernel/build.rs` and installed at boot by `install_share` in `kernel/src/main.rs` through `install_file`, the verified write factored out of `install_userland`; installed copies are replaced when they differ, so local choices belong in the two override lists, which the image never writes, correcting the plan's statement that hand-edited files would never be overwritten. README, `docs/ARCHITECTURE.md` and the new API-030 record describe the model. The release build was clean, the host suite passed 729 of 729 tests, and image `/tmp/eswatch_xdg1.img` (2,902,144 bytes of application, sha256 `62001f3346e67abd113a319cb2c67ea01358db8b5967cfe7b1396f2947d5c05c`) was flashed with the hash verified. On the watch the data files were installed, `xdg-open` exited 2 for a missing file, 3 for a `.zip` and 1 without an argument, a temporary `/etc/xdg/mimeapps.list` entry for `inode/directory` printed `opened /tmp` and was removed, and `xdg-open` on `zelda_dx.gbc` from the root serial shell started gbc, which took the glass and returned it to the Launcher when stopped. The operator opened a ROM from Files started by the Launcher, came back to Files on quitting the game and reported `works great. pass`. The core-syntax audit of the changed `.ai/` files passed.
+
+#### Next Steps:
+
+Step 5 of the architecture plan comes next: the Launcher builds its grid from `.desktop` files with icon files and an order file, including a `gbc-menu.desktop` for the GBC icon. Carried items remain Files touch row selection, hp_stone slow frames and audio drops, the 120 MHz memory test, the 300-boot soak, the README's untested rnsh items and the `units.state.tmp` rename.
+
+#### Files Modified:
+
+- README.md
+- docs/ARCHITECTURE.md
+- kernel/build.rs
+- kernel/src/main.rs
+- tools/tests/xdg_host/main.rs
+- tools/tests/xdg_tests.py
+- userland/apps/src/bin/files.rs
+- userland/apps/src/bin/launcher.rs
+- userland/apps/src/bin/xdg-open.rs
+- userland/apps/src/glass_input.rs
+- userland/apps/src/xdg.rs
+- userland/share/etc/mime.types
+- userland/share/usr/share/applications/files.desktop
+- userland/share/usr/share/applications/gbc.desktop
+- userland/share/usr/share/applications/mimeapps.list
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

@@ -7,7 +7,7 @@
 
 #![allow(dead_code)]
 
-use libc::{close, ioctl, open, read, O_RDONLY};
+use libc::{close, ioctl, open, read, spawn, waitpid, O_RDONLY};
 
 pub const GLASS_SETCTTY: u32 = 0x4B01;
 pub const GLASS_GRAPHICS: u32 = 0x4B02;
@@ -188,6 +188,24 @@ impl Glass {
         let _ = ioctl(self.glass_fd, GLASS_GRAPHICS, 1);
         while self.next().is_some() {}
         self.touch = false;
+    }
+
+    /// Runs `path` with the NULL-terminated `argv` as a child, waits for it,
+    /// and takes the glass back. The child is in this process's foreground
+    /// group, so the glass goes to it when it asks for graphics and returns
+    /// here when it releases or exits, as a shell hands the terminal to a
+    /// program and back. Returns the child's exit status, or the spawn error.
+    pub fn run(&mut self, path: &str, argv: *const *const u8) -> i32 {
+        let pid = spawn(path, argv);
+        let status = if pid < 0 {
+            pid as i32
+        } else {
+            let mut status = 0i32;
+            let _ = waitpid(pid as i32, &mut status, 0);
+            status
+        };
+        self.reclaim();
+        status
     }
 
     /// Sleeps until input arrives or `ms` pass.

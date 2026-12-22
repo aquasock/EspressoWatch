@@ -1,0 +1,6 @@
+# System default applications. Override in /etc/xdg/mimeapps.list or
+# ~/.config/mimeapps.list, which xdg-open reads first and the image never writes.
+[Default Applications]
+inode/directory=files.desktop;
+application/x-gameboy-rom=gbc.desktop;
+application/x-gameboy-color-rom=gbc.desktop;

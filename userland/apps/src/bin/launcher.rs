@@ -22,7 +22,7 @@
 extern crate alloc;
 
 use alloc::vec;
-use libc::{close, ioctl, open, spawn, waitpid, write, O_RDONLY};
+use libc::{close, ioctl, open, write, O_RDONLY};
 use libfb::Fb;
 
 #[path = "../glass_input.rs"]
@@ -267,11 +267,8 @@ fn app_command(idx: usize) -> Option<(&'static str, &'static [&'static [u8]])> {
     }
 }
 
-/// Runs `path` as a child and waits for it to exit. The child is in this
-/// process's foreground group, so the glass goes to it when it asks for
-/// graphics and returns here when it releases or exits. Graphics is then
-/// asked for again (a no-op while the glass is already here) and stale input
-/// dropped before the caller redraws.
+/// Taps the haptic and runs `path` through `Glass::run`, which waits for it
+/// and takes the glass back before the caller redraws.
 fn run_app(glass: &mut Glass, path: &str, args: &[&[u8]]) {
     let haptic_fd = open("/dev/haptic0", O_RDONLY) as i32;
     if haptic_fd >= 0 {
@@ -284,16 +281,11 @@ fn run_app(glass: &mut Glass, path: &str, args: &[&[u8]]) {
         argv[k] = args[k].as_ptr();
         k += 1;
     }
-    let pid = spawn(path, argv.as_ptr());
-    if pid < 0 {
+    if glass.run(path, argv.as_ptr()) < 0 {
         out("launcher: cannot start ");
         out(path);
         out("\n");
-    } else {
-        let mut status = 0i32;
-        let _ = waitpid(pid as i32, &mut status, 0);
     }
-    glass.reclaim();
 }
 
 fn clamp_top_row(row: usize) -> usize {

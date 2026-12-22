@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Game Boy
+Comment=Play a Game Boy or Game Boy Color ROM
+Exec=gbc %f
+MimeType=application/x-gameboy-rom;application/x-gameboy-color-rom;
+NoDisplay=true

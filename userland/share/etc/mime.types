@@ -1,0 +1,5 @@
+# /etc/mime.types: MIME type, then the file extensions that have it.
+# Installed from userland/share/ and replaced at boot when the image's copy
+# differs. Type names follow freedesktop shared-mime-info.
+application/x-gameboy-rom		gb
+application/x-gameboy-color-rom		gbc
