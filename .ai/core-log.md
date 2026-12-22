@@ -459,3 +459,37 @@ Step two of the architecture plan is next: add `files --pick DIR`, which prints 
 - User Test: PASS
 
 ---
+
+## 14 COMMIT Unreleased 2026-12-22T11:10:06-07:00
+
+#### Coming From:
+
+Unreleased b5694d9
+
+#### Purpose:
+
+Launch Game Boy games from the Launcher's GBC icon through a Files picker and a shell script, as step two of the approved Linux-style architecture plan.
+
+#### Outcome:
+
+`userland/apps/src/bin/files.rs` now takes `files [--pick] [path]`: a path naming a file opens its folder with that file selected, and with `--pick` Enter on a file prints its full path on stdout and exits 0 while Quit or the power key exits 1, in the manner of `zenity --file-selection`; its diagnostics moved to stderr so they never land in a captured path, and without `--pick` Enter on a file still does nothing. The new `userland/scripts/gbc-menu` loops `while rom=$(files --pick "$start"); do gbc "$rom"; start="$rom"; done` from `/mnt/sd/media`, so a game's exit reopens the picker on that ROM and Quit ends the menu. `kernel/build.rs` now embeds every file in `userland/scripts/` into `USERLAND_BINARIES` so `install_userland` deploys and verifies scripts into `/bin` exactly like binaries, refusing a script that shares a binary's name, and `userland/apps/src/bin/launcher.rs` passes an argv list and runs `/bin/sh /bin/gbc-menu` for the GBC icon because the kernel does not yet start a `#!` script by name; no kernel runtime code changed, because the picker and `gbc` take turns and the existing home-mode suspend covers each in turn. The release build passed with `files` at 19,285 bytes and `launcher` at 3,867 bytes of text, the host suite passed 723 of 723 tests, and image `/tmp/eswatch_pick1.img` (2,877,184 bytes, sha256 `8d55407ee8940841ae20066743f45a359a8bc8e04d0bf96c5083a34a390f5182`) was flashed at `0x20000` with the hash verified; `/bin/gbc-menu` was installed at 307 bytes and the Launcher ran from boot. Starting `files` over SSH was refused app mode because the SSH login `vash` is uid 1000 and the glass is root-only, which is the existing and intended rule, so the flow was tested on the glass. The operator tapped GBC, picked and played two different games, returned to the picker on each ROM, and reported `pass. i ran 2 differnt games. worked perfect.` Two limits found on the way were recorded in the architecture plan rather than fixed here: shell variables live in one shared `/run/sh.env` table of 16 slots that silently drops new names when full, and scripts take no positional arguments. README's `files`, `launcher`, new `gbc-menu` and `userland/scripts/` text was updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry fourteen of the rolled-over active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Step three of the architecture plan is next: kernel glass ownership modelled on terminal job control, with a read()-able event device, margin labels set by the owner, network parking as a separate request, the gamepad cluster drawn by `gbc`, and a root-only explicit take for other sessions, then porting the Launcher, Files and `gbc` and removing the old modes. Kernel `#!` script support and per-process environment inheritance at spawn are to be folded into the build order before step four, and the previously carried emulator performance, memory-setting, soak, README and `/run/systemd/units.state.tmp` items remain open.
+
+#### Files Modified:
+
+- README.md
+- kernel/build.rs
+- userland/apps/src/bin/files.rs
+- userland/apps/src/bin/launcher.rs
+- userland/scripts/gbc-menu
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

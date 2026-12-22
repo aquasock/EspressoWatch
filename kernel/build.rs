@@ -588,5 +588,25 @@ SECTIONS {{\n\
         let ps = img.to_str().unwrap().replace('\\', "/");
         writeln!(f, "    (\"{name}\", include_bytes!(\"{ps}\")),").unwrap();
     }
+    // Shell scripts in userland/scripts/ are installed into /bin beside the
+    // binaries, through the same verified install_userland path, so a script
+    // edited in the tree replaces the copy on the watch at the next flash
+    // instead of being seeded once and left stale.
+    let scripts_dir = uland.join("scripts");
+    println!("cargo:rerun-if-changed={}", scripts_dir.display());
+    let mut scripts: Vec<PathBuf> = fs::read_dir(&scripts_dir)
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).collect())
+        .unwrap_or_default();
+    scripts.sort();
+    for p in &scripts {
+        let name = p.file_name().unwrap().to_str().unwrap();
+        assert!(
+            !APPS.contains(&name),
+            "script {name} would replace the binary of the same name"
+        );
+        println!("cargo:rerun-if-changed={}", p.display());
+        let ps = p.canonicalize().unwrap().to_str().unwrap().replace('\\', "/");
+        writeln!(f, "    (\"{name}\", include_bytes!(\"{ps}\")),").unwrap();
+    }
     writeln!(f, "];").unwrap();
 }

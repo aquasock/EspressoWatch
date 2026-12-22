@@ -9,6 +9,13 @@
 //! app runs it claims the gesture margins through `/dev/touch0`, which parks
 //! the console, status strip and network and relabels the margin buttons for
 //! the launcher (right column PgUp/PgDn, bottom strip Up/Enter/Quit).
+//!
+//! `files [--pick] [path]`: a path naming a file opens its folder with that
+//! file selected. With `--pick` it is a file chooser in the manner of
+//! `zenity --file-selection`: Enter on a file prints its full path on stdout
+//! and exits 0, Quit (or the power key) exits 1, so a script can write
+//! `rom=$(files --pick /mnt/sd/media)`. Diagnostics go to stderr so they never
+//! land in a captured path.
 
 extern crate alloc;
 
@@ -71,7 +78,7 @@ struct Entry {
 }
 
 fn out(s: &str) {
-    let _ = write(1, s.as_bytes());
+    let _ = write(2, s.as_bytes());
 }
 
 fn lower_byte(b: u8) -> u8 {
@@ -314,6 +321,35 @@ struct State {
 }
 
 impl State {
+    /// Opens `path`; when it names a file, opens its folder with that file
+    /// selected instead.
+    fn open(path: String) -> Self {
+        if let Some(idx) = path.rfind('/') {
+            if idx + 1 < path.len() {
+                let parent = if idx == 0 {
+                    String::from(INTERNAL_ROOT)
+                } else {
+                    String::from(&path[..idx])
+                };
+                let name = &path[idx + 1..];
+                let entries = entries_for(&parent);
+                if let Some(i) = entries.iter().position(|e| !e.is_dir && e.name == name) {
+                    let volume = volume_for_path(&parent);
+                    let mut st = State {
+                        path: parent,
+                        volume,
+                        entries,
+                        selected: i,
+                        top: 0,
+                    };
+                    st.clamp();
+                    return st;
+                }
+            }
+        }
+        State::new(path)
+    }
+
     fn new(path: String) -> Self {
         let volume = volume_for_path(&path);
         let entries = entries_for(&path);
@@ -363,19 +399,24 @@ impl State {
         self.clamp();
     }
 
-    fn enter(&mut self) {
+    /// Opens the selected folder, or returns the full path of the selected
+    /// file for the caller to act on.
+    fn enter(&mut self) -> Option<String> {
         if self.selected >= self.entries.len() {
-            return;
+            return None;
         }
         if !self.entries[self.selected].is_dir {
-            return;
+            if self.volume == Volume::Storage {
+                return None;
+            }
+            return Some(join_path(&self.path, &self.entries[self.selected].name));
         }
         let (next, next_volume) = if self.volume == Volume::Storage {
             let name = self.entries[self.selected].name.as_str();
             if name == FILESYSTEM_LABEL {
                 (String::from(INTERNAL_ROOT), Volume::Internal)
             } else {
-                return;
+                return None;
             }
         } else {
             (
@@ -389,6 +430,7 @@ impl State {
         self.entries = entries;
         self.selected = 0;
         self.top = 0;
+        None
     }
 
     fn up(&mut self) {
@@ -604,16 +646,23 @@ fn render(fb: &mut Fb, st: &State, scroll_offset: isize) {
 
 #[no_mangle]
 pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
-    let initial = if argc > 1 {
-        let a = unsafe { arg(argv, 1) };
-        if a.starts_with('/') {
-            String::from(a)
-        } else {
-            join_path(SD_ROOT, a)
+    let mut pick = false;
+    let mut initial = String::from(SD_ROOT);
+    let mut i = 1;
+    while i < argc {
+        let a = unsafe { arg(argv, i) };
+        if a == "--pick" {
+            pick = true;
+        } else if a.starts_with('/') {
+            initial = String::from(a);
+        } else if !a.is_empty() {
+            initial = join_path(SD_ROOT, a);
         }
-    } else {
-        String::from(SD_ROOT)
-    };
+        i += 1;
+    }
+    while initial.len() > 1 && initial.ends_with('/') {
+        initial.pop();
+    }
 
     let mut fb = match Fb::open() {
         Some(f) => f,
@@ -639,12 +688,13 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     }
 
     let wlan_fd = open("/dev/wlan0", O_RDONLY) as i32;
-    let mut st = State::new(initial);
+    let mut st = State::open(initial);
     st.clamp();
     let mut scroll = ScrollState::new(&st);
     render(&mut fb, &st, scroll.offset);
 
     let mut quit = false;
+    let mut picked: Option<String> = None;
     while !quit {
         if wlan_fd >= 0 && ioctl(wlan_fd, WLAN_EMU_STOP, 0) > 0 {
             break;
@@ -677,7 +727,13 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
                     changed = true;
                 }
                 BUTTON_ENTER => {
-                    st.enter();
+                    if let Some(file) = st.enter() {
+                        if pick {
+                            picked = Some(file);
+                            quit = true;
+                            break;
+                        }
+                    }
                     changed = true;
                 }
                 BUTTON_QUIT => {
@@ -702,5 +758,15 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     if wlan_fd >= 0 {
         close(wlan_fd);
     }
-    0
+    if !pick {
+        return 0;
+    }
+    match picked {
+        Some(path) => {
+            let _ = write(1, path.as_bytes());
+            let _ = write(1, b"\n");
+            0
+        }
+        None => 1,
+    }
 }

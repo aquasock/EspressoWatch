@@ -6,9 +6,10 @@
 //! Draws the approved 3x3 page of the 4-page app grid on the 320x400
 //! framebuffer: 64x64 Tabler outline icons at 1x with no tile background or
 //! border, all tinted selection green, and 2x Lumen labels beneath them in
-//! white. There is no selector. Tapping the FILES icon launches `/bin/files`
-//! and the launcher waits for it, then redraws when it exits; the other icons
-//! are not wired yet. The right margin's up/down arrows scroll the visible
+//! white. There is no selector. Tapping FILES launches `/bin/files` and
+//! tapping GBC runs the `/bin/gbc-menu` script (the Files picker, then gbc);
+//! the launcher waits for the program, then redraws when it exits. The other
+//! icons are not wired yet. The right margin's up/down arrows scroll the visible
 //! apps by one row, its PgUp/PgDn buttons jump between the four pages, and the
 //! bottom strip's Quit exits. At boot it runs as the home screen from
 //! `/etc/services.d/launcher.service` and claims `/dev/touch0` home mode,
@@ -261,11 +262,13 @@ fn tap_target(fx: isize, fy: isize, top_row: usize) -> Option<usize> {
     None
 }
 
-/// The program an icon launches, with its NUL-terminated argv[0]; only FILES
-/// is wired so far.
-fn app_command(idx: usize) -> Option<(&'static str, &'static [u8])> {
+/// The program an icon launches and its NUL-terminated argv. GBC runs the
+/// gbc-menu script through `/bin/sh` because the kernel does not yet start a
+/// `#!` script by name.
+fn app_command(idx: usize) -> Option<(&'static str, &'static [&'static [u8]])> {
     match ICON_LABELS[idx] {
-        "FILES" => Some(("/bin/files", b"files\0")),
+        "FILES" => Some(("/bin/files", &[b"files\0"])),
+        "GBC" => Some(("/bin/sh", &[b"sh\0", b"/bin/gbc-menu\0"])),
         _ => None,
     }
 }
@@ -275,13 +278,18 @@ fn app_command(idx: usize) -> Option<(&'static str, &'static [u8])> {
 /// app mode or exits, the kernel returns home mode here. Home mode is then
 /// reclaimed (a no-op when the kernel already returned it) and stale input
 /// dropped before the caller redraws.
-fn run_app(touch_fd: i32, path: &str, arg0: &[u8]) {
+fn run_app(touch_fd: i32, path: &str, args: &[&[u8]]) {
     let haptic_fd = open("/dev/haptic0", O_RDONLY) as i32;
     if haptic_fd >= 0 {
         let _ = ioctl(haptic_fd, HAPTIC_IOC_TAP, 0);
         close(haptic_fd);
     }
-    let argv = [arg0.as_ptr(), core::ptr::null()];
+    let mut argv = [core::ptr::null::<u8>(); 4];
+    let mut k = 0usize;
+    while k < args.len() && k + 1 < argv.len() {
+        argv[k] = args[k].as_ptr();
+        k += 1;
+    }
     let pid = spawn(path, argv.as_ptr());
     if pid < 0 {
         out("launcher: cannot start ");
@@ -410,10 +418,10 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
             }
             let fx = (tap >> 10) & 0x3FF;
             let fy = tap & 0x3FF;
-            if let Some((path, arg0)) =
+            if let Some((path, args)) =
                 tap_target(fx, fy, top_row).and_then(app_command)
             {
-                run_app(touch_fd, path, arg0);
+                run_app(touch_fd, path, args);
                 changed = true;
                 break;
             }

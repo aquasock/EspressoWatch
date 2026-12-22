@@ -1,0 +1,6 @@
+#!/bin/sh
+# gbc-menu: choose a Game Boy ROM with the Files picker and play it in gbc.
+# When a game exits, the picker reopens on that ROM; Quit in the picker ends
+# the menu. The Launcher's GBC icon runs this script.
+start=/mnt/sd/media
+while rom=$(files --pick "$start"); do gbc "$rom"; start="$rom"; done
