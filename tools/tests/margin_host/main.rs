@@ -391,6 +391,32 @@ fn case_emu_hold() {
     assert_eq!(EMU_VOLUME_SLOT, 2);
 }
 
+fn case_fb_tap() {
+    // A press inside the 320x400 framebuffer maps to framebuffer coordinates
+    // and is not a margin button; the margins and status strip are not taps.
+    assert_eq!(fb_point(FB_X0, FB_Y0), Some((0, 0)));
+    assert_eq!(fb_point(FB_X1, FB_Y1), Some((FB_W - 1, FB_H - 1)));
+    assert_eq!(fb_point(200, 245), Some((155, 200)));
+    assert_eq!(hit_test(200, 245), None);
+    assert_eq!(fb_point(FB_X0 - 1, FB_Y0), None);
+    assert_eq!(fb_point(FB_X1 + 1, FB_Y0), None);
+    assert_eq!(fb_point(FB_X0, FB_Y0 - 1), None);
+    assert_eq!(fb_point(FB_X0, FB_Y1 + 1), None);
+    let (x, y) = center_col_right(1);
+    assert_eq!(fb_point(x, y), None);
+    let (x, y) = center_bottom(1);
+    assert_eq!(fb_point(x, y), None);
+    // The wire code keeps (0, 0) distinct from an empty queue and round-trips
+    // both corners.
+    assert_eq!(tap_code(0, 0), TAP_PRESENT);
+    for (fx, fy) in [(0, 0), (FB_W - 1, FB_H - 1), (155, 200)] {
+        let c = tap_code(fx, fy);
+        assert!(c & TAP_PRESENT != 0);
+        assert_eq!(((c >> 10) & 0x3FF) as i32, fx);
+        assert_eq!((c & 0x3FF) as i32, fy);
+    }
+}
+
 fn main() {
     let name = std::env::args().nth(1).expect("case name");
     match name.as_str() {
@@ -405,6 +431,7 @@ fn main() {
         "emu_controls" => case_emu_controls(),
         "emu_volume" => case_emu_volume(),
         "emu_hold" => case_emu_hold(),
+        "fb_tap" => case_fb_tap(),
         other => panic!("unknown case {other}"),
     }
 }

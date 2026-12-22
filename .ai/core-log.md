@@ -357,3 +357,39 @@ The boot home launcher is approved; next work is wiring touch activation of icon
 - User Test: PASS
 
 ---
+
+## 11 COMMIT Unreleased 2026-12-22T10:00:27-07:00
+
+#### Coming From:
+
+Unreleased faf894b
+
+#### Purpose:
+
+Let the user tap the Launcher's FILES icon to start the Files app and return to the Launcher when Files exits.
+
+#### Outcome:
+
+`kernel/src/drivers/touch.rs` now queues the first touch-down of each gesture that lands inside the 320x400 framebuffer while app or home mode is active and hands it to the owner through the new root-only `TOUCH_IOC_APP_TAP` (0x4908) as `1<<20 | x<<10 | y` in framebuffer coordinates, using `fb_point`, `tap_code` and `TAP_PRESENT` added to `kernel/src/drivers/margins_geom.rs`, with the tap queue cleared alongside queued margin buttons. `kernel/src/drivers/wifi.rs` previously refused app or emulator mode with Busy while another process held home mode; at the operator's choice of the kernel handoff over a Launcher-only release, `enter_app_mode` and `enter_emu_mode` now suspend the home claim in `HOME_SUSPENDED`, and `release_glass`, shared by `leave_app_mode`, `leave_emu_mode` and `emu_process_exit`, returns home mode to the suspended launcher with the launcher margins and no console redraw when it is still alive, or restores the main chrome and console otherwise, which also lets `files` or `gbc` started over SSH take the glass while the Launcher runs. `userland/apps/src/bin/launcher.rs` maps each tap to the icon under it, using hit boxes that cover the icon, label and half of each neighbouring gap, and for FILES fires a haptic tap, spawns `/bin/files`, waits with `waitpid`, reclaims home mode, drains stale input and redraws its current page; the other icons stay unwired. A new `fb_tap` host case was added to `tools/tests/margin_host/main.rs` and `tools/tests/margin_input_tests.py`. The release build passed, the host suite passed 718 of 718 tests with one skip, and image `/tmp/eswatch_tap1.img` (2,873,632 bytes, sha256 `8f578abda08b3691d2cedea06e6226ee4bf9cff7414cfb79b184ad1e98e0a39f`) was flashed at `0x20000` with the hash verified and booted with `/bin/launcher` running from boot; the Launcher binary is 3,691 bytes of text and 10,526 bytes of rodata, inside its slot. The operator tapped FILES, used and quit Files, and reported `works good. pass`; afterwards `coredumpctl` listed only three older dumps whose pids do not match this boot's processes. README's touch, launcher and test-count entries and reference record DEV-023 were updated. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry eleven of the rolled-over active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Tap-to-launch works for FILES; next work is wiring the remaining real apps on the Launcher, such as GBC and CONSOLE, through the same tap path. The Files app file associations and touch row selection, which can now use `TOUCH_IOC_APP_TAP`, remain open, as do the previously carried emulator performance, memory-setting, soak and README items and the `/run/systemd/units.state.tmp` rename not landing, which also leaves `systemctl status launcher` reporting the running Launcher as inactive.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/margins_geom.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/drivers/wifi.rs
+- tools/tests/margin_host/main.rs
+- tools/tests/margin_input_tests.py
+- userland/apps/src/bin/launcher.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

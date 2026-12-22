@@ -78,6 +78,26 @@ pub const fn btn_face_x(s: i32) -> (i32, i32) {
 /// Faces are the slot bounds minus the 2-pixel separators, matching the
 /// painted button faces. Gaps, the framebuffer, and the unused top strip are
 /// not buttons.
+/// Set in a `TOUCH_IOC_APP_TAP` result when a tap is present, so a tap at
+/// framebuffer (0, 0) is distinguishable from an empty queue (0).
+pub const TAP_PRESENT: usize = 1 << 20;
+
+/// Maps a panel point to framebuffer coordinates when it lands inside the
+/// 320x400 framebuffer window, or `None` for the margins and status strip.
+pub fn fb_point(x: i32, y: i32) -> Option<(i32, i32)> {
+    if x >= FB_X0 && x <= FB_X1 && y >= FB_Y0 && y <= FB_Y1 {
+        Some((x - FB_X0, y - FB_Y0))
+    } else {
+        None
+    }
+}
+
+/// Wire code for a framebuffer tap: `TAP_PRESENT | x << 10 | y`, with 10 bits
+/// per coordinate covering the 320x400 window.
+pub fn tap_code(fx: i32, fy: i32) -> usize {
+    TAP_PRESENT | (((fx as usize) & 0x3FF) << 10) | ((fy as usize) & 0x3FF)
+}
+
 pub fn hit_test(x: i32, y: i32) -> Option<MarginButton> {
     if x >= LEFT_X0 && x <= LEFT_X1 && y >= COL_Y0 && y <= COL_Y1 {
         for s in 0..COL_N {

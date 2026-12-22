@@ -6,17 +6,20 @@
 //! Draws the approved 3x3 page of the 4-page app grid on the 320x400
 //! framebuffer: 64x64 Tabler outline icons at 1x with no tile background or
 //! border, all tinted selection green, and 2x Lumen labels beneath them in
-//! white. There is no selector; touch activation comes later. The right
-//! margin's up/down arrows scroll the visible apps by one row, its PgUp/PgDn
-//! buttons jump between the four pages, and the bottom strip's Quit exits.
-//! At boot it runs as the home screen from `/etc/services.d/launcher.service`
-//! and claims `/dev/touch0` home mode, which draws over the panel console
-//! while the status strip, GNSS and network keep running.
+//! white. There is no selector. Tapping the FILES icon launches `/bin/files`
+//! and the launcher waits for it, then redraws when it exits; the other icons
+//! are not wired yet. The right margin's up/down arrows scroll the visible
+//! apps by one row, its PgUp/PgDn buttons jump between the four pages, and the
+//! bottom strip's Quit exits. At boot it runs as the home screen from
+//! `/etc/services.d/launcher.service` and claims `/dev/touch0` home mode,
+//! which draws over the panel console while the status strip, GNSS and network
+//! keep running; a launched app taking app mode suspends home mode, and the
+//! kernel hands home mode back when the app leaves.
 
 extern crate alloc;
 
 use alloc::vec;
-use libc::{close, ioctl, open, sleep_ms, write, O_RDONLY};
+use libc::{close, ioctl, open, sleep_ms, spawn, waitpid, write, O_RDONLY};
 use libfb::Fb;
 
 #[path = "../launcher_icons.rs"]
@@ -31,6 +34,9 @@ use font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FONT_LAST};
 
 const TOUCH_IOC_HOME_MODE: u32 = 0x4907;
 const TOUCH_IOC_APP_BUTTON: u32 = 0x4906;
+const TOUCH_IOC_APP_TAP: u32 = 0x4908;
+const TAP_PRESENT: isize = 1 << 20;
+const HAPTIC_IOC_TAP: u32 = 0x4801;
 const WLAN_EMU_STOP: u32 = 6;
 
 const BUTTON_QUIT: isize = 3;
@@ -231,6 +237,65 @@ fn render(fb: &mut Fb, icons: &[u8], top_row: usize) {
     fb.present();
 }
 
+/// The app index under framebuffer point (fx, fy) on the page starting at
+/// `top_row`. Each icon's hit box spans its icon and label plus half the gap
+/// to each neighbour, so the grid has no dead space between icons.
+fn tap_target(fx: isize, fy: isize, top_row: usize) -> Option<usize> {
+    let mut row = 0usize;
+    while row < VISIBLE_ROWS {
+        let mut col = 0usize;
+        while col < COLS {
+            let (x, y) = cell_position(col, row);
+            if fx >= x - GAP_X / 2
+                && fx < x + ICON + GAP_X / 2
+                && fy >= y - GAP_Y / 2
+                && fy < y + CELL_H + GAP_Y / 2
+            {
+                let idx = (top_row + row) * COLS + col;
+                return if idx < ICON_COUNT { Some(idx) } else { None };
+            }
+            col += 1;
+        }
+        row += 1;
+    }
+    None
+}
+
+/// The program an icon launches, with its NUL-terminated argv[0]; only FILES
+/// is wired so far.
+fn app_command(idx: usize) -> Option<(&'static str, &'static [u8])> {
+    match ICON_LABELS[idx] {
+        "FILES" => Some(("/bin/files", b"files\0")),
+        _ => None,
+    }
+}
+
+/// Runs `path` as a child and waits for it to exit. The child takes the glass
+/// through app mode, which suspends this process's home mode; when it leaves
+/// app mode or exits, the kernel returns home mode here. Home mode is then
+/// reclaimed (a no-op when the kernel already returned it) and stale input
+/// dropped before the caller redraws.
+fn run_app(touch_fd: i32, path: &str, arg0: &[u8]) {
+    let haptic_fd = open("/dev/haptic0", O_RDONLY) as i32;
+    if haptic_fd >= 0 {
+        let _ = ioctl(haptic_fd, HAPTIC_IOC_TAP, 0);
+        close(haptic_fd);
+    }
+    let argv = [arg0.as_ptr(), core::ptr::null()];
+    let pid = spawn(path, argv.as_ptr());
+    if pid < 0 {
+        out("launcher: cannot start ");
+        out(path);
+        out("\n");
+    } else {
+        let mut status = 0i32;
+        let _ = waitpid(pid as i32, &mut status, 0);
+    }
+    let _ = ioctl(touch_fd, TOUCH_IOC_HOME_MODE, 1);
+    while ioctl(touch_fd, TOUCH_IOC_APP_BUTTON, 0) > 0 {}
+    while ioctl(touch_fd, TOUCH_IOC_APP_TAP, 0) > 0 {}
+}
+
 fn clamp_top_row(row: usize) -> usize {
     if row > MAX_TOP_ROW { MAX_TOP_ROW } else { row }
 }
@@ -337,6 +402,21 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
         }
         if quit {
             break;
+        }
+        loop {
+            let tap = ioctl(touch_fd, TOUCH_IOC_APP_TAP, 0);
+            if tap <= 0 || tap & TAP_PRESENT == 0 {
+                break;
+            }
+            let fx = (tap >> 10) & 0x3FF;
+            let fy = tap & 0x3FF;
+            if let Some((path, arg0)) =
+                tap_target(fx, fy, top_row).and_then(app_command)
+            {
+                run_app(touch_fd, path, arg0);
+                changed = true;
+                break;
+            }
         }
         if changed {
             render(&mut fb, &icon_pixels, top_row);

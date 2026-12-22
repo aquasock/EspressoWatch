@@ -92,6 +92,11 @@ pub const TOUCH_IOC_APP_BUTTON: u32 = 0x4906;
 /// network keep running), arg 0 restores the main chrome and panel console.
 /// Root only.
 pub const TOUCH_IOC_HOME_MODE: u32 = 0x4907;
+/// Pops the next fresh touch-down that landed inside the 320x400 framebuffer
+/// while app or home mode is active, as `TAP_PRESENT | x << 10 | y` in
+/// framebuffer coordinates, or 0 when the queue is empty or the caller does
+/// not own app or home mode.
+pub const TOUCH_IOC_APP_TAP: u32 = 0x4908;
 pub const BUTTON_NONE: usize = 0;
 pub const BUTTON_NEXT: usize = 1;
 pub const BUTTON_ENTER: usize = 2;
@@ -134,6 +139,9 @@ struct TouchState {
     pending: [MarginButton; 8],
     pending_head: u8,
     pending_tail: u8,
+    taps: [(i16, i16); 4],
+    tap_head: u8,
+    tap_tail: u8,
 }
 
 impl TouchState {
@@ -162,7 +170,30 @@ impl TouchState {
             pending: [MarginButton::Noop; 8],
             pending_head: 0,
             pending_tail: 0,
+            taps: [(0, 0); 4],
+            tap_head: 0,
+            tap_tail: 0,
         }
+    }
+
+    fn queue_tap(&mut self, fx: i32, fy: i32) {
+        let len = self.taps.len() as u8;
+        if self.tap_tail.wrapping_sub(self.tap_head) < len {
+            let slot = (self.tap_tail % len) as usize;
+            self.taps[slot] = (fx as i16, fy as i16);
+            self.tap_tail = self.tap_tail.wrapping_add(1);
+        }
+    }
+
+    fn pop_tap(&mut self) -> Option<(i32, i32)> {
+        if self.tap_head == self.tap_tail {
+            return None;
+        }
+        let len = self.taps.len() as u8;
+        let slot = (self.tap_head % len) as usize;
+        let (fx, fy) = self.taps[slot];
+        self.tap_head = self.tap_head.wrapping_add(1);
+        Some((fx as i32, fy as i32))
     }
 
     fn queue_button(&mut self, button: MarginButton) {
@@ -403,6 +434,11 @@ pub fn service() {
                 }
             }
         }
+        if first_down && app_now {
+            if let Some((fx, fy)) = crate::drivers::margins_geom::fb_point(r.x[0], r.y[0]) {
+                st.queue_tap(fx, fy);
+            }
+        }
         if first_down {
             if emu
                 && crate::drivers::margins_geom::emu_volume_hit(r.x[0], r.y[0])
@@ -525,12 +561,14 @@ pub fn take_button() -> Option<MarginButton> {
     STATE.lock().pop_button()
 }
 
-/// Drops every queued margin button, used when app mode starts or ends so
-/// presses from one owner never reach the next.
+/// Drops every queued margin button and framebuffer tap, used when app mode
+/// starts or ends so presses from one owner never reach the next.
 pub fn clear_pending_buttons() {
     let mut st = STATE.lock();
     st.pending_head = 0;
     st.pending_tail = 0;
+    st.tap_head = 0;
+    st.tap_tail = 0;
 }
 
 /// Wire code a launcher app receives for an accepted margin button.
@@ -677,6 +715,15 @@ impl crate::vfs::devfs::Device for TouchDevice {
                 }
                 let b = STATE.lock().pop_button().unwrap_or(MarginButton::Noop);
                 Ok(button_code(b))
+            }
+            TOUCH_IOC_APP_TAP => {
+                if !crate::drivers::wifi::app_owned_by_current() {
+                    return Ok(0);
+                }
+                match STATE.lock().pop_tap() {
+                    Some((fx, fy)) => Ok(crate::drivers::margins_geom::tap_code(fx, fy)),
+                    None => Ok(0),
+                }
             }
             _ => Err(KError::NotSupported),
         }

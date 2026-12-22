@@ -151,6 +151,11 @@ static APP_MODE: AtomicBool = AtomicBool::new(false);
 /// and network services stay live.
 static HOME_MODE: AtomicBool = AtomicBool::new(false);
 static EMU_OWNER: AtomicU32 = AtomicU32::new(0);
+/// Pid of the home launcher whose home mode an app or the emulator took over,
+/// or 0. Home mode yields the glass instead of refusing with Busy, and when the
+/// app or emulator owner leaves or is reaped the glass goes back to this pid if
+/// it is still alive, without a console redraw in between.
+static HOME_SUSPENDED: AtomicU32 = AtomicU32::new(0);
 /// Cooperative stop request from Pusher A, consumed by the emulator through
 /// `WLAN_EMU_STOP` so it can save and exit cleanly instead of being killed.
 static EMU_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -218,12 +223,13 @@ pub fn enter_emu_mode() -> KResult<()> {
     let pid = crate::scheduler::process::get_current_pid()
         .ok_or(KError::PermissionDenied)?;
     let owner = EMU_OWNER.load(Ordering::Relaxed);
-    if (EMU_MODE.load(Ordering::Acquire) || HOME_MODE.load(Ordering::Acquire)) && owner != pid {
+    if EMU_MODE.load(Ordering::Acquire) && owner != pid {
         return Err(KError::Busy);
     }
     let was = EMU_MODE.load(Ordering::Acquire);
     let was_app = APP_MODE.load(Ordering::Acquire);
     let was_home = HOME_MODE.load(Ordering::Acquire);
+    suspend_home(owner, pid);
     EMU_OWNER.store(pid, Ordering::Relaxed);
     EMU_MODE.store(true, Ordering::Release);
     APP_MODE.store(false, Ordering::Release);
@@ -246,11 +252,12 @@ pub fn enter_app_mode() -> KResult<()> {
     let pid = crate::scheduler::process::get_current_pid()
         .ok_or(KError::PermissionDenied)?;
     let owner = EMU_OWNER.load(Ordering::Relaxed);
-    if (EMU_MODE.load(Ordering::Acquire) || HOME_MODE.load(Ordering::Acquire)) && owner != pid {
+    if EMU_MODE.load(Ordering::Acquire) && owner != pid {
         return Err(KError::Busy);
     }
     let was = EMU_MODE.load(Ordering::Acquire);
     let was_app = APP_MODE.load(Ordering::Acquire);
+    suspend_home(owner, pid);
     EMU_OWNER.store(pid, Ordering::Relaxed);
     EMU_MODE.store(true, Ordering::Release);
     APP_MODE.store(true, Ordering::Release);
@@ -291,7 +298,8 @@ pub fn enter_home_mode() -> KResult<()> {
 pub fn leave_home_mode() -> KResult<()> {
     let pid = crate::scheduler::process::get_current_pid()
         .ok_or(KError::PermissionDenied)?;
-    if EMU_OWNER.load(Ordering::Relaxed) == pid {
+    let _ = HOME_SUSPENDED.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Relaxed);
+    if HOME_MODE.load(Ordering::Acquire) && EMU_OWNER.load(Ordering::Relaxed) == pid {
         HOME_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
         EMU_STOP_REQUESTED.store(false, Ordering::Release);
@@ -307,14 +315,7 @@ pub fn leave_app_mode() -> KResult<()> {
     let pid = crate::scheduler::process::get_current_pid()
         .ok_or(KError::PermissionDenied)?;
     if EMU_OWNER.load(Ordering::Relaxed) == pid {
-        EMU_MODE.store(false, Ordering::Release);
-        APP_MODE.store(false, Ordering::Release);
-        HOME_MODE.store(false, Ordering::Release);
-        EMU_OWNER.store(0, Ordering::Relaxed);
-        EMU_STOP_REQUESTED.store(false, Ordering::Release);
-        EMU_STATE_CMD.store(0, Ordering::Release);
-        let _ = crate::drivers::margins::paint();
-        crate::drivers::panelterm::request_redraw();
+        release_glass();
     }
     Ok(())
 }
@@ -324,14 +325,7 @@ pub fn leave_emu_mode() -> KResult<()> {
     let pid = crate::scheduler::process::get_current_pid()
         .ok_or(KError::PermissionDenied)?;
     if EMU_OWNER.load(Ordering::Relaxed) == pid {
-        EMU_MODE.store(false, Ordering::Release);
-        APP_MODE.store(false, Ordering::Release);
-        HOME_MODE.store(false, Ordering::Release);
-        EMU_OWNER.store(0, Ordering::Relaxed);
-        EMU_STOP_REQUESTED.store(false, Ordering::Release);
-        EMU_STATE_CMD.store(0, Ordering::Release);
-        let _ = crate::drivers::margins::paint();
-        crate::drivers::panelterm::request_redraw();
+        release_glass();
     }
     Ok(())
 }
@@ -339,14 +333,40 @@ pub fn leave_emu_mode() -> KResult<()> {
 /// Called from process reap so a killed or crashed emulator still restores
 /// the services it parked.
 pub fn emu_process_exit(pid: u32) {
+    let _ = HOME_SUSPENDED.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Relaxed);
     if EMU_OWNER.load(Ordering::Relaxed) == pid {
-        EMU_MODE.store(false, Ordering::Release);
-        APP_MODE.store(false, Ordering::Release);
+        crate::drivers::touch::clear_pending_buttons();
+        release_glass();
+    }
+}
+
+/// Records the home launcher `owner` as suspended when `pid`, a different
+/// process, takes the glass from home mode for an app or the emulator.
+fn suspend_home(owner: u32, pid: u32) {
+    if HOME_MODE.load(Ordering::Acquire) && owner != 0 && owner != pid {
+        HOME_SUSPENDED.store(owner, Ordering::Release);
+    }
+}
+
+/// Ends the current app, emulator or home claim. If an app or the emulator had
+/// taken the glass from a home launcher that is still alive, home mode goes
+/// straight back to it with the launcher margins and no console redraw, and
+/// the launcher repaints its own frame; otherwise the main chrome and panel
+/// console return.
+fn release_glass() {
+    let was_home = HOME_MODE.load(Ordering::Acquire);
+    let home = HOME_SUSPENDED.swap(0, Ordering::AcqRel);
+    EMU_MODE.store(false, Ordering::Release);
+    APP_MODE.store(false, Ordering::Release);
+    EMU_STOP_REQUESTED.store(false, Ordering::Release);
+    EMU_STATE_CMD.store(0, Ordering::Release);
+    if !was_home && home != 0 && !crate::scheduler::process::has_exited(home) {
+        EMU_OWNER.store(home, Ordering::Relaxed);
+        HOME_MODE.store(true, Ordering::Release);
+        let _ = crate::drivers::margins::paint_app();
+    } else {
         HOME_MODE.store(false, Ordering::Release);
         EMU_OWNER.store(0, Ordering::Relaxed);
-        EMU_STOP_REQUESTED.store(false, Ordering::Release);
-        EMU_STATE_CMD.store(0, Ordering::Release);
-        crate::drivers::touch::clear_pending_buttons();
         let _ = crate::drivers::margins::paint();
         crate::drivers::panelterm::request_redraw();
     }

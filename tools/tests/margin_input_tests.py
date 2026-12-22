@@ -79,6 +79,9 @@ class TestMarginInput(unittest.TestCase):
     def test_emu_hold(self):
         self.run_case("emu_hold")
 
+    def test_fb_tap(self):
+        self.run_case("fb_tap")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
