@@ -123,6 +123,9 @@ static mut TX_DESCS: [DmaDescriptor; CIRC_DESCS] = [DmaDescriptor::EMPTY; CIRC_D
 pub const SND_IOC_START: u32 = 0x5001;
 pub const SND_IOC_STOP: u32 = 0x5002;
 pub const SND_IOC_STATUS: u32 = 0x5003;
+/// Sets the playback volume step for the stream owner: 0 mute, 1..4 for 25%
+/// to 100%; the gain ramps to it without a click.
+pub const SND_IOC_SET_VOLUME: u32 = 0x5004;
 
 /// Allocates a buffer from the internal-SRAM heap, the only memory the I2S
 /// DMA can use directly. Returns an empty buffer when the internal heap is
@@ -761,6 +764,18 @@ impl crate::vfs::devfs::Device for SndDevice {
                     st.owner = 0;
                     st.reset_stream();
                 }
+                Ok(0)
+            }
+            SND_IOC_SET_VOLUME => {
+                let pid = crate::scheduler::process::get_current_pid()
+                    .ok_or(KError::PermissionDenied)?;
+                if STATE.lock().owner != pid {
+                    return Err(KError::PermissionDenied);
+                }
+                if arg > 4 {
+                    return Err(KError::InvalidArgument);
+                }
+                set_volume_step(arg as u8);
                 Ok(0)
             }
             SND_IOC_STATUS => {

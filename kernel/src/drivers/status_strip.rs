@@ -147,7 +147,7 @@ pub fn paint() -> bool {
 /// 1 Hz updater: repaints only when the displayed minute or clock state changes.
 pub fn task(_arg: usize) {
     loop {
-        if !crate::drivers::wifi::emu_mode() {
+        if !crate::drivers::wifi::parked() {
             let _ = update(false);
         }
         crate::scheduler::sleep_ms(1000);

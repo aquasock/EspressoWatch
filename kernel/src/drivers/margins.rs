@@ -39,7 +39,7 @@
 
 use crate::drivers::co5300;
 use crate::drivers::margins_geom::{
-    btn_face_x, col_face_y, emu_volume_next, MarginButton, APP_PGDN_LABEL,
+    btn_face_x, col_face_y, col_slot_y, emu_volume_next, MarginButton, APP_PGDN_LABEL,
     APP_PGDN_SLOT, APP_PGUP_LABEL, APP_PGUP_SLOT, APP_UP_LABEL, BTN_N,
     BTN_RADIUS, COL_N, EMU_HOLD_SLOT, EMU_LOAD_LABEL, EMU_LOAD_SLOT,
     EMU_SAVE_LABEL, EMU_SELECT_SLOT, EMU_START_SLOT, EMU_VOLUME_LABELS,
@@ -788,6 +788,41 @@ pub fn paint_app() -> Result<(), esp_hal::spi::Error> {
 
 /// Paints all three margin groups from a graphics owner's layout. Called by
 /// `glass` whenever such an owner gets the glass or changes its layout.
+/// Repaints only the slots of `next` that differ from `prev`, each side slot
+/// as its own band (with the row above it as the sacrificial row, which holds
+/// the previous slot's unchanged edge) and the bottom strip whole.
+pub fn paint_layout_changed(prev: &Layout, next: &Layout) -> Result<(), esp_hal::spi::Error> {
+    if !co5300::is_ready() {
+        return Ok(());
+    }
+    let off = co5300::PANEL_COL_OFFSET as i32;
+    for (base, x0, x1, left) in [
+        (SLOT_LEFT0, LEFT_X0, LEFT_X1, true),
+        (SLOT_RIGHT0, RIGHT_X0, RIGHT_X1, false),
+    ] {
+        for s in 0..COL_N {
+            let i = base + s as usize;
+            if prev.slots[i] == next.slots[i] {
+                continue;
+            }
+            let y0 = col_slot_y(s) - 1;
+            let y1 = col_slot_y(s + 1) - 1;
+            paint_rect(
+                (x0 + off - 1) as u16,
+                y0 as u16,
+                (x1 - x0 + 2) as u16,
+                (y1 - y0 + 1) as u16,
+                |x, y| column_pixel(x, y, x0, x1, left, MarginMode::Layout, next),
+            )?;
+        }
+    }
+    let b = SLOT_BOTTOM0..SLOT_BOTTOM0 + BTN_N as usize;
+    if prev.slots[b.clone()] != next.slots[b] {
+        paint_bottom_mode(MarginMode::Layout, next)?;
+    }
+    Ok(())
+}
+
 pub fn paint_layout(layout: &Layout) -> Result<(), esp_hal::spi::Error> {
     HOLD_DOWN.store(false, Ordering::Relaxed);
     paint_columns_mode(MarginMode::Layout, layout)?;

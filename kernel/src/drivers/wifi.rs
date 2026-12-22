@@ -158,6 +158,52 @@ pub fn emu_mode() -> bool {
     )
 }
 
+/// Processes holding a `WLAN_PARK` request; 0 is a free entry.
+static PARK_HOLDERS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+
+/// True while the network side is parked: a live process holds `WLAN_PARK`,
+/// or an old-mode app or emulator owns the glass.
+pub fn parked() -> bool {
+    emu_mode()
+        || PARK_HOLDERS.iter().any(|h| {
+            let pid = h.load(Ordering::Acquire);
+            pid != 0 && !crate::scheduler::process::has_exited(pid)
+        })
+}
+
+fn park(hold: bool) -> KResult<()> {
+    let pid = crate::scheduler::process::get_current_pid().ok_or(KError::PermissionDenied)?;
+    if !hold {
+        park_process_exit(pid);
+        return Ok(());
+    }
+    if PARK_HOLDERS.iter().any(|h| h.load(Ordering::Acquire) == pid) {
+        return Ok(());
+    }
+    for h in PARK_HOLDERS.iter() {
+        if h.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            return Ok(());
+        }
+    }
+    // Every entry taken: reuse one whose holder has gone.
+    for h in PARK_HOLDERS.iter() {
+        let old = h.load(Ordering::Acquire);
+        if crate::scheduler::process::has_exited(old)
+            && h.compare_exchange(old, pid, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        {
+            return Ok(());
+        }
+    }
+    Err(KError::Busy)
+}
+
+/// Drops `pid`'s park request; called on release and when it is reaped.
+pub fn park_process_exit(pid: u32) {
+    for h in PARK_HOLDERS.iter() {
+        let _ = h.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
 /// True while a launcher app (not the emulator) owns the glass.
 pub fn app_mode() -> bool {
     crate::drivers::glass::kind() == crate::drivers::glass::KIND_APP
@@ -285,6 +331,11 @@ pub const WLAN_EMU_STOP: u32 = 6;
 /// Pending save-state action from the emulator LOAD/SAVE button: reading it
 /// returns 0 for none, 1 for load, 2 for save, once. Root only.
 pub const WLAN_EMU_STATE: u32 = 7;
+/// Parks Wi-Fi, the network stack, Reticulum, GNSS and the status strip for
+/// the calling process: `arg` 1 holds the request, 0 releases it, and it is
+/// released when the process exits. BLE stays up. Root only, because it cuts
+/// every SSH and rnsh session.
+pub const WLAN_PARK: u32 = 8;
 
 /// Límites de campo (D-2), impuestos aquí en el kernel: SSID ≤ 32 (802.11), pass WPA ≤ 64.
 const WLAN_SSID_MAX: usize = 32;
@@ -378,6 +429,13 @@ impl crate::vfs::devfs::Device for WlanDevice {
                 } else {
                     leave_emu_mode()?;
                 }
+                Ok(0)
+            }
+            WLAN_PARK => {
+                if crate::scheduler::process::caller_creds().0 != 0 {
+                    return Err(KError::PermissionDenied);
+                }
+                park(arg != 0)?;
                 Ok(0)
             }
             WLAN_EMU_STOP => {
@@ -1035,7 +1093,7 @@ pub fn net_task(_arg: usize) {
     *NET_SOCKETS.lock() = Some(sockets_set);
 
     loop {
-        if emu_mode() {
+        if parked() {
             if !emu_suspended {
                 emu_suspended = true;
                 associated = false;

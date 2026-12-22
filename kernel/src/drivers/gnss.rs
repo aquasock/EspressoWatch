@@ -503,7 +503,7 @@ fn offer(sentence: &str) {
 /// which is the margin this needs.
 pub fn task(_arg: usize) {
     loop {
-        if crate::drivers::wifi::emu_mode() {
+        if crate::drivers::wifi::parked() {
             crate::scheduler::sleep_ms(50);
             continue;
         }

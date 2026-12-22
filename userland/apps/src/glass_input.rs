@@ -1,7 +1,7 @@
 //! The glass as a graphics program sees it: ask `/dev/glass` for graphics with
 //! a margin layout, read input from `/dev/input/event0`.
 //!
-//! Shared by the Launcher and Files through `#[path]`. The layout wire format
+//! Shared by the Launcher, Files and gbc through `#[path]`. The layout wire format
 //! matches the kernel's `margins_geom::Layout`; key codes and event types are
 //! Linux's (`input-event-codes.h`).
 
@@ -12,6 +12,7 @@ use libc::{close, ioctl, open, read, O_RDONLY};
 pub const GLASS_SETCTTY: u32 = 0x4B01;
 pub const GLASS_GRAPHICS: u32 = 0x4B02;
 pub const GLASS_SET_LAYOUT: u32 = 0x4B03;
+pub const GLASS_BLIT: u32 = 0x4B04;
 pub const INPUT_IOC_WAIT: u32 = 0x4501;
 
 pub const EV_SYN: u16 = 0x00;
@@ -48,6 +49,24 @@ pub struct Slot {
 #[derive(Clone, Copy)]
 pub struct Layout {
     pub slots: [Slot; SLOT_COUNT],
+}
+
+/// A hidden slot: drawn black and inert.
+pub const HIDDEN: Slot = Slot {
+    code: 0,
+    flags: 0,
+    label: [0; 8],
+};
+
+/// The `GLASS_BLIT` request: a rectangle in visible-glass pixels and its
+/// native-endian RGB565 pixels.
+#[repr(C)]
+struct Blit {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    pixels: u32,
 }
 
 /// A shown slot sending `code`, labelled `label` (at most 8 bytes).
@@ -135,6 +154,21 @@ impl Glass {
             touch: false,
             was_touch: false,
         })
+    }
+
+    /// Replaces the margin layout; the kernel repaints the slots that changed.
+    pub fn set_layout(&self, layout: &Layout) {
+        let _ = ioctl(self.glass_fd, GLASS_SET_LAYOUT, layout as *const Layout as usize);
+    }
+
+    /// Draws `px` (`w * h` RGB565 pixels) on the panel at (`x`, `y`) in
+    /// visible-glass pixels, margins included.
+    pub fn blit(&self, x: u16, y: u16, w: u16, h: u16, px: &[u16]) -> bool {
+        if px.len() < w as usize * h as usize {
+            return false;
+        }
+        let req = Blit { x, y, w, h, pixels: px.as_ptr() as u32 };
+        ioctl(self.glass_fd, GLASS_BLIT, &req as *const Blit as usize) >= 0
     }
 
     /// Joins seat0 as its foreground group (the desktop shell's first step).

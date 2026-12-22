@@ -874,6 +874,7 @@ pub(crate) fn release_resources(pid: Pid, slot: Option<crate::mm::psram_exec::Sl
     crate::mm::user_heap::free_all(pid);
     crate::vfs::cleanup_process_fds(pid);
     crate::drivers::glass::process_exit(pid);
+    crate::drivers::wifi::park_process_exit(pid);
     crate::drivers::audio::process_exit(pid);
 }
 

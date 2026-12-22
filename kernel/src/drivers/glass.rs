@@ -67,6 +67,24 @@ pub const GLASS_GRAPHICS: u32 = 0x4B02;
 /// caller owns the glass it is repainted at once.
 pub const GLASS_SET_LAYOUT: u32 = 0x4B03;
 
+/// Writes an RGB565 image straight to the panel anywhere on the 410x502 glass,
+/// margins included, for the graphics owner only. `arg` points to a [`Blit`].
+/// The CO5300 drops the first pixels of a new window, so an image should start
+/// with a row and a column the caller does not mind losing.
+pub const GLASS_BLIT: u32 = 0x4B04;
+
+/// The `GLASS_BLIT` request: a rectangle in visible-glass pixels and a pointer
+/// to `w * h` native-endian RGB565 pixels, row-major.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Blit {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    pixels: u32,
+}
+
 /// Room for a desktop shell, a script or two between it and an app, and the
 /// app itself, with spare. A request past this is refused rather than evicting.
 const MAX_HOLDERS: usize = 8;
@@ -112,6 +130,9 @@ struct Table {
     holders: [Holder; MAX_HOLDERS],
     seq: u32,
     applied: State,
+    /// The layout last painted for `applied`, so a layout change from the same
+    /// owner repaints only the slots that differ.
+    applied_layout: Layout,
 }
 
 // The kernel Mutex disables interrupts while held, so nothing below paints or
@@ -121,6 +142,7 @@ static TABLE: Mutex<Table> = Mutex::new(Table {
     holders: [EMPTY; MAX_HOLDERS],
     seq: 0,
     applied: TEXT,
+    applied_layout: EMPTY_LAYOUT,
 });
 
 // Read on hot paths (touch task, panel task, net loop) without a lock.
@@ -344,10 +366,11 @@ fn compute() -> (State, Layout) {
 /// group changes and when a process changes group.
 pub fn reconcile() {
     let (next, layout) = compute();
-    let prev = {
+    let (prev, prev_layout) = {
         let mut t = TABLE.lock();
-        let prev = t.applied;
+        let prev = (t.applied, t.applied_layout);
         t.applied = next;
+        t.applied_layout = layout;
         prev
     };
     if prev == next {
@@ -385,6 +408,11 @@ pub fn reconcile() {
             crate::drivers::margins::reset_emu_left();
             let _ = crate::drivers::margins::paint_emu_right();
             let _ = crate::drivers::gamepad::paint();
+        }
+        // Only the changed slots on a same-owner layout change, so the owner's
+        // own drawing next to an unchanged slot is left alone.
+        MODE_GRAPHICS if gfx && same_owner => {
+            let _ = crate::drivers::margins::paint_layout_changed(&prev_layout, &layout);
         }
         MODE_GRAPHICS if gfx => {
             let _ = crate::drivers::margins::paint_layout(&layout);
@@ -440,6 +468,47 @@ fn snapshot() -> String {
     out
 }
 
+/// Draws a [`Blit`] for the graphics owner, see [`GLASS_BLIT`].
+fn blit(arg: usize) -> KResult<()> {
+    crate::syscall::handler::validate_user(arg, core::mem::size_of::<Blit>())?;
+    if arg & 3 != 0 {
+        return Err(KError::InvalidArgument);
+    }
+    let req = unsafe { core::ptr::read_volatile(arg as *const Blit) };
+    let pid = crate::scheduler::process::get_current_pid().ok_or(KError::PermissionDenied)?;
+    if owner() != pid {
+        return Err(KError::PermissionDenied);
+    }
+    let (x, y, w, h) = (req.x as usize, req.y as usize, req.w as usize, req.h as usize);
+    let (pw, ph) = (
+        crate::drivers::margins_geom::PANEL_W as usize,
+        crate::drivers::margins_geom::PANEL_H as usize,
+    );
+    if w == 0 || h == 0 || x + w > pw || y + h > ph || req.pixels & 1 != 0 {
+        return Err(KError::InvalidArgument);
+    }
+    let n = w * h;
+    crate::syscall::handler::validate_user(req.pixels as usize, n * 2)?;
+    let src = unsafe { core::slice::from_raw_parts(req.pixels as *const u16, n) };
+    let mut buf: Vec<u8> = Vec::new();
+    buf.try_reserve_exact(n * 2).map_err(|_| KError::NoMem)?;
+    for &p in src {
+        buf.push((p >> 8) as u8);
+        buf.push(p as u8);
+    }
+    if !crate::drivers::co5300::is_ready() {
+        return Ok(());
+    }
+    crate::drivers::co5300::push_rect_ctrl(
+        req.x + crate::drivers::co5300::PANEL_COL_OFFSET,
+        req.y,
+        req.w,
+        req.h,
+        &buf,
+    )
+    .map_err(|_| KError::IoError)
+}
+
 /// Makes the caller seat0's foreground group, see [`GLASS_SETCTTY`].
 fn setctty() -> KResult<()> {
     if crate::scheduler::process::caller_creds().0 != 0 {
@@ -490,6 +559,7 @@ impl crate::vfs::devfs::Device for GlassDevice {
                 set_layout(&layout)?;
                 Ok(0)
             }
+            GLASS_BLIT => blit(arg).map(|_| 0),
             _ => Err(KError::NotSupported),
         }
     }

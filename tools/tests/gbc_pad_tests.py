@@ -54,6 +54,17 @@ class TestGbcPad(unittest.TestCase):
     def test_multitouch(self):
         self.run_case("multitouch")
 
+    def test_rle(self):
+        self.run_case("rle")
+
+    def test_image_current(self):
+        """userland/apps/src/gbc_pad_image.rs matches the kernel geometry."""
+        r = subprocess.run([self.exe, "emit"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        path = os.path.join(HERE, "..", "..", "userland", "apps", "src", "gbc_pad_image.rs")
+        with open(path) as f:
+            self.assertEqual(f.read(), r.stdout, "run tools/gbc_pad_image.py")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

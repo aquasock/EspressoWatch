@@ -7,8 +7,22 @@
 //! the kernel's frame sender, which draws it 2x (320x288, top-aligned), and
 //! samples `/dev/touch0` for on-screen controls. There are two frame buffers:
 //! the sender reads one while the emulator renders into the other.
+//!
+//! It owns the glass like any graphics program (`/dev/glass`): it sets its own
+//! margin labels, draws the Game Boy control cluster on the lower glass, reads
+//! the power key from `/dev/input/event0`, and holds a `WLAN_PARK` request so
+//! Wi-Fi and the background services stay off while a game runs. Its margin
+//! buttons are read from the raw touch points, like the pad, so Hold and LOAD
+//! can be pressed together.
 
 extern crate alloc;
+
+#[path = "../glass_input.rs"]
+mod glass_input;
+#[path = "../gbc_pad_image.rs"]
+mod gbc_pad_image;
+
+use glass_input::{slot, Glass, Input, Layout, Slot, HIDDEN, KEY_POWER, SLOT_ACCENT};
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -16,7 +30,8 @@ use alloc::vec::Vec;
 
 use gnuboy_core::{new_palettes, Frame, Gnuboy, HwType, RtcState, VideoFormat};
 use libc::{
-    arg, close, cycles, gettimeofday, ioctl, mkdir, open, prefer_internal_heap, read, rename, seek,
+    arg, close, cycles, gettimeofday, heap_alloc, ioctl, mkdir, open, prefer_internal_heap, read,
+    rename, seek,
     sleep_ms, timeval, unlink, uptime_ms, write, CYCLES_PER_US, O_CREATE, O_RDONLY, O_TRUNC,
     O_WRONLY,
 };
@@ -28,11 +43,72 @@ const FBIO_MAP: u32 = 0x4607;
 const FBIO_SUBMIT_INDEXED: u32 = 0x460A;
 const FBIO_SEND_STATS: u32 = 0x460B;
 const EBUSY: isize = 16;
-const WLAN_EMU_MODE: u32 = 5;
-const WLAN_EMU_STOP: u32 = 6;
-const WLAN_EMU_STATE: u32 = 7;
+/// `/dev/wlan0`: hold the network parked while this process runs.
+const WLAN_PARK: u32 = 8;
 const EMU_STATE_LOAD: usize = 1;
 const EMU_STATE_SAVE: usize = 2;
+const HAPTIC_IOC_TAP: u32 = 0x4801;
+
+/// Margin buttons gbc reads from the touch points, above the eight pad bits.
+const TOUCH_HOLD: u16 = 0x100;
+const TOUCH_LOAD: u16 = 0x200;
+const TOUCH_VOLUME: u16 = 0x400;
+
+/// Left column OPT, LOAD and the volume step; right column the green Hold key,
+/// SEL and STRT; the lower two slots of each column and the bottom strip are
+/// hidden under the control cluster. Every slot is inert to the kernel.
+const LAYOUT: Layout = Layout {
+    slots: [
+        slot(0, 0, "OPT"),
+        slot(0, 0, "LOAD"),
+        slot(0, 0, "MUTE"),
+        HIDDEN,
+        HIDDEN,
+        slot(0, SLOT_ACCENT, ""),
+        slot(0, 0, "SEL"),
+        slot(0, 0, "STRT"),
+        HIDDEN,
+        HIDDEN,
+        HIDDEN,
+        HIDDEN,
+        HIDDEN,
+    ],
+};
+/// While Hold is down LOAD becomes SAVE and the other labels clear.
+const LAYOUT_HELD: Layout = Layout {
+    slots: [
+        slot(0, 0, ""),
+        slot(0, 0, "SAVE"),
+        slot(0, 0, ""),
+        HIDDEN,
+        HIDDEN,
+        slot(0, SLOT_ACCENT, ""),
+        slot(0, 0, ""),
+        slot(0, 0, ""),
+        HIDDEN,
+        HIDDEN,
+        HIDDEN,
+        HIDDEN,
+        HIDDEN,
+    ],
+};
+/// The volume button's label per step: MUTE, 25%, 50%, 75%, 100%.
+const VOLUME_SLOTS: [Slot; 5] = [
+    slot(0, 0, "MUTE"),
+    slot(0, 0, "25%"),
+    slot(0, 0, "50%"),
+    slot(0, 0, "75%"),
+    slot(0, 0, "100%"),
+];
+
+fn layout_for(held: bool, volume: usize) -> Layout {
+    if held {
+        return LAYOUT_HELD;
+    }
+    let mut l = LAYOUT;
+    l.slots[2] = VOLUME_SLOTS[volume];
+    l
+}
 
 /// SD-card save layout: the card's media/gb and media/gbc trees keep their
 /// battery saves, RTC sidecars and savestates beside them in saves/gb and
@@ -47,6 +123,7 @@ const SAVE_PATH_MAX: usize = 320;
 // /dev/snd0 ioctls (kernel/src/drivers/audio.rs).
 const SND_IOC_START: u32 = 0x5001;
 const SND_IOC_STOP: u32 = 0x5002;
+const SND_IOC_SET_VOLUME: u32 = 0x5004;
 
 #[repr(C)]
 struct FbIndexed {
@@ -308,15 +385,27 @@ const FRAME_CYCLES: u32 = (70_224u64 * CYCLES_PER_US as u64 * 1_000_000 / 4_194_
 /// Further behind than this, the schedule restarts instead of catching up.
 const RESYNC_US: i32 = 100_000;
 
-fn pad_hit(x: i32, y: i32) -> u8 {
-    // Right-margin Select and Start: the second and third buttons down in the
-    // right column (x 365..409), matching margins_geom's slot faces.
+fn pad_hit(x: i32, y: i32) -> u16 {
+    // Margin slot faces (margins_geom): the right column (x 365..409) holds
+    // Hold, Select and Start from the top; the left column (x 0..44) LOAD and
+    // the volume button in its second and third slots.
     if x >= 365 && x <= 409 {
+        if y >= 45 && y <= 124 {
+            return TOUCH_HOLD;
+        }
         if y >= 127 && y <= 204 {
-            return PAD_SELECT;
+            return PAD_SELECT as u16;
         }
         if y >= 207 && y <= 284 {
-            return PAD_START;
+            return PAD_START as u16;
+        }
+    }
+    if x <= 44 {
+        if y >= 127 && y <= 204 {
+            return TOUCH_LOAD;
+        }
+        if y >= 207 && y <= 284 {
+            return TOUCH_VOLUME;
         }
     }
 
@@ -332,7 +421,7 @@ fn pad_hit(x: i32, y: i32) -> u8 {
         }
     }
     if let Some((_, bit)) = best {
-        return bit;
+        return bit as u16;
     }
 
     // D-pad touch disc: 94 px radius around panel (118, 417), split into four
@@ -345,16 +434,17 @@ fn pad_hit(x: i32, y: i32) -> u8 {
     }
     let (adx, ady) = (dx.abs(), dy.abs());
     let vertical = if ady > adx { true } else if adx > ady { false } else { true };
-    if vertical {
+    (if vertical {
         if dy < 0 { PAD_UP } else { PAD_DOWN }
     } else if dx < 0 {
         PAD_LEFT
     } else {
         PAD_RIGHT
-    }
+    }) as u16
 }
 
-fn poll_touch(fd: i32) -> u8 {
+/// Pad bits and margin buttons under both fingers.
+fn poll_touch(fd: i32) -> u16 {
     if fd < 0 {
         return 0;
     }
@@ -364,13 +454,36 @@ fn poll_touch(fd: i32) -> u8 {
         return 0;
     }
     let n = if tp.count > 2 { 2 } else { tp.count as usize };
-    let mut bits = 0u8;
+    let mut bits = 0u16;
     let mut i = 0usize;
     while i < n {
         bits |= pad_hit(tp.x[i], tp.y[i]);
         i += 1;
     }
     bits
+}
+
+/// Draws the Game Boy control cluster on the lower glass. The decoded image
+/// (107 KB) comes from the kernel's PSRAM heap directly, not the process
+/// allocator, which prefers internal SRAM for this program.
+fn draw_pad(glass: &Glass) {
+    use gbc_pad_image::*;
+    let n = PAD_W as usize * PAD_H as usize;
+    let p = heap_alloc(n * 2);
+    if p <= 0 {
+        return;
+    }
+    let px = unsafe { core::slice::from_raw_parts_mut(p as *mut u16, n) };
+    let mut i = 0usize;
+    for &b in PAD_RLE.iter() {
+        let c = PAD_PALETTE[(b >> 6) as usize];
+        let end = (i + (b & 63) as usize + 1).min(n);
+        while i < end {
+            px[i] = c;
+            i += 1;
+        }
+    }
+    let _ = glass.blit(PAD_X, PAD_Y, PAD_W, PAD_H, px);
 }
 
 /// Save directory for a ROM: the SD card's media/gb and media/gbc trees map to
@@ -801,6 +914,10 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         out("gbc: framebuffer too small\n");
         return 1;
     }
+    let mut glass = match Glass::open("gbc", &LAYOUT) {
+        Some(g) => g,
+        None => return 1,
+    };
     let x0 = (fb_w - DST_W) / 2;
     let y0 = 0usize;
 
@@ -811,6 +928,8 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         if ioctl(snd_fd, SND_IOC_START, 0) == 0 {
             gb.set_audio_output(true);
             snd_ok = true;
+            // Every run starts muted, as the volume label says.
+            let _ = ioctl(snd_fd, SND_IOC_SET_VOLUME, 0);
         } else {
             close(snd_fd);
             snd_fd = -1;
@@ -827,13 +946,18 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // so the top and bottom letterbox rows do not keep showing the old console.
     fb.clear();
     fb.present();
+    draw_pad(&glass);
 
-    // Park Wi-Fi, Reticulum and the background services for the run. BLE stays
-    // up; the kernel restores everything when this process exits or is killed.
-    let emu_fd = open("/dev/wlan0", O_RDONLY) as i32;
-    if emu_fd >= 0 {
-        let _ = ioctl(emu_fd, WLAN_EMU_MODE, 1);
+    // Park Wi-Fi, Reticulum, GNSS and the status strip for the run. BLE stays
+    // up; the kernel drops the request when this process exits or is killed.
+    let park_fd = open("/dev/wlan0", O_RDONLY) as i32;
+    if park_fd >= 0 {
+        let _ = ioctl(park_fd, WLAN_PARK, 1);
     }
+    let haptic_fd = open("/dev/haptic0", O_RDONLY) as i32;
+    let mut touch_prev = 0u16;
+    let mut held = false;
+    let mut volume = 0usize;
 
     let start = uptime_ms();
     let sent_before = fb.send_stats();
@@ -843,9 +967,15 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
 
     loop {
         let t0 = cycles();
-        // Pusher A sets a cooperative stop request on /dev/wlan0 so the
-        // emulator can save its battery RAM and tear down cleanly.
-        if emu_fd >= 0 && ioctl(emu_fd, WLAN_EMU_STOP, 0) > 0 {
+        // Pusher A arrives as KEY_POWER on the glass owner's event device: stop
+        // cleanly so battery RAM is saved. Touch events are drained unread.
+        let mut quit = false;
+        while let Some(ev) = glass.next() {
+            if ev == Input::Key(KEY_POWER) {
+                quit = true;
+            }
+        }
+        if quit {
             break;
         }
         // Keep the cartridge RTC on the watch's wall clock. A game write to
@@ -870,15 +1000,33 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
                 }
             }
         }
-        // The margin LOAD/SAVE button queues one action at a time on
-        // /dev/wlan0: 1 load, 2 save. Save snapshots the live emulator state;
-        // load restores it and re-anchors the cartridge RTC to the loaded time.
-        let state_cmd = if emu_fd >= 0 {
-            ioctl(emu_fd, WLAN_EMU_STATE, 0)
-        } else {
-            0
-        };
-        if state_cmd == EMU_STATE_LOAD as isize && state_len != 0 {
+        // Controls and margin buttons under both fingers. Anything newly
+        // pressed gets a haptic tap; LOAD loads the savestate, or saves it while
+        // Hold is down, and the volume button steps MUTE..100%. Save snapshots
+        // the live emulator state; load restores it and re-anchors the
+        // cartridge RTC to the loaded time.
+        let touch = poll_touch(touch_fd);
+        let pressed = touch & !touch_prev;
+        touch_prev = touch;
+        if pressed != 0 && haptic_fd >= 0 {
+            let _ = ioctl(haptic_fd, HAPTIC_IOC_TAP, 0);
+        }
+        let hold = touch & TOUCH_HOLD != 0;
+        let mut state_cmd = 0usize;
+        if pressed & TOUCH_LOAD != 0 {
+            state_cmd = if hold { EMU_STATE_SAVE } else { EMU_STATE_LOAD };
+        }
+        if pressed & TOUCH_VOLUME != 0 && !hold {
+            volume = (volume + 1) % VOLUME_SLOTS.len();
+            if snd_ok {
+                let _ = ioctl(snd_fd, SND_IOC_SET_VOLUME, volume);
+            }
+        }
+        if hold != held || (pressed & TOUCH_VOLUME != 0 && !hold) {
+            held = hold;
+            glass.set_layout(&layout_for(held, volume));
+        }
+        if state_cmd == EMU_STATE_LOAD && state_len != 0 {
             if let Some(data) = load_state_file(&state_path[..state_len]) {
                 if gb.load_state(&data) {
                     if has_rtc {
@@ -897,7 +1045,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             } else {
                 out("gbc: no state\n");
             }
-        } else if state_cmd == EMU_STATE_SAVE as isize && state_len != 0 {
+        } else if state_cmd == EMU_STATE_SAVE && state_len != 0 {
             let _ = mkdir(SAVE_ROOT);
             let _ = mkdir(save_dir);
             let data = gb.save_state();
@@ -907,7 +1055,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
                 out("gbc: state save failed\n");
             }
         }
-        gb.set_pad(poll_touch(touch_fd));
+        gb.set_pad(touch as u8);
         let t1 = cycles();
         gb.run_frame(true);
         let t2 = cycles();
@@ -1003,10 +1151,14 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         let saved_wall = wall_now().unwrap_or(0) as u32;
         let _ = save_rtc_file(&mut save_path, save_len, st, saved_wall);
     }
-    if emu_fd >= 0 {
-        let _ = ioctl(emu_fd, WLAN_EMU_MODE, 0);
-        close(emu_fd);
+    if park_fd >= 0 {
+        let _ = ioctl(park_fd, WLAN_PARK, 0);
+        close(park_fd);
     }
+    if haptic_fd >= 0 {
+        close(haptic_fd);
+    }
+    drop(glass);
     if stats_on && frames > 0 {
         out_line("gbc: stats frames ", frames, " emu_avg_us ", st_emu / frames, "");
         out_line(" emu_max_us ", st_emu_max / CYCLES_PER_US, " ovh_avg_us ", st_ovh / frames, "");
