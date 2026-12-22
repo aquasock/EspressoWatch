@@ -423,3 +423,39 @@ None.
 - User Test: N/A
 
 ---
+
+## 13 COMMIT Unreleased 2026-12-22T10:58:59-07:00
+
+#### Coming From:
+
+Unreleased 3f990a9
+
+#### Purpose:
+
+Add POSIX command substitution to `/bin/sh` as step one of the approved Linux-style architecture plan.
+
+#### Outcome:
+
+`userland/apps/src/bin/sh.rs` now expands `$(cmd)` by running `sh -c cmd` with its stdout on a pipe, reading the output to end of file and then reaping the child; nested substitutions work, quotes inside a substitution are tracked separately from the surrounding ones, trailing newlines are dropped and remaining newlines become spaces, arithmetic `$((...))` is left literal, and `;`, `&&` and `||` inside a substitution are no longer split by the command chainer. An assignment's value is never word-split and its exit status is that of its last substitution, so `while x=$(cmd); do` stops when the command fails, and assignment values now get POSIX quote removal so `x=a"b c"d` sets `ab cd`; variables hold up to `PATH_MAX` (128) bytes instead of 48 and child shells read the whole `/run/sh.env` table instead of its first 512 bytes. The pure parsing lives in the new `userland/apps/src/sh_subst.rs`, compiled on the host by `tools/tests/sh_subst_host/main.rs` and `tools/tests/sh_subst_tests.py` with five cases. The first build hung on `echo $(echo hello)`: the parent shell (pid 13) sat blocked on the pipe while its `sh -c` child (pid 14) was a Zombie still holding the write end, because the kernel released fd tables only at reap; at the operator's choice of the kernel fix over a temp-file workaround, `kernel/src/scheduler/process.rs` gained `close_files_at_exit`, called from `sys_exit` in `kernel/src/syscall/handler.rs` and from `terminate_current_on_fault` after the process is marked Zombie and before the parent is woken, as POSIX `_exit` and Linux's `exit_files` do, recorded as reference API-026. The second build then showed `p=/dir/$(cmd)` with a spaced result running as a command because only a substitution directly after `NAME=` was treated as an assignment; `is_assign_word` and `unquote_value` fixed that. The final release build passed with `sh` at 18,757 bytes of text and 12,256 bytes of bss, the host suite passed 723 of 723 tests, and image `/tmp/eswatch_subst3.img` (2,875,392 bytes, sha256 `89fd17f8422e380bbd34393fa570e98dfc3de2086434f9de10ba1df6aff84541`) was flashed at `0x20000` with the hash verified. On the serial console nesting, a quoted `)`, variables reaching the child, a pipe inside a substitution, `for f in $(ls ...)`, a script loop on `while r=$(test ...)`, `echo hi | cat` and a 122-character ROM path through `p=/mnt/sd/media/gbc/retail/$(ls ... | grep Beauty)` all behaved correctly, and six SSH pty sessions in a row ran against the pool of four ptys; an SSH reconnect made immediately after a session closes is refused because the single SSH listening socket is re-armed only once the old connection has fully closed, which predates this change, and `rnsh`, still unverified on this board, was not tested. The operator ran the test commands over SSH and reported `looks good`. README's shell, job-control and test-count text was updated and reference record API-026 added. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry thirteen of the rolled-over active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Step two of the architecture plan is next: add `files --pick DIR`, which prints the chosen path on stdout and exits 1 on Quit, a `/bin/gbc-menu` script that loops `rom=$(files --pick "$start")` and `gbc "$rom"` starting at `/mnt/sd/media`, and wire the Launcher's GBC icon to run it; the ROMs sit in `retail`, `homebrew` and `diagnostic` subfolders, and the shell's `while` loop is capped at 256 iterations. The previously carried emulator performance, memory-setting, soak, README and `/run/systemd/units.state.tmp` items remain open.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/scheduler/process.rs
+- kernel/src/syscall/handler.rs
+- tools/tests/sh_subst_host/main.rs
+- tools/tests/sh_subst_tests.py
+- userland/apps/src/bin/sh.rs
+- userland/apps/src/sh_subst.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

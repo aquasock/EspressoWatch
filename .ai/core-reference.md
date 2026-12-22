@@ -148,6 +148,7 @@ rules:
 | What may the other core do while this one uses flash or flushes the caches | `API-023`, `API-019` |
 | Why not stop the other core with park_core | `API-023` |
 | When may an exited task's stack be freed on two cores | `API-024` |
+| Why did reading a child's output to EOF before waitpid hang | `API-026` |
 | Why does the whole board freeze during a bulk SSH transfer | `API-003`, `API-001` |
 | How does a frozen board recover without a human pressing reset | `API-004`, `API-001` |
 | Why does a lock report itself re-entered after an interrupt | `API-005`, `API-001`, `API-003` |
@@ -334,6 +335,7 @@ API-022: "The panel console is event-driven rather than tick-polled: SessionChan
 API-023: "No core may fetch or load through the caches during an SPI1 flash operation or a cache flush; on two cores the other one must first confirm it is spinning in internal RAM, because stopping it with the RTC stall bits (park_core) still ended in an IllegalInstruction at a correct instruction; quiesce::with_other_core_held does this, and a core waiting for a kernel lock answers it by polling"
 API-024: "preempt_switch runs on the outgoing task's stack until rfe, after the scheduler lock is released, so on two cores a task being switched away from must not be dispatched or have its stack freed by the other core until its own core has next entered the scheduler; Scheduler::leaving records it"
 API-025: "esp-hal 0.23.1's blocking I2C read and write wait forever for FIFO flags or bytes, so a slave that acknowledges its address and then supplies nothing hangs the caller with interrupts masked; the kernel vendors esp-hal at vendor/esp-hal with those waits bounded at 10 ms and peripheral reset on expiry"
+API-026: "POSIX _exit closes every file descriptor of the exiting process before the parent can collect its status, and Linux does it in do_exit through exit_files before exit_notify, so a parent may read a child's pipe to EOF and only then wait; this kernel closed fds only at reap, which deadlocked that pattern until fds moved to exit"
 ```
 
 ---
@@ -1750,6 +1752,21 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "Cargo.toml: [patch.crates-io] esp-hal path"
     - "Measurement on the watch 2026-12-16 (core-log entry 58): rapid A taps with 20 ms touch polling reset the board as RTC Watchdog Reset"
   verification: "Observed on the watch 2026-12-16: after the touch task began polling every 20 ms while pressed, rapid A taps froze the board and the subsequent boot reported Boot reset reason: RTC Watchdog Reset; with the vendored bounded waits flashed, the operator repeated rapid A taps and reported `pass. works good`."
+
+- record_id: API-026
+  kind: EXTERNAL
+  topic_id: API
+  title: "A process's file descriptors close at exit, before the parent reaps it"
+  status: VERIFIED
+  verified_date: 2026-12-22
+  statement: "POSIX.1-2017 _exit() specifies that all of the file descriptors, directory streams, conversion descriptors and message catalog descriptors open in the calling process are closed as part of process termination, which precedes the parent obtaining the status through wait. Linux implements this in kernel/exit.c do_exit(), which calls exit_files() before exit_notify() signals the parent. A pipe reader therefore sees end of file once every writer has exited, whether or not those writers have been reaped, and the popen and command-substitution pattern of reading a child's output to EOF before calling waitpid is safe."
+  consequence: "This kernel released a process's fd table only in release_resources at reap, so an exited child kept its copy of a pipe's write end until its parent called waitpid; a parent reading that pipe to EOF first never saw EOF, and the shell's $(...) deadlocked with the child sitting Zombie. Shell pipelines had escaped it only because run_stages reaps the stages in order. scheduler::process::close_files_at_exit now calls vfs::cleanup_process_fds from both exit paths, sys_exit and terminate_current_on_fault, after the process is marked Zombie and before the parent is woken; the image slot, heap and frame-sender slot still wait for the reap because the zombie's task is still on its stack, and the reap-time cleanup_process_fds finds the table gone and returns."
+  sources:
+    - "POSIX.1-2017 (IEEE Std 1003.1-2017), System Interfaces, _Exit/_exit: consequences of process termination"
+    - "Linux kernel/exit.c: do_exit, exit_files, exit_notify"
+    - "kernel/src/scheduler/process.rs: close_files_at_exit, terminate_current_on_fault, release_resources; kernel/src/syscall/handler.rs: sys_exit; kernel/src/vfs/mod.rs: cleanup_process_fds"
+    - "Measurement on this watch 2026-12-22 (core-log entry 13 in the rolled-over log)"
+  verification: "Reproduced and cured on this watch 2026-12-22 (core-log entry 13 in the rolled-over log): with fds closed at reap, `echo $(echo hello)` on the serial console hung with the parent shell (pid 13) blocked on the pipe and its `sh -c` child (pid 14) in State Zombie per /proc/14/status; with fds closed at exit the same command printed `hello`, `echo hi | cat` still reached end of file, and six SSH sessions with a pty in a row all ran against a pool of four ptys."
 
 - record_id: DEV-007
   kind: DEVICE

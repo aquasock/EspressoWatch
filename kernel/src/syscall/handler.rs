@@ -287,7 +287,7 @@ fn sys_exit(args: &[usize]) -> isize {
     let current_tid = crate::scheduler::current();
     crate::scheduler::mark_zombie(code);
 
-    let parent_to_wake = {
+    let (exiting_pid, parent_to_wake) = {
         let mut pt = crate::scheduler::process::PROCESS_TABLE.lock();
         let current_pid = pt.pid_of_tid(current_tid);
 
@@ -299,11 +299,17 @@ fn sys_exit(args: &[usize]) -> isize {
             }
             None => None,
         };
-        parent_pid
-            .and_then(|p| pt.table.get(&p))
-            .map(|p| p.main_task)
+        (
+            current_pid,
+            parent_pid
+                .and_then(|p| pt.table.get(&p))
+                .map(|p| p.main_task),
+        )
     };
 
+    if let Some(pid) = exiting_pid {
+        crate::scheduler::process::close_files_at_exit(pid);
+    }
     if let Some(parent_tid) = parent_to_wake {
         crate::scheduler::unblock_task(parent_tid);
     }

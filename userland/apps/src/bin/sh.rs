@@ -8,6 +8,9 @@ use libc::{
     PATH_MAX, WNOHANG,
 };
 
+#[path = "../sh_subst.rs"]
+mod sh_subst;
+
 const MAX_ARGV: usize = 20;
 const LINE: usize = 256;
 const MAX_STAGES: usize = 8;
@@ -15,7 +18,9 @@ const SCRIPT_MAX: usize = 2048;
 const HISTORY_MAX: usize = 12;
 const ENV_MAX: usize = 16;
 const KEY_MAX: usize = 20;
-const VAL_MAX: usize = 48;
+/// A value holds a whole path, so a variable set from `$(files --pick ...)`
+/// keeps the full file name.
+const VAL_MAX: usize = PATH_MAX;
 
 static mut USER_BUF: [u8; 32] = [0; 32];
 static mut USER_LEN: usize = 0;
@@ -31,6 +36,12 @@ static mut LAST_STATUS: i32 = 0;
 static mut SCRIPT_BUF: [u8; SCRIPT_MAX] = [0; SCRIPT_MAX];
 static mut DIR_BUF: [u8; 3584] = [0; 3584];
 static mut EXP_BUF: [u8; LINE + 64] = [0; LINE + 64];
+/// `$(...)`: the NUL-terminated command handed to `sh -c`, the captured
+/// output, and the exit status of the last substitution on the current line.
+static mut SUBST_CMD: [u8; LINE + 1] = [0; LINE + 1];
+static mut SUBST_OUT: [u8; LINE] = [0; LINE];
+static mut SUBST_STATUS: i32 = 0;
+static mut SUBST_RAN: bool = false;
 
 static mut HISTORY_BUF: [[u8; LINE]; HISTORY_MAX] = [[0; LINE]; HISTORY_MAX];
 static mut HISTORY_LENS: [usize; HISTORY_MAX] = [0; HISTORY_MAX];
@@ -339,18 +350,27 @@ fn init_env() {
         }
     }
 
-    let mut ebuf = [0u8; 512];
+    // The whole table (16 entries of up to 20 + 128 bytes) is larger than a
+    // stack buffer should be; DIR_BUF is free at start-up.
+    let ebuf = unsafe { &mut *core::ptr::addr_of_mut!(DIR_BUF) };
     let fd = open("/run/sh.env", O_RDONLY);
     if fd >= 0 {
-        let n = read(fd as i32, &mut ebuf);
+        let mut n = 0usize;
+        while n < ebuf.len() {
+            let r = read(fd as i32, &mut ebuf[n..]);
+            if r <= 0 {
+                break;
+            }
+            n += r as usize;
+        }
         close(fd as i32);
         if n > 0 {
-            parse_env_blob(&ebuf[..n as usize], false);
+            parse_env_blob(&ebuf[..n], false);
         }
     } else {
         let pfd = open("/etc/profile", O_RDONLY);
         if pfd >= 0 {
-            let n = read(pfd as i32, &mut ebuf);
+            let n = read(pfd as i32, &mut ebuf[..]);
             close(pfd as i32);
             if n > 0 {
                 parse_env_blob(&ebuf[..n as usize], true);
@@ -698,14 +718,91 @@ fn run_script(path: &str) -> i32 {
     get_status()
 }
 
+/// Runs `cmd` as `sh -c cmd` with its stdout on a pipe and collects the output
+/// into `SUBST_OUT`, returning the byte count; output past the buffer is read
+/// and dropped so the child never blocks on a full pipe. The child inherits
+/// stdin and stderr and reads the variables from `/run/sh.env`, which is
+/// synced first so a loop variable set in this shell is current. The child's
+/// exit status is kept for an assignment-only line.
+#[inline(never)]
+fn run_capture(cmd: &[u8]) -> usize {
+    sync_env_file();
+    let cbuf = unsafe { &mut *core::ptr::addr_of_mut!(SUBST_CMD) };
+    let out = unsafe { &mut *core::ptr::addr_of_mut!(SUBST_OUT) };
+    let n = bcopy(&mut cbuf[..LINE], 0, cmd);
+    cbuf[n] = 0;
+    unsafe {
+        SUBST_RAN = true;
+        SUBST_STATUS = 127;
+    }
+    let mut pp = [0i32; 2];
+    if pipe(&mut pp) < 0 {
+        putln(b"sh: pipe error");
+        return 0;
+    }
+    let saved_out = dup2(1, 14) as i32;
+    let _ = dup2(pp[1], 1);
+    let argv = [b"sh\0".as_ptr(), b"-c\0".as_ptr(), cbuf.as_ptr(), core::ptr::null()];
+    let pid = spawn("/bin/sh", argv.as_ptr());
+    let _ = dup2(saved_out, 1);
+    close(saved_out);
+    close(pp[1]);
+
+    let mut got = 0usize;
+    let mut sink = [0u8; 32];
+    loop {
+        let r = if got < out.len() {
+            read(pp[0], &mut out[got..])
+        } else {
+            read(pp[0], &mut sink)
+        };
+        if r <= 0 {
+            break;
+        }
+        if got < out.len() {
+            got += r as usize;
+        }
+    }
+    close(pp[0]);
+    if pid >= 0 {
+        let mut status = 0i32;
+        let _ = waitpid(pid as i32, &mut status, 0);
+        unsafe {
+            SUBST_STATUS = status;
+        }
+    }
+    got
+}
+
 fn expand_segment(src: &[u8], out: &mut [u8; LINE + 1]) -> usize {
     let exp = unsafe { &mut *core::ptr::addr_of_mut!(EXP_BUF) };
     let mut r = 0usize;
     let mut w = 0usize;
     let mut quote: u8 = 0;
+    let mut word_start = 0usize;
 
     while r < src.len() && w < LINE {
         let c = src[r];
+        if quote != b'\'' && sh_subst::is_subst_start(src, r) {
+            if let Some(end) = sh_subst::subst_end(src, r) {
+                let assign = quote == 0 && sh_subst::is_assign_word(sub(exp, word_start, w));
+                let out = unsafe { &mut *core::ptr::addr_of_mut!(SUBST_OUT) };
+                let got = run_capture(sub(src, r + 2, end));
+                let n = sh_subst::clean_output(out, got, assign || quote == b'"');
+                if assign {
+                    w += bcopy(&mut exp[..LINE], w, b"\"");
+                }
+                w += bcopy(&mut exp[..LINE], w, sub(out, 0, n));
+                if assign {
+                    w += bcopy(&mut exp[..LINE], w, b"\"");
+                }
+                r = end + 1;
+                continue;
+            }
+        }
+        if quote == 0 && (c == b' ' || c == b'\t' || c == b';' || c == b'|' || c == b'&') {
+            word_start = w + 1;
+        }
         if quote == b'\'' {
             if c == b'\'' {
                 quote = 0;
@@ -774,28 +871,18 @@ fn expand_segment(src: &[u8], out: &mut [u8; LINE + 1]) -> usize {
     n
 }
 
-fn is_assignment_only(seg: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (key, val, quoted) = split_kv(seg)?;
-    if key[0] >= b'0' && key[0] <= b'9' {
+/// `seg` as `NAME=value` with the value's quotes removed into `vbuf`, or
+/// `None` when it is not a bare assignment.
+fn is_assignment_only<'a>(seg: &'a [u8], vbuf: &'a mut [u8]) -> Option<(&'a [u8], &'a [u8])> {
+    if !sh_subst::is_assign_word(seg) {
         return None;
     }
-    let mut k = 0usize;
-    while k < key.len() {
-        if !is_var_char(key[k]) {
-            return None;
-        }
-        k += 1;
+    let mut eq = 0usize;
+    while seg[eq] != b'=' {
+        eq += 1;
     }
-    if !quoted {
-        let mut j = 0usize;
-        while j < val.len() {
-            if val[j] == b' ' {
-                return None;
-            }
-            j += 1;
-        }
-    }
-    Some((key, val))
+    let n = sh_subst::unquote_value(sub(seg, eq + 1, seg.len()), vbuf)?;
+    Some((sub(seg, 0, eq), sub(vbuf, 0, n)))
 }
 
 fn builtin_export(rest: &[u8]) {
@@ -843,6 +930,9 @@ fn exec_line(raw_buf: &[u8], s: usize, e: usize) -> bool {
         return true;
     }
     let mut exp_line = [0u8; LINE + 1];
+    unsafe {
+        SUBST_RAN = false;
+    }
     let elen = expand_segment(sub(raw_buf, s, e), &mut exp_line);
     let (mut s, e) = trim(&exp_line, 0, elen);
     while sub(&exp_line, s, e).starts_with(b"sudo ") {
@@ -922,10 +1012,13 @@ fn exec_line(raw_buf: &[u8], s: usize, e: usize) -> bool {
             }
             return true;
         }
-        if let Some((k, v)) = is_assignment_only(slice) {
+        let mut vbuf = [0u8; VAL_MAX];
+        if let Some((k, v)) = is_assignment_only(slice, &mut vbuf) {
             env_set(k, v);
             sync_env_file();
-            set_status(0);
+            // POSIX: an assignment's status is that of its last command
+            // substitution, so `while x=$(cmd); do` stops when cmd fails.
+            set_status(if unsafe { SUBST_RAN } { unsafe { SUBST_STATUS } } else { 0 });
             return true;
         }
     }
@@ -1139,7 +1232,14 @@ fn run_line(buf: &mut [u8], s: usize, e: usize) -> bool {
             Some((e, 0usize, ChainOp::Always))
         } else {
             let c = buf[i];
-            if quote != 0 {
+            if quote != b'\'' && sh_subst::is_subst_start(&buf[..e], i) {
+                // `;`, `&&` and `||` inside `$(...)` belong to the inner
+                // command, so the whole substitution is stepped over.
+                if let Some(end) = sh_subst::subst_end(&buf[..e], i) {
+                    i = end;
+                }
+                None
+            } else if quote != 0 {
                 if c == quote {
                     quote = 0;
                 }
@@ -2079,7 +2179,7 @@ fn run_stages(buf: &mut [u8], stages: &[(usize, usize)], is_bg: bool) {
 
 fn print_help() {
     putln(b"EspressoOS /bin/sh builtins: help clear cd export unset umask source history if for while exit");
-    putln(b"Operators: ; && || & | < > >> 2> 2>&1 $VAR ${VAR} $? $$  (run 'ls /bin' for all commands)");
+    putln(b"Operators: ; && || & | < > >> 2> 2>&1 $VAR ${VAR} $(cmd) $? $$  (run 'ls /bin' for all commands)");
 }
 
 fn resolve_path<'a>(cmd: &str, out_buf: &'a mut [u8]) -> &'a str {

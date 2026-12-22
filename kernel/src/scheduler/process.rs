@@ -577,10 +577,26 @@ pub fn take_stopped_child_matching(parent: Pid, target_pid: Pid) -> Option<(Pid,
     Some((child, sig))
 }
 
+/// Closes an exiting process's file descriptors as it becomes a zombie, the way
+/// Linux's `exit_files` runs in `do_exit` before the parent is notified, instead
+/// of leaving them open until the parent reaps it.
+///
+/// Waiting for the reap deadlocks the `popen` pattern: a parent reading a
+/// child's output to EOF before calling `waitpid` never sees EOF, because the
+/// exited child still holds the pipe's write end until that `waitpid`. The
+/// shell's `$(...)` hit exactly this. Only the fd table is released here; the
+/// image slot, heap and frame-sender slot stay until reap because the zombie's
+/// task is still running on its stack. `release_resources` still calls
+/// `cleanup_process_fds`, which finds the table gone and returns, so paths
+/// that end a process without passing through here keep the old behaviour.
+pub fn close_files_at_exit(pid: Pid) {
+    crate::vfs::cleanup_process_fds(pid);
+}
+
 pub fn terminate_current_on_fault(code: i32) {
     let current_tid = super::current();
     super::mark_zombie(code);
-    let parent_to_wake = {
+    let (exiting_pid, parent_to_wake) = {
         let mut pt = PROCESS_TABLE.lock();
         let current_pid = pt.pid_of_tid(current_tid);
         let parent_pid = match current_pid.and_then(|pid| pt.table.get_mut(&pid)) {
@@ -591,10 +607,16 @@ pub fn terminate_current_on_fault(code: i32) {
             }
             None => None,
         };
-        parent_pid
-            .and_then(|p| pt.table.get(&p))
-            .map(|p| p.main_task)
+        (
+            current_pid,
+            parent_pid
+                .and_then(|p| pt.table.get(&p))
+                .map(|p| p.main_task),
+        )
     };
+    if let Some(pid) = exiting_pid {
+        close_files_at_exit(pid);
+    }
     if let Some(parent_tid) = parent_to_wake {
         super::unblock_task(parent_tid);
     }
