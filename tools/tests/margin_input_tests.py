@@ -64,20 +64,11 @@ class TestMarginInput(unittest.TestCase):
     def test_slide(self):
         self.run_case("slide")
 
-    def test_emu_hidden(self):
-        self.run_case("emu_hidden")
+    def test_hold_slot(self):
+        self.run_case("hold_slot")
 
-    def test_app_controls(self):
-        self.run_case("app_controls")
-
-    def test_emu_controls(self):
-        self.run_case("emu_controls")
-
-    def test_emu_volume(self):
-        self.run_case("emu_volume")
-
-    def test_emu_hold(self):
-        self.run_case("emu_hold")
+    def test_gbc_faces(self):
+        self.run_case("gbc_faces")
 
     def test_layout_slots(self):
         self.run_case("layout_slots")

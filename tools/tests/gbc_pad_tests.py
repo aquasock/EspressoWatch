@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Host checks for the Game Boy on-glass control geometry and pixel colours.
 
-Compiles the kernel's own `kernel/src/drivers/gamepad_geom.rs` and font tables
+Compiles `userland/apps/src/gamepad_geom.rs` with the kernel's font tables
 with the host `rustc` and checks the drawn bounds, colours and hit regions.
 Needs a host rustc; skipped without one.
 """

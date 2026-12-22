@@ -9,7 +9,7 @@ pub mod font_box;
 pub mod font_symbol;
 #[path = "../../../kernel/src/drivers/font.rs"]
 pub mod font;
-#[path = "../../../kernel/src/drivers/gamepad_geom.rs"]
+#[path = "../../../userland/apps/src/gamepad_geom.rs"]
 pub mod gamepad_geom;
 #[path = "../../../kernel/src/drivers/touch_report.rs"]
 pub mod touch_report;

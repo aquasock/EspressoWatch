@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generates userland/apps/src/gbc_pad_image.rs, the Game Boy control cluster
-that gbc blits onto the lower glass, from the kernel's gamepad_geom::pixel.
+that gbc blits onto the lower glass, from userland/apps/src/gamepad_geom.rs.
 
 Builds tools/tests/gbc_pad_host with the host rustc and runs its `emit` case.
 `--check` exits 1 if the committed file differs from a fresh generation.

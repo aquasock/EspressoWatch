@@ -28,11 +28,11 @@
 //! held at a time.
 //!
 //! A graphics owner (`GLASS_GRAPHICS`) describes its own margins with
-//! `GLASS_SET_LAYOUT` and reads its input from `/dev/input/event0`; the kernel
-//! draws the layout of whoever owns the glass and repaints it on every change
-//! of hands. It does not park the network. The other kinds (home, app,
-//! emulator) exist only so the old mode ioctls keep their fixed margins and
-//! parking until those callers are ported.
+//! `GLASS_SET_LAYOUT`, reads its input from `/dev/input/event0` and may draw
+//! anywhere on the panel with `GLASS_BLIT`; the kernel draws the layout of
+//! whoever owns the glass and repaints it on every change of hands. Owning the
+//! glass does not park the network: that is a separate request
+//! (`WLAN_PARK` on `/dev/wlan0`).
 
 use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU8, Ordering};
 
@@ -42,9 +42,6 @@ use crate::prelude::*;
 use crate::session;
 
 pub const KIND_NONE: u8 = 0;
-pub const KIND_HOME: u8 = 1;
-pub const KIND_APP: u8 = 2;
-pub const KIND_EMU: u8 = 3;
 /// A graphics owner with its own layout and event input.
 pub const KIND_GFX: u8 = 4;
 
@@ -59,7 +56,7 @@ pub const MODE_FROZEN: u8 = 2;
 pub const GLASS_SETCTTY: u32 = 0x4B01;
 
 /// `KDSETMODE` for the glass: 1 asks for graphics as a layout-and-events owner,
-/// 0 gives it up. Same ownership rules as the old mode ioctls.
+/// 0 gives it up.
 pub const GLASS_GRAPHICS: u32 = 0x4B02;
 
 /// Sets the caller's margin layout, a `margins_geom::Layout` (156 bytes). May be
@@ -195,11 +192,12 @@ fn seat_fg() -> u32 {
         .unwrap_or(0)
 }
 
-/// Asks for graphics for the calling process with the old mode's `kind`.
+/// Asks for graphics for the calling process.
 ///
 /// A seat0 process must be in the foreground group, as a background job may not
 /// take a terminal; a root process from another session takes the glass.
-pub fn request(kind: u8) -> KResult<()> {
+fn request() -> KResult<()> {
+    let kind = KIND_GFX;
     let pid = crate::scheduler::process::get_current_pid().ok_or(KError::PermissionDenied)?;
     let (pgid, sid, _) =
         crate::scheduler::process::glass_info(pid).ok_or(KError::NotFound)?;
@@ -396,29 +394,19 @@ pub fn reconcile() {
     if !same_owner {
         crate::drivers::touch::clear_pending_buttons();
         crate::drivers::input::clear();
-        crate::drivers::wifi::reset_emu_requests();
     }
     match next.mode {
         MODE_TEXT => {
             let _ = crate::drivers::margins::paint();
             crate::drivers::panelterm::request_redraw();
         }
-        MODE_GRAPHICS if next.kind == KIND_EMU => {
-            let _ = crate::drivers::margins::hide_for_emu();
-            crate::drivers::margins::reset_emu_left();
-            let _ = crate::drivers::margins::paint_emu_right();
-            let _ = crate::drivers::gamepad::paint();
-        }
         // Only the changed slots on a same-owner layout change, so the owner's
         // own drawing next to an unchanged slot is left alone.
         MODE_GRAPHICS if gfx && same_owner => {
             let _ = crate::drivers::margins::paint_layout_changed(&prev_layout, &layout);
         }
-        MODE_GRAPHICS if gfx => {
-            let _ = crate::drivers::margins::paint_layout(&layout);
-        }
         MODE_GRAPHICS => {
-            let _ = crate::drivers::margins::paint_app();
+            let _ = crate::drivers::margins::paint_layout(&layout);
         }
         // Frozen keeps the last frame and margins exactly as they are.
         _ => {}
@@ -427,9 +415,6 @@ pub fn reconcile() {
 
 fn kind_name(k: u8) -> &'static str {
     match k {
-        KIND_HOME => "home",
-        KIND_APP => "app",
-        KIND_EMU => "emu",
         KIND_GFX => "gfx",
         _ => "-",
     }
@@ -544,7 +529,7 @@ impl crate::vfs::devfs::Device for GlassDevice {
             GLASS_SETCTTY => setctty().map(|_| 0),
             GLASS_GRAPHICS => {
                 if arg != 0 {
-                    request(KIND_GFX)?;
+                    request()?;
                 } else {
                     release_current()?;
                 }

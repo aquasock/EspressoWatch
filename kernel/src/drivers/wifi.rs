@@ -136,39 +136,16 @@ pub fn request_disconnect() {
     WIFI_CMD_QUEUE.lock().push(WifiCmd::Disconnect);
 }
 
-/// Cooperative stop request from Pusher A, consumed by the emulator through
-/// `WLAN_EMU_STOP` so it can save and exit cleanly instead of being killed.
-static EMU_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
-/// Pending emulator save-state action from the margin LOAD/SAVE button:
-/// 0 none, 1 load, 2 save. Consumed by the emulator via `WLAN_EMU_STATE`.
-static EMU_STATE_CMD: AtomicU8 = AtomicU8::new(0);
-pub const EMU_STATE_LOAD: u8 = 1;
-pub const EMU_STATE_SAVE: u8 = 2;
-
-// The screen modes below are shims over `glass`, which decides who owns the
-// glass from seat0's foreground process group. They keep the old names so the
-// net loop, GNSS, status strip, touch and power key read the same answers
-// until parking and input become requests of their own.
-
-/// True while the glass owner parks the network side: an app or the emulator.
-pub fn emu_mode() -> bool {
-    matches!(
-        crate::drivers::glass::kind(),
-        crate::drivers::glass::KIND_APP | crate::drivers::glass::KIND_EMU
-    )
-}
-
 /// Processes holding a `WLAN_PARK` request; 0 is a free entry.
 static PARK_HOLDERS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
-/// True while the network side is parked: a live process holds `WLAN_PARK`,
-/// or an old-mode app or emulator owns the glass.
+/// True while a live process holds `WLAN_PARK`: the net loop, GNSS and the
+/// status strip stand down until it is released.
 pub fn parked() -> bool {
-    emu_mode()
-        || PARK_HOLDERS.iter().any(|h| {
-            let pid = h.load(Ordering::Acquire);
-            pid != 0 && !crate::scheduler::process::has_exited(pid)
-        })
+    PARK_HOLDERS.iter().any(|h| {
+        let pid = h.load(Ordering::Acquire);
+        pid != 0 && !crate::scheduler::process::has_exited(pid)
+    })
 }
 
 fn park(hold: bool) -> KResult<()> {
@@ -204,104 +181,6 @@ pub fn park_process_exit(pid: u32) {
     }
 }
 
-/// True while a launcher app (not the emulator) owns the glass.
-pub fn app_mode() -> bool {
-    crate::drivers::glass::kind() == crate::drivers::glass::KIND_APP
-}
-
-/// True while the home launcher owns the glass.
-pub fn home_mode() -> bool {
-    crate::drivers::glass::kind() == crate::drivers::glass::KIND_HOME
-}
-
-/// True while margin buttons and taps go to a graphics program rather than the
-/// console: a home, app or layout owner, or a frozen glass, where they are
-/// dropped.
-pub fn launcher_owns_glass() -> bool {
-    matches!(
-        crate::drivers::glass::kind(),
-        crate::drivers::glass::KIND_HOME
-            | crate::drivers::glass::KIND_APP
-            | crate::drivers::glass::KIND_GFX
-    ) || crate::drivers::glass::mode() == crate::drivers::glass::MODE_FROZEN
-}
-
-/// True when the calling process is the home or app owner of the glass.
-pub fn app_owned_by_current() -> bool {
-    match crate::scheduler::process::get_current_pid() {
-        Some(pid) => {
-            matches!(
-                crate::drivers::glass::kind(),
-                crate::drivers::glass::KIND_HOME | crate::drivers::glass::KIND_APP
-            ) && crate::drivers::glass::owner() == pid
-        }
-        None => false,
-    }
-}
-
-/// Pid of the emulator that owns the glass, or 0.
-pub fn emu_owner() -> u32 {
-    if crate::drivers::glass::kind() == crate::drivers::glass::KIND_EMU {
-        crate::drivers::glass::owner()
-    } else {
-        0
-    }
-}
-
-/// Asks the emulator owning emulator mode to stop cleanly (Pusher A).
-pub fn request_emu_stop() {
-    EMU_STOP_REQUESTED.store(true, Ordering::Release);
-}
-
-/// Returns true once after a stop was requested, clearing the request.
-pub fn take_emu_stop() -> bool {
-    EMU_STOP_REQUESTED.swap(false, Ordering::AcqRel)
-}
-
-/// Queues a save-state action for the emulator: 1 load, 2 save.
-pub fn request_emu_state(cmd: u8) {
-    EMU_STATE_CMD.store(cmd, Ordering::Release);
-}
-
-/// Returns the pending save-state action once, clearing it; 0 when none.
-pub fn take_emu_state() -> u8 {
-    EMU_STATE_CMD.swap(0, Ordering::AcqRel)
-}
-
-/// Drops stale stop and save-state requests when the glass changes hands, so a
-/// press meant for one owner never reaches the next.
-pub fn reset_emu_requests() {
-    EMU_STOP_REQUESTED.store(false, Ordering::Release);
-    EMU_STATE_CMD.store(0, Ordering::Release);
-}
-
-/// Old emulator mode: graphics with the gamepad chrome, network parked.
-pub fn enter_emu_mode() -> KResult<()> {
-    crate::drivers::glass::request(crate::drivers::glass::KIND_EMU)
-}
-
-/// Old app mode: graphics with the app margins, network parked.
-pub fn enter_app_mode() -> KResult<()> {
-    crate::drivers::glass::request(crate::drivers::glass::KIND_APP)
-}
-
-/// Old home mode: graphics with the app margins, network left running.
-pub fn enter_home_mode() -> KResult<()> {
-    crate::drivers::glass::request(crate::drivers::glass::KIND_HOME)
-}
-
-pub fn leave_home_mode() -> KResult<()> {
-    crate::drivers::glass::release_current()
-}
-
-pub fn leave_app_mode() -> KResult<()> {
-    crate::drivers::glass::release_current()
-}
-
-pub fn leave_emu_mode() -> KResult<()> {
-    crate::drivers::glass::release_current()
-}
-
 pub fn current_ip() -> Option<[u8; 4]> {
     *CURRENT_IP.lock()
 }
@@ -322,15 +201,8 @@ pub const WLAN_SCAN: u32 = 3;
 /// Clears the credentials saved in NVS so the next boot falls back to the
 /// compiled defaults. Root-only, like connect and disconnect.
 pub const WLAN_FORGET: u32 = 4;
-/// Suspends Wi-Fi, the network stack and Reticulum for an emulator; BLE stays
-/// up. `arg` 1 enters, 0 leaves. Root only.
-pub const WLAN_EMU_MODE: u32 = 5;
-/// Cooperative stop request set by Pusher A; reading it returns 1 once when
-/// the emulator should exit, 0 otherwise. Root only.
-pub const WLAN_EMU_STOP: u32 = 6;
-/// Pending save-state action from the emulator LOAD/SAVE button: reading it
-/// returns 0 for none, 1 for load, 2 for save, once. Root only.
-pub const WLAN_EMU_STATE: u32 = 7;
+// 5, 6 and 7 were the emulator mode, stop and save-state requests, replaced
+// by glass ownership, KEY_POWER on /dev/input/event0 and WLAN_PARK.
 /// Parks Wi-Fi, the network stack, Reticulum, GNSS and the status strip for
 /// the calling process: `arg` 1 holds the request, 0 releases it, and it is
 /// released when the process exits. BLE stays up. Root only, because it cuts
@@ -420,35 +292,12 @@ impl crate::vfs::devfs::Device for WlanDevice {
                 crate::drivers::wifi_store::clear()?;
                 Ok(0)
             }
-            WLAN_EMU_MODE => {
-                if crate::scheduler::process::caller_creds().0 != 0 {
-                    return Err(KError::PermissionDenied);
-                }
-                if arg != 0 {
-                    enter_emu_mode()?;
-                } else {
-                    leave_emu_mode()?;
-                }
-                Ok(0)
-            }
             WLAN_PARK => {
                 if crate::scheduler::process::caller_creds().0 != 0 {
                     return Err(KError::PermissionDenied);
                 }
                 park(arg != 0)?;
                 Ok(0)
-            }
-            WLAN_EMU_STOP => {
-                if crate::scheduler::process::caller_creds().0 != 0 {
-                    return Err(KError::PermissionDenied);
-                }
-                Ok(take_emu_stop() as usize)
-            }
-            WLAN_EMU_STATE => {
-                if crate::scheduler::process::caller_creds().0 != 0 {
-                    return Err(KError::PermissionDenied);
-                }
-                Ok(take_emu_state() as usize)
             }
             _ => Err(KError::InvalidArgument),
         }
@@ -1088,14 +937,14 @@ pub fn net_task(_arg: usize) {
     let mut next_link_check = uptime_ms().saturating_add(1_000);
     let mut next_diag_sample = uptime_ms();
     let mut buf = [0u8; ECHO_CHUNK];
-    let mut emu_suspended = false;
+    let mut parked_now = false;
 
     *NET_SOCKETS.lock() = Some(sockets_set);
 
     loop {
         if parked() {
-            if !emu_suspended {
-                emu_suspended = true;
+            if !parked_now {
+                parked_now = true;
                 associated = false;
                 have_ip = false;
                 let _ = controller.disconnect();
@@ -1106,23 +955,23 @@ pub fn net_task(_arg: usize) {
                 crate::drivers::netinfo::set_ipv4(None);
                 crate::drivers::netinfo::set_routes(&[]);
                 set_status(WifiStatus::Down);
-                println!("[net] emulator mode: Wi-Fi and Reticulum parked");
+                println!("[net] parked: Wi-Fi and Reticulum down");
             }
-            // Only Bluetooth stays alive while the emulator runs.
+            // Only Bluetooth stays alive while parked.
             crate::drivers::ble::poll_advertise();
             crate::drivers::ble_hci::poll();
             scheduler::sleep_ms(NET_IDLE_MS);
             continue;
         }
-        if emu_suspended {
-            emu_suspended = false;
+        if parked_now {
+            parked_now = false;
             associated = false;
             have_ip = false;
             *CURRENT_IP.lock() = None;
             set_status(WifiStatus::Connecting);
             next_link_check = uptime_ms();
             let _ = controller.connect();
-            println!("[net] emulator mode ended: reconnecting Wi-Fi");
+            println!("[net] unparked: reconnecting Wi-Fi");
         }
 
         crate::drivers::netdiag::net_loop_tick();

@@ -175,225 +175,37 @@ fn case_slide() {
     t.release();
 }
 
-fn contains(rect: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
-    let (rx, ry, rw, rh) = rect;
-    x >= rx && x < rx + rw && y >= ry && y < ry + rh
-}
-
-fn case_emu_hidden() {
-    let rects = emu_hidden_rects();
-    assert_eq!(rects.len(), 3);
-    let first_hidden_y = col_slot_y(EMU_HIDDEN_SLOTS_FROM);
-    assert_eq!(first_hidden_y, col_face_y(2).1 + 1);
-    assert_eq!(rects[0], (LEFT_X0, first_hidden_y, LEFT_X1 - LEFT_X0 + 1,
-                         COL_Y1 - first_hidden_y + 1));
-    assert_eq!(rects[1], (RIGHT_X0, first_hidden_y, RIGHT_X1 - RIGHT_X0 + 1,
-                         COL_Y1 - first_hidden_y + 1));
-    assert_eq!(rects[2], (BTN_X0, BTN_Y0, BTN_X1 - BTN_X0 + 1,
-                         BTN_Y1 - BTN_Y0 + 1));
-
-    // Hidden action buttons land inside the blacked rectangles.
-    for (s, want) in [(3, MarginButton::Up), (4, MarginButton::Down)] {
-        let (x, y) = center_col_right(s);
-        assert_eq!(hit_test(x, y), Some(want));
-        assert!(contains(rects[1], x, y), "right slot {s} must be hidden");
-        assert!(hidden_in_emu(want));
-    }
-    for s in 0..BTN_N {
-        let (x, y) = center_bottom(s);
-        let b = hit_test(x, y).unwrap();
-        assert!(contains(rects[2], x, y), "bottom slot {s} must be hidden");
-        assert!(hidden_in_emu(b));
-    }
-    // The buttons that stay visible are outside the hidden rectangles and
-    // still usable.
-    for s in 0..EMU_HIDDEN_SLOTS_FROM {
-        let (g0, g1) = col_face_y(s);
-        for &(x, y) in &[(LEFT_X0, g0), (LEFT_X1, g1), (RIGHT_X0, g0), (RIGHT_X1, g1)] {
-            for r in rects {
-                assert!(!contains(r, x, y), "visible column slot {s} at {x},{y} must not be hidden");
-            }
-        }
-    }
-    for (s, want) in [(1, MarginButton::Left), (2, MarginButton::Right)] {
-        let (x, y) = center_col_right(s);
-        assert_eq!(hit_test(x, y), Some(want));
-        assert!(!hidden_in_emu(want));
-    }
-    for b in [MarginButton::Left, MarginButton::Right, MarginButton::Noop] {
-        assert!(!hidden_in_emu(b), "{b:?} must stay usable");
-    }
-    for b in [MarginButton::Up, MarginButton::Down, MarginButton::Next,
-              MarginButton::Enter, MarginButton::Quit] {
-        assert!(hidden_in_emu(b), "{b:?} must be hidden");
-    }
-}
-
-fn case_app_controls() {
-    // Launcher app mode relabels: right slots 1/2 are PgUp/PgDn and bottom
-    // slot 0 is Up, while the underlying MarginButton identities stay the same
-    // so the touch service can queue them unchanged.
-    assert_eq!(APP_PGUP_SLOT, 1);
-    assert_eq!(APP_PGDN_SLOT, 2);
-    assert_eq!(APP_UP_SLOT, 0);
-    assert_eq!(APP_PGUP_LABEL, "PgUp");
-    assert_eq!(APP_PGDN_LABEL, "PgDn");
-    assert_eq!(APP_UP_LABEL, "Up");
-    let (x, y) = center_col_right(APP_PGUP_SLOT);
-    assert_eq!(hit_test(x, y), Some(MarginButton::Left));
-    let (x, y) = center_col_right(APP_PGDN_SLOT);
-    assert_eq!(hit_test(x, y), Some(MarginButton::Right));
-    let (g0, g1) = btn_face_x(APP_UP_SLOT);
-    assert_eq!(
-        hit_test((g0 + g1) / 2, (BTN_Y0 + BTN_Y1) / 2),
-        Some(MarginButton::Next)
-    );
-    // The rotated four-character labels fit inside the face between the
-    // corner-radius insets at 2x (7x10 cell: rotated thickness is 14 px per
-    // character, face height minus the two 10 px insets is 58 px).
-    for (s, label) in [
-        (APP_PGUP_SLOT, APP_PGUP_LABEL),
-        (APP_PGDN_SLOT, APP_PGDN_LABEL),
-    ] {
-        let (a, b) = col_face_y(s);
-        let inner = (b - a + 1) - 2 * BTN_RADIUS;
-        assert!(
-            label.len() as i32 * 14 <= inner,
-            "slot {s} label {label} does not fit in {inner} px"
-        );
-    }
-    // Bottom Up fits between the horizontal radius insets.
-    let (a, b) = btn_face_x(APP_UP_SLOT);
-    let inner_w = (b - a + 1) - 2 * BTN_RADIUS;
-    assert!(APP_UP_LABEL.len() as i32 * 14 <= inner_w);
-}
-
-fn case_emu_controls() {
-    // The second and third right-column buttons become Select and Start in
-    // emulator mode; gbc.rs duplicates these same face bounds.
-    assert_eq!(EMU_SELECT_SLOT, 1);
-    assert_eq!(EMU_START_SLOT, 2);
-    assert_eq!(RIGHT_X0, 365);
-    assert_eq!(RIGHT_X1, 409);
-    assert_eq!(col_face_y(EMU_SELECT_SLOT), (127, 204));
-    assert_eq!(col_face_y(EMU_START_SLOT), (207, 284));
-
-    for (s, want) in [
-        (EMU_SELECT_SLOT, EmuMarginButton::Select),
-        (EMU_START_SLOT, EmuMarginButton::Start),
-    ] {
-        let (g0, g1) = col_face_y(s);
-        for &(x, y) in &[
-            (RIGHT_X0, g0),
-            (RIGHT_X1, g1),
-            ((RIGHT_X0 + RIGHT_X1) / 2, (g0 + g1) / 2),
-        ] {
-            assert_eq!(emu_right_button(x, y), Some(want), "right slot {s} at {x},{y}");
-        }
-    }
-    // The top, hidden lower slots, gaps and the rest of the glass are not
-    // emulator margin buttons.
-    for s in [0, 3, 4] {
-        let (g0, g1) = col_face_y(s);
-        assert_eq!(emu_right_button(RIGHT_X0, (g0 + g1) / 2), None, "right slot {s}");
-    }
-    let (_, g1) = col_face_y(EMU_SELECT_SLOT);
-    assert_eq!(emu_right_button(RIGHT_X0, g1 + 1), None, "separator after Select");
-    let (g0, _) = col_face_y(EMU_START_SLOT);
-    assert_eq!(emu_right_button(RIGHT_X0, g0 - 1), None, "separator before Start");
-    assert_eq!(emu_right_button((LEFT_X0 + LEFT_X1) / 2, 100), None, "left column");
-    assert_eq!(emu_right_button(200, 100), None, "framebuffer");
-    // The ordinary margin hit test still identifies the slots underneath.
-    let (sx, sy) = center_col_right(EMU_SELECT_SLOT);
-    assert_eq!(hit_test(sx, sy), Some(MarginButton::Left));
-    let (tx, ty) = center_col_right(EMU_START_SLOT);
-    assert_eq!(hit_test(tx, ty), Some(MarginButton::Right));
-}
-
-fn case_emu_volume() {
-    // The third left-column button down becomes the emulator volume control.
-    assert_eq!(EMU_VOLUME_SLOT, 2);
-    assert_eq!(col_face_y(EMU_VOLUME_SLOT), (207, 284));
-    assert_eq!(EMU_VOLUME_LABELS, ["MUTE", "25%", "50%", "75%", "100%"]);
-    let (g0, g1) = col_face_y(EMU_VOLUME_SLOT);
-    for &(x, y) in &[
-        (LEFT_X0, g0),
-        (LEFT_X1, g1),
-        ((LEFT_X0 + LEFT_X1) / 2, (g0 + g1) / 2),
-    ] {
-        assert!(emu_volume_hit(x, y), "volume face at {x},{y}");
-    }
-    for s in [0, 1, 3, 4] {
-        let (a, b) = col_face_y(s);
-        assert!(!emu_volume_hit((LEFT_X0 + LEFT_X1) / 2, (a + b) / 2), "left slot {s}");
-    }
-    assert!(!emu_volume_hit(RIGHT_X0, (g0 + g1) / 2), "right column");
-    assert!(!emu_volume_hit(200, (g0 + g1) / 2), "framebuffer");
-    assert!(!emu_volume_hit(LEFT_X0, g0 - 1), "separator before volume slot");
-    assert!(!emu_volume_hit(LEFT_X0, g1 + 1), "separator after volume slot");
-
-    // The label cycles MUTE -> 25% -> 50% -> 75% -> 100% -> MUTE.
-    let mut state = 0u8;
-    for want in [1u8, 2, 3, 4, 0, 1] {
-        state = emu_volume_next(state);
-        assert_eq!(state, want);
-        assert!(!EMU_VOLUME_LABELS[state as usize].is_empty());
-    }
-
-    // Each label state maps to a linear 8.8 gain: 0, 25%, 50%, 75%, 100%.
-    assert_eq!(emu_volume_gain_q8(0), 0);
-    assert_eq!(emu_volume_gain_q8(1), 64);
-    assert_eq!(emu_volume_gain_q8(2), 128);
-    assert_eq!(emu_volume_gain_q8(3), 192);
-    assert_eq!(emu_volume_gain_q8(4), 256);
-    assert_eq!(emu_volume_gain_q8(5), 256, "out of range clamps to unity");
-}
-
-fn case_emu_hold() {
-    // The topmost right-column button is the emulator Hold key.
-    assert_eq!(EMU_HOLD_SLOT, 0);
-    let (g0, g1) = col_face_y(EMU_HOLD_SLOT);
+fn case_hold_slot() {
+    // The topmost right-column button is the console's Hold key.
+    assert_eq!(HOLD_SLOT, 0);
+    let (g0, g1) = col_face_y(HOLD_SLOT);
     for &(x, y) in &[
         (RIGHT_X0, g0),
         (RIGHT_X1, g1),
         ((RIGHT_X0 + RIGHT_X1) / 2, (g0 + g1) / 2),
     ] {
-        assert!(emu_hold_hit(x, y), "hold face at {x},{y}");
+        assert!(hold_hit(x, y), "hold face at {x},{y}");
     }
     for s in 1..COL_N {
         let (a, b) = col_face_y(s);
-        assert!(!emu_hold_hit((RIGHT_X0 + RIGHT_X1) / 2, (a + b) / 2), "right slot {s}");
+        assert!(!hold_hit((RIGHT_X0 + RIGHT_X1) / 2, (a + b) / 2), "right slot {s}");
     }
-    assert!(!emu_hold_hit(LEFT_X0, (g0 + g1) / 2), "left column");
-    assert!(!emu_hold_hit(200, (g0 + g1) / 2), "framebuffer");
-    assert!(!emu_hold_hit(RIGHT_X0, g0 - 1), "above hold slot");
-    assert!(!emu_hold_hit(RIGHT_X0, g1 + 1), "separator after hold slot");
-    // Select and Start remain the next two slots down.
-    assert_eq!(EMU_SELECT_SLOT, 1);
-    assert_eq!(EMU_START_SLOT, 2);
-    // Left column second button down is the Load/Save label.
-    assert_eq!(EMU_LOAD_SLOT, 1);
-    assert_eq!(EMU_LOAD_LABEL, "LOAD");
-    assert_eq!(EMU_SAVE_LABEL, "SAVE");
-    assert_eq!(col_face_y(EMU_LOAD_SLOT), (127, 204));
-    let (l0, l1) = col_face_y(EMU_LOAD_SLOT);
-    for &(x, y) in &[
-        (LEFT_X0, l0),
-        (LEFT_X1, l1),
-        ((LEFT_X0 + LEFT_X1) / 2, (l0 + l1) / 2),
-    ] {
-        assert!(emu_state_hit(x, y), "load/save face at {x},{y}");
-    }
-    for s in 0..COL_N {
-        if s != EMU_LOAD_SLOT {
-            let (a, b) = col_face_y(s);
-            assert!(!emu_state_hit((LEFT_X0 + LEFT_X1) / 2, (a + b) / 2), "left slot {s}");
-        }
-    }
-    assert!(!emu_state_hit((RIGHT_X0 + RIGHT_X1) / 2, (l0 + l1) / 2), "right column");
-    assert!(!emu_state_hit(LEFT_X0, l0 - 1), "above load/save slot");
-    assert!(!emu_state_hit(LEFT_X0, l1 + 1), "separator after load/save slot");
-    assert_eq!(EMU_VOLUME_SLOT, 2);
+    assert!(!hold_hit(LEFT_X0, (g0 + g1) / 2), "left column");
+    assert!(!hold_hit(200, (g0 + g1) / 2), "framebuffer");
+    assert!(!hold_hit(RIGHT_X0, g0 - 1), "above hold slot");
+    assert!(!hold_hit(RIGHT_X0, g1 + 1), "separator after hold slot");
+}
+
+fn case_gbc_faces() {
+    // gbc.rs pad_hit repeats these face bounds for Hold, SEL and STRT on the
+    // right and LOAD and the volume button on the left.
+    assert_eq!((LEFT_X0, LEFT_X1), (0, 44));
+    assert_eq!((RIGHT_X0, RIGHT_X1), (365, 409));
+    assert_eq!(col_face_y(0), (45, 124));
+    assert_eq!(col_face_y(1), (127, 204));
+    assert_eq!(col_face_y(2), (207, 284));
+    assert_eq!(slot_at(RIGHT_X0, 45), Some(SLOT_RIGHT0));
+    assert_eq!(slot_at(LEFT_X1, 284), Some(SLOT_LEFT0 + 2));
 }
 
 fn case_fb_tap() {
@@ -411,15 +223,6 @@ fn case_fb_tap() {
     assert_eq!(fb_point(x, y), None);
     let (x, y) = center_bottom(1);
     assert_eq!(fb_point(x, y), None);
-    // The wire code keeps (0, 0) distinct from an empty queue and round-trips
-    // both corners.
-    assert_eq!(tap_code(0, 0), TAP_PRESENT);
-    for (fx, fy) in [(0, 0), (FB_W - 1, FB_H - 1), (155, 200)] {
-        let c = tap_code(fx, fy);
-        assert!(c & TAP_PRESENT != 0);
-        assert_eq!(((c >> 10) & 0x3FF) as i32, fx);
-        assert_eq!((c & 0x3FF) as i32, fy);
-    }
 }
 
 fn case_layout_slots() {
@@ -475,11 +278,8 @@ fn main() {
         "tap" => case_tap(),
         "hold" => case_hold(),
         "slide" => case_slide(),
-        "emu_hidden" => case_emu_hidden(),
-        "app_controls" => case_app_controls(),
-        "emu_controls" => case_emu_controls(),
-        "emu_volume" => case_emu_volume(),
-        "emu_hold" => case_emu_hold(),
+        "hold_slot" => case_hold_slot(),
+        "gbc_faces" => case_gbc_faces(),
         "fb_tap" => case_fb_tap(),
         "layout_slots" => case_layout_slots(),
         other => panic!("unknown case {other}"),

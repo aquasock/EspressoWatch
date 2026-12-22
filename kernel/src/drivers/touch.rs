@@ -78,34 +78,6 @@ pub const TOUCH_IOC_STATUS: u32 = 0x4901;
 pub const TOUCH_IOC_CLEAR: u32 = 0x4902;
 pub const TOUCH_IOC_LAST: u32 = 0x4903;
 pub const TOUCH_IOC_POINTS: u32 = 0x4904;
-/// Enter or leave launcher app mode for the calling root process: arg 1
-/// parks the console/network and repaints the margins with the Files app
-/// labels, arg 0 restores the main chrome. Root only.
-pub const TOUCH_IOC_APP_MODE: u32 = 0x4905;
-/// Pops the next accepted margin button while app mode is active. Returns one
-/// of the `BUTTON_*` codes, or 0 when the queue is empty or the caller does
-/// not own app or home mode.
-pub const TOUCH_IOC_APP_BUTTON: u32 = 0x4906;
-/// Enter or leave launcher home mode for the calling root process: arg 1
-/// makes the caller the home screen (claims the framebuffer and margin buttons
-/// with the PgUp/PgDn/Up/Enter/Quit labels while the status strip, GNSS and
-/// network keep running), arg 0 restores the main chrome and panel console.
-/// Root only.
-pub const TOUCH_IOC_HOME_MODE: u32 = 0x4907;
-/// Pops the next fresh touch-down that landed inside the 320x400 framebuffer
-/// while app or home mode is active, as `TAP_PRESENT | x << 10 | y` in
-/// framebuffer coordinates, or 0 when the queue is empty or the caller does
-/// not own app or home mode.
-pub const TOUCH_IOC_APP_TAP: u32 = 0x4908;
-pub const BUTTON_NONE: usize = 0;
-pub const BUTTON_NEXT: usize = 1;
-pub const BUTTON_ENTER: usize = 2;
-pub const BUTTON_QUIT: usize = 3;
-pub const BUTTON_LEFT: usize = 4;
-pub const BUTTON_RIGHT: usize = 5;
-pub const BUTTON_UP: usize = 6;
-pub const BUTTON_DOWN: usize = 7;
-
 /// Current touch points for `TOUCH_IOC_POINTS`, in panel coordinates.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -139,9 +111,6 @@ struct TouchState {
     pending: [MarginButton; 8],
     pending_head: u8,
     pending_tail: u8,
-    taps: [(i16, i16); 4],
-    tap_head: u8,
-    tap_tail: u8,
     /// The gesture as a layout owner sees it on `/dev/input/event0`.
     ev: EvGesture,
 }
@@ -206,9 +175,6 @@ impl TouchState {
             pending: [MarginButton::Noop; 8],
             pending_head: 0,
             pending_tail: 0,
-            taps: [(0, 0); 4],
-            tap_head: 0,
-            tap_tail: 0,
             ev: EvGesture::None,
         }
     }
@@ -224,26 +190,6 @@ impl TouchState {
         };
         self.ev = EvGesture::None;
         e
-    }
-
-    fn queue_tap(&mut self, fx: i32, fy: i32) {
-        let len = self.taps.len() as u8;
-        if self.tap_tail.wrapping_sub(self.tap_head) < len {
-            let slot = (self.tap_tail % len) as usize;
-            self.taps[slot] = (fx as i16, fy as i16);
-            self.tap_tail = self.tap_tail.wrapping_add(1);
-        }
-    }
-
-    fn pop_tap(&mut self) -> Option<(i32, i32)> {
-        if self.tap_head == self.tap_tail {
-            return None;
-        }
-        let len = self.taps.len() as u8;
-        let slot = (self.tap_head % len) as usize;
-        let (fx, fy) = self.taps[slot];
-        self.tap_head = self.tap_head.wrapping_add(1);
-        Some((fx as i32, fy as i32))
     }
 
     fn queue_button(&mut self, button: MarginButton) {
@@ -437,8 +383,6 @@ pub fn service() {
     let now = crate::arch::xtensa::timer::uptime_ms();
     let mut st = STATE.lock();
     let mut haptic_press = false;
-    let mut emu_vol_tap = false;
-    let mut emu_state_tap: u8 = 0;
     st.last_error = !got;
     if !got {
         let mut emit = EvEmit::None;
@@ -456,8 +400,9 @@ pub fn service() {
     st.last_block = b;
 
     let r = touch_report::decode(&b);
-    let app_now = crate::drivers::wifi::launcher_owns_glass();
-    let emu_now = crate::drivers::wifi::emu_mode() && !app_now;
+    // The console owns the margins only while the glass shows text; a layout
+    // owner gets events, and a frozen glass drops everything.
+    let console_now = crate::drivers::glass::mode() == crate::drivers::glass::MODE_TEXT;
     let gfx_now = crate::drivers::glass::kind() == crate::drivers::glass::KIND_GFX;
     let mut hold_now = false;
     let mut emit = EvEmit::None;
@@ -482,15 +427,22 @@ pub fn service() {
             st.presses = st.presses.saturating_add(1);
         }
 
-        let emu = emu_now;
-        if !app_now {
+        if console_now {
             for i in 0..r.count as usize {
-                if crate::drivers::margins_geom::emu_hold_hit(r.x[i], r.y[i]) {
+                if crate::drivers::margins_geom::hold_hit(r.x[i], r.y[i]) {
                     hold_now = true;
                 }
             }
-        }
-        if gfx_now {
+            if let Some(button) = hit.filter(|b| b.is_actionable()) {
+                st.queue_button(button);
+            }
+            // A finger arriving on Hold, first or second, is a fresh press.
+            for i in prev_n as usize..r.count as usize {
+                if crate::drivers::margins_geom::hold_hit(r.x[i], r.y[i]) {
+                    haptic_press = true;
+                }
+            }
+        } else if gfx_now {
             // A layout owner gets the whole gesture: a slot's key while the
             // finger is down, or touch down, moves and up on the framebuffer.
             let gen = crate::drivers::input::generation();
@@ -513,60 +465,6 @@ pub fn service() {
                     emit = EvEmit::Move(fx, fy);
                 }
             }
-        } else if first_down && app_now {
-            if let Some((fx, fy)) = crate::drivers::margins_geom::fb_point(r.x[0], r.y[0]) {
-                st.queue_tap(fx, fy);
-            }
-        }
-        if first_down {
-            if emu
-                && crate::drivers::margins_geom::emu_volume_hit(r.x[0], r.y[0])
-            {
-                emu_vol_tap = true;
-            }
-            if let Some(button) = hit.filter(|_| !gfx_now) {
-                let emu_margin = emu
-                    && crate::drivers::margins_geom::emu_right_button(r.x[0], r.y[0]).is_some();
-                if button.is_actionable()
-                    && !(emu
-                        && (crate::drivers::margins_geom::hidden_in_emu(button) || emu_margin))
-                {
-                    st.queue_button(button);
-                    if app_now {
-                        haptic_press = true;
-                    }
-                }
-            }
-        }
-        // A finger arriving while another is already down is a new control
-        // press; the frame stays multi-touch so a second finger can land on A
-        // or B while the d-pad is held.
-        if !emu && !app_now && r.count > prev_n {
-            for i in prev_n as usize..r.count as usize {
-                if crate::drivers::margins_geom::emu_hold_hit(r.x[i], r.y[i]) {
-                    haptic_press = true;
-                }
-            }
-        }
-        if emu && r.count > prev_n {
-            for i in 0..r.count as usize {
-                let x = r.x[i];
-                let y = r.y[i];
-                if crate::drivers::gamepad_geom::hit_test(x, y).is_some()
-                    || crate::drivers::margins_geom::emu_right_button(x, y).is_some()
-                    || crate::drivers::margins_geom::emu_hold_hit(x, y)
-                    || crate::drivers::margins_geom::emu_state_hit(x, y)
-                {
-                    haptic_press = true;
-                }
-                if i >= prev_n as usize && crate::drivers::margins_geom::emu_state_hit(x, y) {
-                    emu_state_tap = if hold_now {
-                        crate::drivers::wifi::EMU_STATE_SAVE
-                    } else {
-                        crate::drivers::wifi::EMU_STATE_LOAD
-                    };
-                }
-            }
         }
     } else if st.count > 0 {
         if r.idle || (r.valid && r.fingers == 0) || now.wrapping_sub(st.last_ms) >= RELEASE_MS {
@@ -578,15 +476,8 @@ pub fn service() {
     }
     drop(st);
     emit.send();
-    if !app_now {
-        crate::drivers::margins::set_hold(hold_now, emu_now);
-    }
-    if emu_vol_tap {
-        crate::drivers::margins::cycle_emu_volume();
-        haptic_press = true;
-    }
-    if emu_state_tap != 0 {
-        crate::drivers::wifi::request_emu_state(emu_state_tap);
+    if console_now {
+        crate::drivers::margins::set_hold(hold_now);
     }
     if haptic_press {
         let _ = crate::drivers::haptic::tap();
@@ -612,7 +503,7 @@ pub fn task(_arg: usize) {
         // Accepted presses are dispatched immediately so a margin button does
         // not wait for the panel task's next poll, and the haptic click lands
         // with the key press.
-        if !crate::drivers::wifi::launcher_owns_glass() {
+        if crate::drivers::glass::mode() == crate::drivers::glass::MODE_TEXT {
             while let Some(button) = take_button() {
                 crate::drivers::panelterm::margin_button_pressed(button);
             }
@@ -642,28 +533,12 @@ pub fn take_button() -> Option<MarginButton> {
     STATE.lock().pop_button()
 }
 
-/// Drops every queued margin button and framebuffer tap, used when app mode
-/// starts or ends so presses from one owner never reach the next.
+/// Drops every queued console margin button, used when the glass changes
+/// hands so a press meant for the console never reaches the next owner.
 pub fn clear_pending_buttons() {
     let mut st = STATE.lock();
     st.pending_head = 0;
     st.pending_tail = 0;
-    st.tap_head = 0;
-    st.tap_tail = 0;
-}
-
-/// Wire code a launcher app receives for an accepted margin button.
-fn button_code(button: MarginButton) -> usize {
-    match button {
-        MarginButton::Next => BUTTON_NEXT,
-        MarginButton::Enter => BUTTON_ENTER,
-        MarginButton::Quit => BUTTON_QUIT,
-        MarginButton::Left => BUTTON_LEFT,
-        MarginButton::Right => BUTTON_RIGHT,
-        MarginButton::Up => BUTTON_UP,
-        MarginButton::Down => BUTTON_DOWN,
-        MarginButton::Noop => BUTTON_NONE,
-    }
 }
 
 fn status_text() -> String {
@@ -765,46 +640,6 @@ impl crate::vfs::devfs::Device for TouchDevice {
                     core::ptr::write_volatile(arg as *mut TouchPoints, tp);
                 }
                 Ok(0)
-            }
-            TOUCH_IOC_APP_MODE => {
-                if crate::scheduler::process::caller_creds().0 != 0 {
-                    return Err(KError::PermissionDenied);
-                }
-                if arg != 0 {
-                    crate::drivers::wifi::enter_app_mode()?;
-                } else {
-                    crate::drivers::wifi::leave_app_mode()?;
-                }
-                clear_pending_buttons();
-                Ok(0)
-            }
-            TOUCH_IOC_HOME_MODE => {
-                if crate::scheduler::process::caller_creds().0 != 0 {
-                    return Err(KError::PermissionDenied);
-                }
-                if arg != 0 {
-                    crate::drivers::wifi::enter_home_mode()?;
-                } else {
-                    crate::drivers::wifi::leave_home_mode()?;
-                }
-                clear_pending_buttons();
-                Ok(0)
-            }
-            TOUCH_IOC_APP_BUTTON => {
-                if !crate::drivers::wifi::app_owned_by_current() {
-                    return Ok(BUTTON_NONE);
-                }
-                let b = STATE.lock().pop_button().unwrap_or(MarginButton::Noop);
-                Ok(button_code(b))
-            }
-            TOUCH_IOC_APP_TAP => {
-                if !crate::drivers::wifi::app_owned_by_current() {
-                    return Ok(0);
-                }
-                match STATE.lock().pop_tap() {
-                    Some((fx, fy)) => Ok(crate::drivers::margins_geom::tap_code(fx, fy)),
-                    None => Ok(0),
-                }
             }
             _ => Err(KError::NotSupported),
         }

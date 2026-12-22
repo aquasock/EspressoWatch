@@ -1,5 +1,12 @@
 //! Pure geometry and pixel colours for the on-glass Game Boy control cluster.
 //!
+//! This is the design source for gbc's drawn controls, not part of any binary:
+//! `tools/gbc_pad_image.py` compiles it on the host, with the kernel's Lumen
+//! font tables as `crate::drivers::font`, through `tools/tests/gbc_pad_host`,
+//! and writes the run-length image `gbc_pad_image.rs` that gbc blits.
+//! `userland/apps/src/bin/gbc.rs::pad_hit` repeats `hit_test`'s geometry, and
+//! the host tests check both.
+//!
 //! The layout is TinyDesk's `ports/twatchultra/main/gb.c` and `gamepad.c`
 //! translated to this watch's panel coordinates: an upright 148-pixel cross
 //! with rounded arm tips on the lower left, and two 74-pixel circles (A and B)

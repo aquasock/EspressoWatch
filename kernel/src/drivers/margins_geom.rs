@@ -73,15 +73,6 @@ pub const fn btn_face_x(s: i32) -> (i32, i32) {
     (g0, g1)
 }
 
-/// Maps a panel coordinate to the button face containing it, if any.
-///
-/// Faces are the slot bounds minus the 2-pixel separators, matching the
-/// painted button faces. Gaps, the framebuffer, and the unused top strip are
-/// not buttons.
-/// Set in a `TOUCH_IOC_APP_TAP` result when a tap is present, so a tap at
-/// framebuffer (0, 0) is distinguishable from an empty queue (0).
-pub const TAP_PRESENT: usize = 1 << 20;
-
 /// Maps a panel point to framebuffer coordinates when it lands inside the
 /// 320x400 framebuffer window, or `None` for the margins and status strip.
 pub fn fb_point(x: i32, y: i32) -> Option<(i32, i32)> {
@@ -92,12 +83,11 @@ pub fn fb_point(x: i32, y: i32) -> Option<(i32, i32)> {
     }
 }
 
-/// Wire code for a framebuffer tap: `TAP_PRESENT | x << 10 | y`, with 10 bits
-/// per coordinate covering the 320x400 window.
-pub fn tap_code(fx: i32, fy: i32) -> usize {
-    TAP_PRESENT | (((fx as usize) & 0x3FF) << 10) | ((fy as usize) & 0x3FF)
-}
-
+/// Maps a panel coordinate to the console button face containing it, if any.
+///
+/// Faces are the slot bounds minus the 2-pixel separators, matching the
+/// painted button faces. Gaps, the framebuffer, and the unused top strip are
+/// not buttons.
 pub fn hit_test(x: i32, y: i32) -> Option<MarginButton> {
     if x >= LEFT_X0 && x <= LEFT_X1 && y >= COL_Y0 && y <= COL_Y1 {
         for s in 0..COL_N {
@@ -140,145 +130,17 @@ pub fn hit_test(x: i32, y: i32) -> Option<MarginButton> {
     None
 }
 
-/// The right-column slots repurposed as Game Boy Select and Start while the
-/// emulator owns the glass: slot 1 is the second button down, slot 2 the third.
-pub const EMU_SELECT_SLOT: i32 = 1;
-pub const EMU_START_SLOT: i32 = 2;
+/// The topmost right-column slot is the console's Hold key: while a finger
+/// rests on it the other side-column labels clear.
+pub const HOLD_SLOT: i32 = 0;
 
-/// Which Game Boy margin control a right-column touch lands on in emulator mode.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum EmuMarginButton {
-    Select,
-    Start,
-}
-
-/// Maps a panel coordinate to the right-margin Select/Start face during
-/// emulator mode, using the same slot faces as `hit_test`.
-pub fn emu_right_button(x: i32, y: i32) -> Option<EmuMarginButton> {
-    if x < RIGHT_X0 || x > RIGHT_X1 || y < COL_Y0 || y > COL_Y1 {
-        return None;
-    }
-    let (s0, s1) = col_face_y(EMU_SELECT_SLOT);
-    if y >= s0 && y <= s1 {
-        return Some(EmuMarginButton::Select);
-    }
-    let (t0, t1) = col_face_y(EMU_START_SLOT);
-    if y >= t0 && y <= t1 {
-        return Some(EmuMarginButton::Start);
-    }
-    None
-}
-
-/// The right-column slot repurposed as the emulator Hold key: the topmost
-/// button on the right margin (0-based slot 0).
-pub const EMU_HOLD_SLOT: i32 = 0;
-
-/// Whether a panel coordinate lands on the emulator Hold button face.
-pub fn emu_hold_hit(x: i32, y: i32) -> bool {
+/// Whether a panel coordinate lands on the Hold button face.
+pub fn hold_hit(x: i32, y: i32) -> bool {
     if x < RIGHT_X0 || x > RIGHT_X1 || y < COL_Y0 || y > COL_Y1 {
         return false;
     }
-    let (g0, g1) = col_face_y(EMU_HOLD_SLOT);
+    let (g0, g1) = col_face_y(HOLD_SLOT);
     y >= g0 && y <= g1
-}
-
-/// Launcher app mode relabels: the right column's left and right arrows (slots
-/// 1 and 2) become PgUp and PgDn, and the bottom strip's Next (slot 0) becomes
-/// Up. The underlying MarginButton values and hit-testing are unchanged.
-pub const APP_PGUP_SLOT: i32 = 1;
-pub const APP_PGDN_SLOT: i32 = 2;
-pub const APP_PGUP_LABEL: &str = "PgUp";
-pub const APP_PGDN_LABEL: &str = "PgDn";
-pub const APP_UP_SLOT: i32 = 0;
-pub const APP_UP_LABEL: &str = "Up";
-
-/// The left-column slot repurposed as the emulator Load/Save button: the
-/// second button down (0-based slot 1).
-pub const EMU_LOAD_SLOT: i32 = 1;
-
-/// Labels shown on the emulator Load/Save button: `LOAD` normally, `SAVE`
-/// while the Hold button is down.
-pub const EMU_LOAD_LABEL: &str = "LOAD";
-pub const EMU_SAVE_LABEL: &str = "SAVE";
-
-/// Whether a panel coordinate lands on the emulator Load/Save button face
-/// (left column, second button down).
-pub fn emu_state_hit(x: i32, y: i32) -> bool {
-    if x < LEFT_X0 || x > LEFT_X1 || y < COL_Y0 || y > COL_Y1 {
-        return false;
-    }
-    let (g0, g1) = col_face_y(EMU_LOAD_SLOT);
-    y >= g0 && y <= g1
-}
-
-/// The left-column slot repurposed as the emulator volume button: the third
-/// button down (0-based slot 2).
-pub const EMU_VOLUME_SLOT: i32 = 2;
-
-/// Labels the emulator volume button cycles through on each tap, starting at
-/// `MUTE`.
-pub const EMU_VOLUME_LABELS: [&str; 5] = ["MUTE", "25%", "50%", "75%", "100%"];
-
-/// State index shown after tapping the emulator volume button: MUTE -> 25% ->
-/// 50% -> 75% -> 100% -> MUTE.
-pub const fn emu_volume_next(state: u8) -> u8 {
-    (state + 1) % EMU_VOLUME_LABELS.len() as u8
-}
-
-/// Linear playback gain in 8.8 fixed point for each volume state: MUTE is 0,
-/// 100% is unity (256). The audio driver ramps toward this value so a tap
-/// does not click.
-pub const fn emu_volume_gain_q8(state: u8) -> i32 {
-    match state {
-        0 => 0,
-        1 => 64,
-        2 => 128,
-        3 => 192,
-        _ => 256,
-    }
-}
-
-/// Whether a panel coordinate lands on the emulator volume button face.
-pub fn emu_volume_hit(x: i32, y: i32) -> bool {
-    if x < LEFT_X0 || x > LEFT_X1 || y < COL_Y0 || y > COL_Y1 {
-        return false;
-    }
-    let (g0, g1) = col_face_y(EMU_VOLUME_SLOT);
-    y >= g0 && y <= g1
-}
-
-/// The first column slot hidden while the emulator owns the glass. Slots 3
-/// and 4 are the bottom two buttons on each side; all three bottom-strip
-/// buttons are hidden too.
-pub const EMU_HIDDEN_SLOTS_FROM: i32 = 3;
-
-/// Inclusive `(x, y, w, h)` visible-glass rectangles hidden during emulator
-/// mode: the lower two slots of each side column and the whole bottom strip.
-/// The top edge starts at the separator after slot 2 so the visible slot's
-/// bottom border is left untouched.
-pub const fn emu_hidden_rects() -> [(i32, i32, i32, i32); 3] {
-    let y0 = col_slot_y(EMU_HIDDEN_SLOTS_FROM);
-    let col_h = COL_Y1 - y0 + 1;
-    [
-        (LEFT_X0, y0, LEFT_X1 - LEFT_X0 + 1, col_h),
-        (RIGHT_X0, y0, RIGHT_X1 - RIGHT_X0 + 1, col_h),
-        (BTN_X0, BTN_Y0, BTN_X1 - BTN_X0 + 1, BTN_Y1 - BTN_Y0 + 1),
-    ]
-}
-
-/// Whether a button is hidden and therefore inert in emulator mode. The left
-/// column's ABCD buttons are Noop already; the hidden actionable buttons are
-/// the two lower right arrows and the three bottom-strip keys. The two upper
-/// right slots stay visible but become `emu_right_button` controls.
-pub const fn hidden_in_emu(button: MarginButton) -> bool {
-    match button {
-        MarginButton::Next
-        | MarginButton::Enter
-        | MarginButton::Quit
-        | MarginButton::Up
-        | MarginButton::Down => true,
-        MarginButton::Left | MarginButton::Right | MarginButton::Noop => false,
-    }
 }
 
 /// Tracks one touch gesture so only the initial down on a button fires.

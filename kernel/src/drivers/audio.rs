@@ -339,7 +339,7 @@ impl SndState {
         let step = (65536 + adj) as u32;
         self.step_q16 = step;
         let target_gain =
-            crate::drivers::margins_geom::emu_volume_gain_q8(VOLUME_STEP.load(Ordering::Relaxed));
+            volume_gain_q8(VOLUME_STEP.load(Ordering::Relaxed));
 
         let frames = dst.len() / 4;
         let mut starved = false;
@@ -418,8 +418,21 @@ impl SndState {
 static STATE: Mutex<SndState> = Mutex::new(SndState::new());
 static READY: AtomicBool = AtomicBool::new(false);
 
-/// Emulator volume state index (0 = MUTE, 1..4 = 25%..100%). Set by the
-/// margin volume button; the audio task ramps its gain toward this target.
+/// Linear playback gain in 8.8 fixed point for each volume step: mute is 0,
+/// 100% is unity (256). The audio task ramps toward it so a change does not
+/// click.
+const fn volume_gain_q8(step: u8) -> i32 {
+    match step {
+        0 => 0,
+        1 => 64,
+        2 => 128,
+        3 => 192,
+        _ => 256,
+    }
+}
+
+/// Volume step (0 = mute, 1..4 = 25%..100%), set by the stream owner through
+/// `SND_IOC_SET_VOLUME`; the audio task ramps its gain toward this target.
 static VOLUME_STEP: AtomicU8 = AtomicU8::new(4);
 
 /// Sets the volume state index. Out-of-range values clamp to 100%.

@@ -86,14 +86,11 @@ pub fn poll() {
     // Pusher A is the top-left AXP2101 power key, not a GPIO: its falling-edge
     // latch is polled over I2C on every pass, before the GPIO0 level logic
     // below (whose early returns would otherwise skip it whenever Pusher B has
-    // not moved). Only the emulator consumes a press; on the normal console it
-    // sends nothing. A short press requests a cooperative stop so the emulator
-    // can save and exit cleanly; a long press cuts power in PMU hardware.
-    // A layout owner of the glass gets it as KEY_POWER on /dev/input/event0.
+    // not moved). A short press goes to the glass owner as KEY_POWER on
+    // /dev/input/event0 (gbc saves and exits, Files and the picker quit); on
+    // the console it sends nothing. A long press cuts power in PMU hardware.
     if crate::drivers::axp2101::poll_power_key() {
-        if crate::drivers::wifi::emu_mode() {
-            crate::drivers::wifi::request_emu_stop();
-        } else if crate::drivers::glass::kind() == crate::drivers::glass::KIND_GFX {
+        if crate::drivers::glass::kind() == crate::drivers::glass::KIND_GFX {
             crate::drivers::input::key_tap(crate::drivers::margins_geom::KEY_POWER);
         }
     }

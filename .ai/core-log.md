@@ -621,3 +621,52 @@ Cycle 3d is next: remove the unused emulator, app and home mode ioctls and their
 - User Test: PASS
 
 ---
+
+## 18 COMMIT Unreleased 2026-12-22T15:20:31-07:00
+
+#### Coming From:
+
+Unreleased 4dc7f3a
+
+#### Purpose:
+
+Remove the unused emulator, app and home screen modes and their kernel paths and document the glass architecture, as cycle 3d and the end of step 3 of the approved architecture plan.
+
+#### Outcome:
+
+The `/dev/wlan0` emulator requests (`WLAN_EMU_MODE`, `WLAN_EMU_STOP`, `WLAN_EMU_STATE`) and their state, the `/dev/touch0` app and home modes with their button and tap queues (`TOUCH_IOC_APP_MODE`, `TOUCH_IOC_APP_BUTTON`, `TOUCH_IOC_HOME_MODE`, `TOUCH_IOC_APP_TAP`), the home, app and emulator holder kinds in `kernel/src/drivers/glass.rs`, the emulator and app margin modes with `hide_for_emu` and the kernel's Select/Start, LOAD/SAVE and volume handling in `kernel/src/drivers/margins.rs`, `kernel/src/drivers/margins_geom.rs` and `kernel/src/drivers/touch.rs`, and the kernel gamepad painter `kernel/src/drivers/gamepad.rs` were removed. Glass ownership now has one kind, a layout-and-events owner. `parked()` in `kernel/src/drivers/wifi.rs` means only a live `WLAN_PARK` request. The power key in `kernel/src/drivers/button.rs` only sends `KEY_POWER` to the glass owner. `kernel/src/drivers/audio.rs` keeps its own volume gain table. The touch service queues the console's own margin buttons and tracks Hold only while the glass shows text. The gamepad geometry moved from the kernel to `userland/apps/src/gamepad_geom.rs` as the host-only source of gbc's generated image, with `tools/tests/gbc_pad_host/drivers.rs`, `tools/gbc_pad_image.py` and `tools/tests/gbc_pad_tests.py` repointed and `userland/apps/src/gbc_pad_image.rs` regenerated with an updated header. `tools/tests/margin_host/main.rs` and `tools/tests/margin_input_tests.py` dropped the five emulator and app cases and gained `hold_slot` and `gbc_faces`, the latter pinning the face bounds gbc's touch code repeats. The new `docs/ARCHITECTURE.md` describes the glass as a terminal, the calls a graphics program makes, how the Launcher, Files, gbc and `gbc-menu` connect, and the remaining steps. The release build was clean with no kernel or app warnings, the application image shrank by 5,088 bytes, the host suite passed 723 of 723 tests, and image `/tmp/eswatch_3d1.img` (2,889,664 bytes of application, sha256 `59bc1d6030a6c01d0311bbd6c94dfaf664d170db673d6d907380182926a75c13`) was flashed at `0x20000` with the hash verified. On the watch the Launcher owned the glass at boot, `files` from the non-root SSH login was refused, a root `files` from the serial console took the glass and returned it when killed, and a root `gbc zelda_dx.gbc 300` took the glass, parked Wi-Fi, returned the glass to the Launcher on exit and let SSH answer again. During that gbc run the serial console printed five `[sched] foreign stack: cur 5 (audio)` deferrals; this cycle did not touch the audio task beyond moving its gain table, earlier runs' output was not captured for comparison, and per API-002 a deferral alone is not a failure, so it is recorded here for follow-up. The operator ran the regression of the Launcher, Files, gbc from the GBC icon and the console margins and reported `works great. pass`. README dropped the removed interfaces and gained the `docs/` and shared-module entries, `.ai/core-reference.md` rewrote DEV-023 and DEV-018 for the current design and revised DEV-011, DEV-019 and API-027, and the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry eighteen with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Step 3 of the architecture plan is complete. Next come the items found during steps 1 and 2: kernel `#!` scripts, per-process environment inheritance in place of `/run/sh.env`, and script positional arguments. After those, step 4 (`xdg-open`, `mime.types`, `mimeapps.list` and `.desktop` files, with Enter in Files going through `xdg-open`) and step 5 (the Launcher building its grid from `.desktop` files and icon files). Files touch row selection, a look at the audio task's foreign-stack deferrals during gbc, and the previously carried emulator performance, memory-setting, soak, README and `/run/systemd/units.state.tmp` items remain open.
+
+#### Files Modified:
+
+- README.md
+- docs/ARCHITECTURE.md
+- kernel/src/drivers/audio.rs
+- kernel/src/drivers/button.rs
+- kernel/src/drivers/gamepad.rs
+- kernel/src/drivers/gamepad_geom.rs
+- kernel/src/drivers/glass.rs
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/margins_geom.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/drivers/wifi.rs
+- tools/gbc_pad_image.py
+- tools/tests/gbc_pad_host/drivers.rs
+- tools/tests/gbc_pad_host/main.rs
+- tools/tests/gbc_pad_tests.py
+- tools/tests/margin_host/main.rs
+- tools/tests/margin_input_tests.py
+- userland/apps/src/gamepad_geom.rs
+- userland/apps/src/gbc_pad_image.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
