@@ -393,3 +393,33 @@ Tap-to-launch works for FILES; next work is wiring the remaining real apps on th
 - User Test: PASS
 
 ---
+
+## 12 COMMIT Unreleased 2026-12-22T10:58:44-07:00
+
+#### Coming From:
+
+Unreleased 8953efc
+
+#### Purpose:
+
+Take a verified full 16 MiB flash backup of the watch before the architecture rework begins.
+
+#### Outcome:
+
+The full 16 MiB flash was read with `esptool --chip esp32s3 -p /dev/ttyACM0 -b 1500000 --before default_reset --after no_reset read_flash 0x0 0x1000000` into `backups/espressowatch-2026-12-22T1030.bin`, 16777216 bytes in 183.9 seconds at 730.0 kbit/s, sha256 `9cae15dd6fdec62ba4694c35d78e2a8539cf69af48e437d94b80a90e3d7a2971`. The app region at 0x20000 compared byte for byte with the last flashed image `/tmp/eswatch_tap1.img` (2873632 bytes, sha256 `8f578abda08b3691d2cedea06e6226ee4bf9cff7414cfb79b184ad1e98e0a39f`), and the partition table at 0x8000 parsed seven entries plus its MD5 entry, nvs, otadata, factory, ota_0, fs, littlefs and coredump, matching `partitions.csv` exactly; entry 9 in this log recorded six entries for the same table, which was a miscount rather than a change. `git check-ignore` confirmed the dump is excluded by the `backups/` rule, and the board was hard-reset out of the bootloader afterwards with `flash_id`. No firmware was built, deployed or tested in this diagnostic-only cycle, so Files Modified is None. The core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry twelve of the rolled-over active log with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, no Files Modified entries, and allowed Status values.
+
+#### Next Steps:
+
+No work remains for this cycle; the verified backup is kept locally and untracked. The next work is step one of the approved architecture plan, POSIX command substitution in `/bin/sh`, followed by `files --pick`, the `gbc-menu` script and the GBC icon.
+
+#### Files Modified:
+
+None.
+
+#### Status:
+
+- Build: N/A
+- Deployment: N/A
+- User Test: N/A
+
+---
