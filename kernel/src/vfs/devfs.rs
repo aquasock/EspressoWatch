@@ -186,6 +186,7 @@ pub fn init() -> KResult<Arc<DevFs>> {
     register(&devfs, "fb0", crate::drivers::fb::devfs_device())?;
     register(&devfs, "haptic0", crate::drivers::haptic::devfs_device())?;
     register(&devfs, "touch0", crate::drivers::touch::devfs_device())?;
+    register(&devfs, "glass", crate::drivers::glass::devfs_device())?;
     register(&devfs, "snd0", crate::drivers::audio::devfs_device())?;
 
     let rand_dev = Arc::new(RandomDevice);

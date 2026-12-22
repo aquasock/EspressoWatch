@@ -618,6 +618,13 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         return run_script(path);
     }
 
+    // Job control is for interactive shells, as POSIX `set -m` defaults: a script
+    // or `-c` command keeps its children in its own process group, so they stay
+    // in whatever foreground group ran it (on seat0, the one that owns the glass)
+    // and a `^C` aimed at the script reaches them too.
+    unsafe {
+        JOB_CONTROL = true;
+    }
     load_history();
     putln(b"--- EspressoOS Shell (Userland) ---");
     let mut buf = [0u8; LINE + 1];
@@ -643,6 +650,13 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         }
     }
     get_status()
+}
+
+/// True only in the interactive loop; see `main`.
+static mut JOB_CONTROL: bool = false;
+
+fn job_control() -> bool {
+    unsafe { JOB_CONTROL }
 }
 
 fn run_script(path: &str) -> i32 {
@@ -744,6 +758,14 @@ fn run_capture(cmd: &[u8]) -> usize {
     let _ = dup2(pp[1], 1);
     let argv = [b"sh\0".as_ptr(), b"-c\0".as_ptr(), cbuf.as_ptr(), core::ptr::null()];
     let pid = spawn("/bin/sh", argv.as_ptr());
+    // An interactive shell runs the substitution as a foreground job, so `^C`
+    // reaches it and a graphics program inside it (`$(files --pick)`) is in the
+    // foreground group that owns the glass.
+    let jc = pid >= 0 && job_control();
+    if jc {
+        let _ = setpgid(pid as u32, pid as u32);
+        let _ = tcsetpgrp(pid as u32);
+    }
     let _ = dup2(saved_out, 1);
     close(saved_out);
     close(pp[1]);
@@ -770,6 +792,9 @@ fn run_capture(cmd: &[u8]) -> usize {
         unsafe {
             SUBST_STATUS = status;
         }
+    }
+    if jc {
+        let _ = tcsetpgrp(0);
     }
     got
 }
@@ -2124,7 +2149,9 @@ fn run_stages(buf: &mut [u8], stages: &[(usize, usize)], is_bg: bool) {
             if leader_pgid == 0 {
                 leader_pgid = upid;
             }
-            let _ = setpgid(upid, leader_pgid);
+            if job_control() {
+                let _ = setpgid(upid, leader_pgid);
+            }
             pids[nspawned] = pid as i32;
             nspawned += 1;
         } else {
@@ -2164,7 +2191,7 @@ fn run_stages(buf: &mut [u8], stages: &[(usize, usize)], is_bg: bool) {
         return;
     }
 
-    if leader_pgid != 0 {
+    if leader_pgid != 0 && job_control() {
         let _ = tcsetpgrp(leader_pgid);
     }
     let mut last_st = 0;
@@ -2173,7 +2200,9 @@ fn run_stages(buf: &mut [u8], stages: &[(usize, usize)], is_bg: bool) {
         let _ = waitpid(pids[k], &mut status, 0);
         last_st = status;
     }
-    let _ = tcsetpgrp(0);
+    if job_control() {
+        let _ = tcsetpgrp(0);
+    }
     set_status(last_st);
 }
 

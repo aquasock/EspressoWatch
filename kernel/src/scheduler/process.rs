@@ -812,6 +812,25 @@ pub fn cwd_set(path: &str) -> KResult<()> {
 /// one that has already been cleaned up. Answering "false" there would conflate
 /// "still running" with "long gone" -- and since `reap_orphans` is what removes
 /// the entry, anything polling for a session to end would poll forever.
+/// A process's group, session and whether it has exited, under one lock, for
+/// the glass owner lookup. `None` once it has been reaped.
+pub fn glass_info(pid: Pid) -> Option<(Pid, u32, bool)> {
+    PROCESS_TABLE
+        .lock()
+        .table
+        .get(&pid)
+        .map(|p| (p.pgid, p.session_id, p.state == ProcessState::Zombie))
+}
+
+/// True if any member of process group `pgid` is still alive.
+pub fn group_alive(pgid: Pid) -> bool {
+    PROCESS_TABLE
+        .lock()
+        .table
+        .values()
+        .any(|p| p.pgid == pgid && p.state != ProcessState::Zombie)
+}
+
 pub fn has_exited(pid: Pid) -> bool {
     PROCESS_TABLE
         .lock()
@@ -854,7 +873,7 @@ pub(crate) fn release_resources(pid: Pid, slot: Option<crate::mm::psram_exec::Sl
     crate::drivers::frame_sender::release(pid);
     crate::mm::user_heap::free_all(pid);
     crate::vfs::cleanup_process_fds(pid);
-    crate::drivers::wifi::emu_process_exit(pid);
+    crate::drivers::glass::process_exit(pid);
     crate::drivers::audio::process_exit(pid);
 }
 

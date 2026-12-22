@@ -493,3 +493,43 @@ Step three of the architecture plan is next: kernel glass ownership modelled on 
 - User Test: PASS
 
 ---
+
+## 15 COMMIT Unreleased 2026-12-22T11:40:59-07:00
+
+#### Coming From:
+
+Unreleased 00abf70
+
+#### Purpose:
+
+Make seat0's foreground process group the owner of the glass, as cycle 3a of the approved architecture plan, while the old mode ioctls keep working as shims.
+
+#### Outcome:
+
+The new `kernel/src/drivers/glass.rs` replaces the `EMU_MODE`, `APP_MODE`, `HOME_MODE`, `EMU_OWNER` and `HOME_SUSPENDED` flags in `kernel/src/drivers/wifi.rs` with a table of graphics holders resolved against the foreground group of the seat0 session, modelled on `tcsetpgrp`, `TIOCSCTTY` and `KDSETMODE` (API-027): the most recent holder in the foreground group owns the glass, a root process from another session takes it explicitly until it exits, a live foreground group without graphics keeps the last frame with input dropped, and a dead foreground group or no holder returns the console. The home, app and emulator mode ioctls now request graphics with a kind that still chooses the margin layout and network parking, ownership is recomputed on every request, release, reap, seat0 foreground change and `setpgid`, and `/dev/glass` prints the mode, owner, foreground group and holders and answers `GLASS_SETCTTY` (0x4B01, root only), which `userland/apps/src/bin/launcher.rs` calls at startup to join seat0 as its foreground group so the programs it starts inherit it. `userland/apps/src/bin/sh.rs` now does job control only in its interactive loop, as POSIX `set -m` defaults, so `gbc-menu`'s picker and game stay in the Launcher's group; the approved plan said the shell would restore the foreground to its own group after a job, but on the serial console a nonzero foreground marks a running job, so that would have made `^C` at the prompt kill the shell. The first flash showed no seat0 in `/proc/sessions` and exposed a pre-existing defect: remote session ids started at 1, the panel's fixed id, so the first SSH or rnsh login after boot replaced seat0 in the session table, and `kernel/src/session.rs` now numbers them from 2. The release build was clean, the host suite passed 723 of 723 tests, and image `/tmp/eswatch_glass2.img` (2,879,840 bytes of application, sha256 `da482acddc727f7e11e61f2d9c7cee01b13344edfba4e33569302a2f8dbda993`) was flashed at `0x20000` with the hash verified. On the watch `/dev/glass` showed the Launcher as seat0's foreground group and home owner with seat0 listed as session 1, a root `files` started in the background from the serial console took the glass and parked Wi-Fi and, when killed, returned the glass to the Launcher and Wi-Fi reconnected, and `files` from the non-root SSH login was still refused. The operator accidentally quit the Launcher, which correctly returned the console with no holder, the Launcher was restarted with `systemctl start launcher` and rejoined seat0, and the operator then tested Files and gbc-menu from the Launcher and reported `pass. files and gbc both worked`. README gained the glass ownership and shell job control text, `.ai/core-reference.md` gained API-027 and a DEV-023 revision, and the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry fifteen with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Cycle 3b is next: a read()-able input event device for the glass foreground with Linux key codes and touch events, owner-set margin layouts, and porting the Launcher and Files to them so Files stops parking the network. Cycles 3c and 3d, kernel `#!` scripts, per-process environment inheritance and the previously carried emulator performance, memory-setting, soak, README and `/run/systemd/units.state.tmp` items remain open.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/glass.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/panelterm.rs
+- kernel/src/drivers/wifi.rs
+- kernel/src/scheduler/process.rs
+- kernel/src/session.rs
+- kernel/src/syscall/handler.rs
+- kernel/src/vfs/devfs.rs
+- userland/apps/src/bin/launcher.rs
+- userland/apps/src/bin/sh.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

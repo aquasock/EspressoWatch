@@ -858,7 +858,12 @@ fn sys_setpgid(args: &[usize]) -> isize {
     }
     let new_pgid = if pgid == 0 { target } else { pgid };
     match crate::scheduler::process::set_pgid(target, new_pgid) {
-        Ok(()) => 0,
+        Ok(()) => {
+            // A graphics holder moving into or out of seat0's foreground group
+            // changes who owns the glass.
+            crate::drivers::glass::reconcile();
+            0
+        }
         Err(e) => e.as_errno(),
     }
 }

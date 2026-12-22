@@ -12,10 +12,11 @@
 //! icons are not wired yet. The right margin's up/down arrows scroll the visible
 //! apps by one row, its PgUp/PgDn buttons jump between the four pages, and the
 //! bottom strip's Quit exits. At boot it runs as the home screen from
-//! `/etc/services.d/launcher.service` and claims `/dev/touch0` home mode,
-//! which draws over the panel console while the status strip, GNSS and network
-//! keep running; a launched app taking app mode suspends home mode, and the
-//! kernel hands home mode back when the app leaves.
+//! `/etc/services.d/launcher.service`: it joins seat0 as its foreground group
+//! through `/dev/glass` and claims `/dev/touch0` home mode, which draws over
+//! the panel console while the status strip, GNSS and network keep running.
+//! A launched program inherits the seat and the group, so when it asks for the
+//! glass it owns it, and when it exits the glass comes back here.
 
 extern crate alloc;
 
@@ -34,6 +35,7 @@ mod font_lumen;
 use font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FONT_LAST};
 
 const TOUCH_IOC_HOME_MODE: u32 = 0x4907;
+const GLASS_SETCTTY: u32 = 0x4B01;
 const TOUCH_IOC_APP_BUTTON: u32 = 0x4906;
 const TOUCH_IOC_APP_TAP: u32 = 0x4908;
 const TAP_PRESENT: isize = 1 << 20;
@@ -273,11 +275,11 @@ fn app_command(idx: usize) -> Option<(&'static str, &'static [&'static [u8]])> {
     }
 }
 
-/// Runs `path` as a child and waits for it to exit. The child takes the glass
-/// through app mode, which suspends this process's home mode; when it leaves
-/// app mode or exits, the kernel returns home mode here. Home mode is then
-/// reclaimed (a no-op when the kernel already returned it) and stale input
-/// dropped before the caller redraws.
+/// Runs `path` as a child and waits for it to exit. The child is in this
+/// process's foreground group, so the glass goes to it when it asks for
+/// graphics and returns here when it releases or exits. Home mode is then
+/// reclaimed (a no-op while the glass is already here) and stale input dropped
+/// before the caller redraws.
 fn run_app(touch_fd: i32, path: &str, args: &[&[u8]]) {
     let haptic_fd = open("/dev/haptic0", O_RDONLY) as i32;
     if haptic_fd >= 0 {
@@ -344,6 +346,18 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
     if !decompress_icons(&mut icon_pixels, &ICON_DATA_LZSS) {
         out("launcher: icon data decode failed\n");
         return 1;
+    }
+
+    // Join seat0 as its foreground group, as a display server acquires its
+    // virtual terminal. Programs started from here inherit the seat and the
+    // group, so they own the glass while they run and it comes back here when
+    // they exit.
+    let glass_fd = open("/dev/glass", O_RDONLY) as i32;
+    if glass_fd < 0 || ioctl(glass_fd, GLASS_SETCTTY, 0) < 0 {
+        out("launcher: could not join seat0\n");
+    }
+    if glass_fd >= 0 {
+        close(glass_fd);
     }
 
     let touch_fd = open("/dev/touch0", O_RDONLY) as i32;

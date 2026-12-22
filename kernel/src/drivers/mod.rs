@@ -15,6 +15,7 @@ pub mod flash;
 pub mod font;
 pub mod frame_sender;
 pub mod gamepad;
+pub mod glass;
 pub mod gamepad_geom;
 pub mod font_box;
 pub mod font_lumen;

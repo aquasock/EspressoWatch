@@ -136,26 +136,6 @@ pub fn request_disconnect() {
     WIFI_CMD_QUEUE.lock().push(WifiCmd::Disconnect);
 }
 
-/// True while a process has parked Wi-Fi, Reticulum and other background
-/// services for the emulator. Read by the GNSS, status-bar and panel tasks so
-/// they stop waking the CPU; the net task keeps only BLE alive.
-static EMU_MODE: AtomicBool = AtomicBool::new(false);
-/// True when the parked glass belongs to a generic launcher app (the Files
-/// app) rather than the Game Boy emulator: the panel, status strip, network
-/// and touch margins are parked or repurposed the same way, but the emulator's
-/// gamepad and LOAD/SAVE/SEL/STRT margins are not shown.
-static APP_MODE: AtomicBool = AtomicBool::new(false);
-/// True when the glass belongs to the boot launcher acting as the home screen.
-/// Unlike APP_MODE this does not park the status strip, GNSS or network: the
-/// home screen owns the framebuffer and margin buttons while the clock, battery
-/// and network services stay live.
-static HOME_MODE: AtomicBool = AtomicBool::new(false);
-static EMU_OWNER: AtomicU32 = AtomicU32::new(0);
-/// Pid of the home launcher whose home mode an app or the emulator took over,
-/// or 0. Home mode yields the glass instead of refusing with Busy, and when the
-/// app or emulator owner leaves or is reaped the glass goes back to this pid if
-/// it is still alive, without a console redraw in between.
-static HOME_SUSPENDED: AtomicU32 = AtomicU32::new(0);
 /// Cooperative stop request from Pusher A, consumed by the emulator through
 /// `WLAN_EMU_STOP` so it can save and exit cleanly instead of being killed.
 static EMU_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -165,37 +145,58 @@ static EMU_STATE_CMD: AtomicU8 = AtomicU8::new(0);
 pub const EMU_STATE_LOAD: u8 = 1;
 pub const EMU_STATE_SAVE: u8 = 2;
 
+// The screen modes below are shims over `glass`, which decides who owns the
+// glass from seat0's foreground process group. They keep the old names so the
+// net loop, GNSS, status strip, touch and power key read the same answers
+// until parking and input become requests of their own.
+
+/// True while the glass owner parks the network side: an app or the emulator.
 pub fn emu_mode() -> bool {
-    EMU_MODE.load(Ordering::Relaxed)
+    matches!(
+        crate::drivers::glass::kind(),
+        crate::drivers::glass::KIND_APP | crate::drivers::glass::KIND_EMU
+    )
 }
 
-/// True while a launcher app (not the emulator) owns the parked glass.
+/// True while a launcher app (not the emulator) owns the glass.
 pub fn app_mode() -> bool {
-    APP_MODE.load(Ordering::Relaxed)
+    crate::drivers::glass::kind() == crate::drivers::glass::KIND_APP
 }
 
-/// True while the boot launcher owns the glass as the home screen.
+/// True while the home launcher owns the glass.
 pub fn home_mode() -> bool {
-    HOME_MODE.load(Ordering::Relaxed)
+    crate::drivers::glass::kind() == crate::drivers::glass::KIND_HOME
 }
 
-/// True while either a parked launcher app or the home launcher owns the glass
-/// and margin buttons.
+/// True while margin buttons and taps go to a graphics program rather than the
+/// console: a home or app owner, or a frozen glass, where they are dropped.
 pub fn launcher_owns_glass() -> bool {
-    APP_MODE.load(Ordering::Relaxed) || HOME_MODE.load(Ordering::Relaxed)
+    matches!(
+        crate::drivers::glass::kind(),
+        crate::drivers::glass::KIND_HOME | crate::drivers::glass::KIND_APP
+    ) || crate::drivers::glass::mode() == crate::drivers::glass::MODE_FROZEN
 }
 
-/// True when the calling process owns the current app or home mode.
+/// True when the calling process is the home or app owner of the glass.
 pub fn app_owned_by_current() -> bool {
     match crate::scheduler::process::get_current_pid() {
-        Some(pid) => launcher_owns_glass() && EMU_OWNER.load(Ordering::Relaxed) == pid,
+        Some(pid) => {
+            matches!(
+                crate::drivers::glass::kind(),
+                crate::drivers::glass::KIND_HOME | crate::drivers::glass::KIND_APP
+            ) && crate::drivers::glass::owner() == pid
+        }
         None => false,
     }
 }
 
-/// Pid that owns emulator mode, or 0 when no emulator is running.
+/// Pid of the emulator that owns the glass, or 0.
 pub fn emu_owner() -> u32 {
-    EMU_OWNER.load(Ordering::Relaxed)
+    if crate::drivers::glass::kind() == crate::drivers::glass::KIND_EMU {
+        crate::drivers::glass::owner()
+    } else {
+        0
+    }
 }
 
 /// Asks the emulator owning emulator mode to stop cleanly (Pusher A).
@@ -218,159 +219,40 @@ pub fn take_emu_state() -> u8 {
     EMU_STATE_CMD.swap(0, Ordering::AcqRel)
 }
 
-/// Parks the network side for the calling process. Idempotent for its owner.
+/// Drops stale stop and save-state requests when the glass changes hands, so a
+/// press meant for one owner never reaches the next.
+pub fn reset_emu_requests() {
+    EMU_STOP_REQUESTED.store(false, Ordering::Release);
+    EMU_STATE_CMD.store(0, Ordering::Release);
+}
+
+/// Old emulator mode: graphics with the gamepad chrome, network parked.
 pub fn enter_emu_mode() -> KResult<()> {
-    let pid = crate::scheduler::process::get_current_pid()
-        .ok_or(KError::PermissionDenied)?;
-    let owner = EMU_OWNER.load(Ordering::Relaxed);
-    if EMU_MODE.load(Ordering::Acquire) && owner != pid {
-        return Err(KError::Busy);
-    }
-    let was = EMU_MODE.load(Ordering::Acquire);
-    let was_app = APP_MODE.load(Ordering::Acquire);
-    let was_home = HOME_MODE.load(Ordering::Acquire);
-    suspend_home(owner, pid);
-    EMU_OWNER.store(pid, Ordering::Relaxed);
-    EMU_MODE.store(true, Ordering::Release);
-    APP_MODE.store(false, Ordering::Release);
-    HOME_MODE.store(false, Ordering::Release);
-    if !was || was_app || was_home {
-        EMU_STOP_REQUESTED.store(false, Ordering::Release);
-        EMU_STATE_CMD.store(0, Ordering::Release);
-        let _ = crate::drivers::margins::hide_for_emu();
-        crate::drivers::margins::reset_emu_left();
-        let _ = crate::drivers::margins::paint_emu_right();
-        let _ = crate::drivers::gamepad::paint();
-    }
-    Ok(())
+    crate::drivers::glass::request(crate::drivers::glass::KIND_EMU)
 }
 
-/// Parks the network side and console for a launcher app such as Files, and
-/// repaints the margins with the app labels (PgUp/PgDn/Up). Idempotent for its
-/// owner.
+/// Old app mode: graphics with the app margins, network parked.
 pub fn enter_app_mode() -> KResult<()> {
-    let pid = crate::scheduler::process::get_current_pid()
-        .ok_or(KError::PermissionDenied)?;
-    let owner = EMU_OWNER.load(Ordering::Relaxed);
-    if EMU_MODE.load(Ordering::Acquire) && owner != pid {
-        return Err(KError::Busy);
-    }
-    let was = EMU_MODE.load(Ordering::Acquire);
-    let was_app = APP_MODE.load(Ordering::Acquire);
-    suspend_home(owner, pid);
-    EMU_OWNER.store(pid, Ordering::Relaxed);
-    EMU_MODE.store(true, Ordering::Release);
-    APP_MODE.store(true, Ordering::Release);
-    HOME_MODE.store(false, Ordering::Release);
-    if !was || !was_app {
-        EMU_STOP_REQUESTED.store(false, Ordering::Release);
-        EMU_STATE_CMD.store(0, Ordering::Release);
-        let _ = crate::drivers::margins::paint_app();
-    }
-    Ok(())
+    crate::drivers::glass::request(crate::drivers::glass::KIND_APP)
 }
 
-/// Claims the glass and margin buttons for the boot launcher's home screen.
-/// Unlike app mode this leaves the status strip, GNSS and network running; the
-/// panel console simply parks its drawing while home mode is active.
-/// Idempotent for its owner.
+/// Old home mode: graphics with the app margins, network left running.
 pub fn enter_home_mode() -> KResult<()> {
-    let pid = crate::scheduler::process::get_current_pid()
-        .ok_or(KError::PermissionDenied)?;
-    let owner = EMU_OWNER.load(Ordering::Relaxed);
-    if HOME_MODE.load(Ordering::Acquire) && owner == pid {
-        return Ok(());
-    }
-    if (EMU_MODE.load(Ordering::Acquire) || HOME_MODE.load(Ordering::Acquire)) && owner != pid {
-        return Err(KError::Busy);
-    }
-    EMU_OWNER.store(pid, Ordering::Relaxed);
-    EMU_MODE.store(false, Ordering::Release);
-    APP_MODE.store(false, Ordering::Release);
-    HOME_MODE.store(true, Ordering::Release);
-    EMU_STOP_REQUESTED.store(false, Ordering::Release);
-    EMU_STATE_CMD.store(0, Ordering::Release);
-    let _ = crate::drivers::margins::paint_app();
-    Ok(())
+    crate::drivers::glass::request(crate::drivers::glass::KIND_HOME)
 }
 
-/// Releases home mode and restores the main margins and panel console.
 pub fn leave_home_mode() -> KResult<()> {
-    let pid = crate::scheduler::process::get_current_pid()
-        .ok_or(KError::PermissionDenied)?;
-    let _ = HOME_SUSPENDED.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Relaxed);
-    if HOME_MODE.load(Ordering::Acquire) && EMU_OWNER.load(Ordering::Relaxed) == pid {
-        HOME_MODE.store(false, Ordering::Release);
-        EMU_OWNER.store(0, Ordering::Relaxed);
-        EMU_STOP_REQUESTED.store(false, Ordering::Release);
-        EMU_STATE_CMD.store(0, Ordering::Release);
-        let _ = crate::drivers::margins::paint();
-        crate::drivers::panelterm::request_redraw();
-    }
-    Ok(())
+    crate::drivers::glass::release_current()
 }
 
-/// Resumes the network side and main margins when the launcher app leaves.
 pub fn leave_app_mode() -> KResult<()> {
-    let pid = crate::scheduler::process::get_current_pid()
-        .ok_or(KError::PermissionDenied)?;
-    if EMU_OWNER.load(Ordering::Relaxed) == pid {
-        release_glass();
-    }
-    Ok(())
+    crate::drivers::glass::release_current()
 }
 
-/// Resumes the network side when the owner leaves emulator mode.
 pub fn leave_emu_mode() -> KResult<()> {
-    let pid = crate::scheduler::process::get_current_pid()
-        .ok_or(KError::PermissionDenied)?;
-    if EMU_OWNER.load(Ordering::Relaxed) == pid {
-        release_glass();
-    }
-    Ok(())
+    crate::drivers::glass::release_current()
 }
 
-/// Called from process reap so a killed or crashed emulator still restores
-/// the services it parked.
-pub fn emu_process_exit(pid: u32) {
-    let _ = HOME_SUSPENDED.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Relaxed);
-    if EMU_OWNER.load(Ordering::Relaxed) == pid {
-        crate::drivers::touch::clear_pending_buttons();
-        release_glass();
-    }
-}
-
-/// Records the home launcher `owner` as suspended when `pid`, a different
-/// process, takes the glass from home mode for an app or the emulator.
-fn suspend_home(owner: u32, pid: u32) {
-    if HOME_MODE.load(Ordering::Acquire) && owner != 0 && owner != pid {
-        HOME_SUSPENDED.store(owner, Ordering::Release);
-    }
-}
-
-/// Ends the current app, emulator or home claim. If an app or the emulator had
-/// taken the glass from a home launcher that is still alive, home mode goes
-/// straight back to it with the launcher margins and no console redraw, and
-/// the launcher repaints its own frame; otherwise the main chrome and panel
-/// console return.
-fn release_glass() {
-    let was_home = HOME_MODE.load(Ordering::Acquire);
-    let home = HOME_SUSPENDED.swap(0, Ordering::AcqRel);
-    EMU_MODE.store(false, Ordering::Release);
-    APP_MODE.store(false, Ordering::Release);
-    EMU_STOP_REQUESTED.store(false, Ordering::Release);
-    EMU_STATE_CMD.store(0, Ordering::Release);
-    if !was_home && home != 0 && !crate::scheduler::process::has_exited(home) {
-        EMU_OWNER.store(home, Ordering::Relaxed);
-        HOME_MODE.store(true, Ordering::Release);
-        let _ = crate::drivers::margins::paint_app();
-    } else {
-        HOME_MODE.store(false, Ordering::Release);
-        EMU_OWNER.store(0, Ordering::Relaxed);
-        let _ = crate::drivers::margins::paint();
-        crate::drivers::panelterm::request_redraw();
-    }
-}
 pub fn current_ip() -> Option<[u8; 4]> {
     *CURRENT_IP.lock()
 }

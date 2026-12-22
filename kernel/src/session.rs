@@ -446,6 +446,11 @@ impl SessionChannel {
         if let Some(idx) = self.pty_index() {
             crate::drivers::pty::channel_set_pgrp(idx, pgid);
         }
+        // seat0's foreground group owns the glass, so handing the terminal to a
+        // job hands it the glass too.
+        if self.id == PANEL_SESSION {
+            crate::drivers::glass::reconcile();
+        }
     }
 
     /// Attaches a pty pair to this channel and returns its index.
@@ -640,7 +645,12 @@ fn pop(ring: &Mutex<VecDeque<u8>>, buf: &mut [u8]) -> usize {
 
 static SESSIONS: Mutex<BTreeMap<SessionId, Arc<SessionChannel>>> = Mutex::new(BTreeMap::new());
 
-static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+/// Remote sessions are numbered after the two fixed ids. Starting at 1 gave the
+/// first SSH or rnsh login after boot the panel's id, and inserting it replaced
+/// seat0 in `SESSIONS`, so panel keys and the glass foreground group went to
+/// that login.
+static NEXT_ID: AtomicU32 = AtomicU32::new(PANEL_SESSION + 1);
+const _: () = assert!(UART_SESSION < PANEL_SESSION);
 
 pub fn create(kind: ChannelKind, user: Option<String>) -> Arc<SessionChannel> {
     let id = match kind {

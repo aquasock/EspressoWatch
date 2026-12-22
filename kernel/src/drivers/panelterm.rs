@@ -207,7 +207,7 @@ fn panel_task(arg: usize) {
     let rx_len = 64usize;
     let mut last_blink_phase = true;
     loop {
-        if crate::drivers::wifi::emu_mode() || crate::drivers::wifi::home_mode() {
+        if crate::drivers::glass::console_parked() {
             // A foreground emulator/app or the home launcher owns the glass;
             // keep the console task out of its fallback wakeups and stop
             // drawing behind it.
