@@ -670,3 +670,51 @@ Step 3 of the architecture plan is complete. Next come the items found during st
 - User Test: PASS
 
 ---
+
+## 19 COMMIT Unreleased 2026-12-22T15:47:03-07:00
+
+#### Coming From:
+
+Unreleased 2085389
+
+#### Purpose:
+
+Give every program an environment at spawn, start `#!` scripts by name and give scripts positional parameters, in place of the shared `/run/sh.env` and the Launcher's `sh /bin/gbc-menu`.
+
+#### Outcome:
+
+Syscall 6 (spawn) now takes an `envp` array as its fourth argument, and `kernel/src/fs/elf.rs` `write_args` lays out `[argc][argv][NULL][envp][NULL][strings]` at the top of the child's data slot. The new `kernel/src/fs/exec.rs` `prepare` starts a file whose first line is `#!interpreter [arg]` by its interpreter, as Linux `binfmt_script` does, using the pure parser and blob layout in the new `kernel/src/fs/exec_args.rs`; `sys_spawn` in `kernel/src/syscall/handler.rs` and the fallback shell's `spawn_child` in `kernel/src/shell/commands/mod.rs` both go through it. `userland/libc/src/lib.rs` keeps the blob from `_start` for `environ`, `env_entry` and `getenv`, `spawn` passes the caller's own environment and the new `spawn_env` an explicit one. `/bin/sh` stores variables with an exported flag, passes only exported ones to children, imports its environment at start or reads `/etc/profile` when it is empty, and gives scripts and `sh -c cmd name args` `$0` to `$9`, `$#`, `$*`, `$@` and `shift`; `$(...)` is handed every variable and the positional parameters because the shell cannot fork, and `"$@"` is joined like `"$*"`. `env` and `printenv` read their own environment and `env [-i] NAME=v cmd` runs a command with assignments; `/bin/export` was removed from the build, and because `/bin` persists across flashes `kernel/src/main.rs` now deletes the names in `RETIRED_BINARIES` at boot. The Launcher starts `/bin/gbc-menu` by name, and the boot `/etc/rc` no longer runs `sh /etc/profile`, which had only fed the shared file. The audio-task foreign-stack deferrals noted in entry 18 resolved through addr2line into `esp_wifi::compat::common::receive_queued`, the known esp-wifi case of API-002, and were dropped from open items at the operator's request. New host harness `tools/tests/exec_args_tests.py` covers `#!` parsing and the blob layout; README, `docs/ARCHITECTURE.md` and the new API-029 record describe the model. The release build was clean, the host suite passed 725 of 725 tests, and image `/tmp/eswatch_env2.img` (2,888,512 bytes of application, sha256 `1bb4b0dfd25d322ad13e144806cb501e959f58292d8d6927a537092452764585`) was flashed with the hash verified. On the watch `sh -c 'echo [$1] [$#] [$0]' x a b` printed `[a] [2] [x]`, an exported variable reached `printenv` and an unexported one did not, `env BAZ=3 printenv BAZ` printed 3, a `#!` script started by name printed its parameters before and after `shift`, `/bin/export` was gone, and over SSH the serial shell's variables were absent and `USER` and `HOME` were the account's. The operator tapped GBC in the Launcher, played a game through the picker and returned, and reported `works great. pass`. The core-syntax audit of the changed `.ai/` files passed.
+
+#### Next Steps:
+
+Step 4 of the architecture plan comes next: `xdg-open`, `mime.types`, `mimeapps.list` and `.desktop` files, with Enter on a file in Files opening it through `xdg-open`, then step 5, the Launcher building its grid from the `.desktop` files. Carried items remain Files touch row selection, hp_stone slow frames and audio drops, the 120 MHz memory test, the 300-boot soak, the README's untested rnsh items and the `units.state.tmp` rename.
+
+#### Files Modified:
+
+- README.md
+- docs/ARCHITECTURE.md
+- kernel/build.rs
+- kernel/src/fs/elf.rs
+- kernel/src/fs/exec.rs
+- kernel/src/fs/exec_args.rs
+- kernel/src/fs/mod.rs
+- kernel/src/main.rs
+- kernel/src/prelude.rs
+- kernel/src/shell/commands/mod.rs
+- kernel/src/syscall/handler.rs
+- tools/tests/exec_args_host/main.rs
+- tools/tests/exec_args_tests.py
+- userland/apps/src/bin/env.rs
+- userland/apps/src/bin/export.rs
+- userland/apps/src/bin/launcher.rs
+- userland/apps/src/bin/printenv.rs
+- userland/apps/src/bin/sh.rs
+- userland/libc/src/lib.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

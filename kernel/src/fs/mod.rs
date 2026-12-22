@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 pub mod elf;
+pub mod exec;
+pub mod exec_args;
 pub mod espfs;
 pub mod fat32;
 pub mod fat_names;

@@ -13,13 +13,14 @@ extern "Rust" {
     fn main(argc: i32, argv: *const *const u8) -> i32;
 }
 
-/// Entry point. The kernel hands one usize in a2: a pointer to the argv blob it
-/// wrote into the top of this program's data slot, laid out as
+/// Entry point. The kernel hands one usize in a2: a pointer to the argument blob
+/// it wrote into the top of this program's data slot, laid out as
 ///
-///     [argc: u32][argv[0]]..[argv[argc-1]][NULL][strings...]
+///     [argc: u32][argv[0]]..[argv[argc-1]][NULL][envp...][NULL][strings...]
 ///
-/// main takes two parameters and the kernel only passes one, so `_start` unpacks:
-/// argc is the first word and argv is the blob plus four.
+/// main takes two parameters and the kernel only passes one, so `_start` hands
+/// the blob to `__libc_start`, which keeps it for `environ` and unpacks: argc is
+/// the first word and argv is the blob plus four.
 ///
 /// The `entry` below is load-bearing and easy to leave out.
 ///
@@ -31,22 +32,80 @@ extern "Rust" {
 /// by eight and brings it to a2. Reading a10 directly would work today and break
 /// the day the compiler picks call4 or call12.
 ///
-/// Then, since call4 rotates the callee's window by four, the caller's a6..a9 land
-/// in the callee's a2..a5 -- so argc in a6 and argv in a7 is what puts them in
-/// main's a2 and a3.
+/// Then, since call4 rotates the callee's window by four, the caller's a6 lands in
+/// the callee's a2 -- so the blob in a6 is `__libc_start`'s argument.
 #[no_mangle]
 #[unsafe(naked)]
 pub unsafe extern "C" fn _start() -> ! {
     core::arch::naked_asm!(
         "entry a1, 32",
-        "l32i  a6, a2, 0",
-        "addi  a7, a2, 4",
-        "call4 main",
-        "mov a2, a6",
-        "call4 exit",
+        "mov   a6, a2",
+        "call4 __libc_start",
         "loop:",
         "j loop"
     );
+}
+
+/// The argument blob `_start` was given; 0 before it runs.
+static mut ARG_BLOB: usize = 0;
+
+#[no_mangle]
+unsafe extern "C" fn __libc_start(blob: usize) -> ! {
+    ARG_BLOB = blob;
+    let argc = *(blob as *const u32) as i32;
+    let argv = (blob + 4) as *const *const u8;
+    exit(main(argc, argv))
+}
+
+/// This process's environment: the NULL-terminated `NAME=value` array the
+/// kernel placed after argv, like C's `environ`.
+pub fn environ() -> *const *const u8 {
+    unsafe {
+        let blob = ARG_BLOB;
+        if blob == 0 {
+            return core::ptr::null();
+        }
+        let argc = *(blob as *const u32) as usize;
+        (blob + 4 + (argc + 1) * 4) as *const *const u8
+    }
+}
+
+/// The `i`th entry of `environ()`, or `None` past its end.
+pub fn env_entry(i: usize) -> Option<&'static str> {
+    let env = environ();
+    if env.is_null() {
+        return None;
+    }
+    unsafe {
+        let mut k = 0usize;
+        while k < i {
+            if (*env.add(k)).is_null() {
+                return None;
+            }
+            k += 1;
+        }
+        let p = *env.add(i);
+        if p.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while *p.add(len) != 0 {
+            len += 1;
+        }
+        Some(core::str::from_utf8_unchecked(core::slice::from_raw_parts(p, len)))
+    }
+}
+
+/// The value of `name` in this process's environment, like C's `getenv`.
+pub fn getenv(name: &str) -> Option<&'static str> {
+    let mut i = 0usize;
+    while let Some(e) = env_entry(i) {
+        if e.len() > name.len() && e.as_bytes()[name.len()] == b'=' && e.starts_with(name) {
+            return Some(&e[name.len() + 1..]);
+        }
+        i += 1;
+    }
+    None
 }
 
 /// The `i`th argument as a string.
@@ -243,8 +302,26 @@ pub fn exit(code: i32) -> ! {
 /// The kernel copies argv into the child's memory before returning, so it does not
 /// have to outlive this call. Passing a pointer this process does not own returns
 /// EFAULT rather than corrupting anything, which is why this is not `unsafe`.
+/// Starts `path` with `argv` and this process's own environment, as
+/// `posix_spawn(..., environ)` does. A `#!` script runs by its interpreter.
 pub fn spawn(path: &str, argv: *const *const u8) -> isize {
-    unsafe { syscall(6, path.as_ptr() as usize, path.len(), argv as usize, 0, 0, 0) }
+    spawn_env(path, argv, environ())
+}
+
+/// Starts `path` with `argv` and the environment `envp` (NULL-terminated
+/// `NAME=value` strings; null for an empty one), as `execve` takes it.
+pub fn spawn_env(path: &str, argv: *const *const u8, envp: *const *const u8) -> isize {
+    unsafe {
+        syscall(
+            6,
+            path.as_ptr() as usize,
+            path.len(),
+            argv as usize,
+            envp as usize,
+            0,
+            0,
+        )
+    }
 }
 
 /// ioctl(fd, cmd, arg) -> resultado | -errno. `arg` es un `usize` opaco: para órdenes con

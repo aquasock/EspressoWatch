@@ -257,13 +257,12 @@ fn tap_target(fx: isize, fy: isize, top_row: usize) -> Option<usize> {
     None
 }
 
-/// The program an icon launches and its NUL-terminated argv. GBC runs the
-/// gbc-menu script through `/bin/sh` because the kernel does not yet start a
-/// `#!` script by name.
+/// The program an icon launches and its NUL-terminated argv. gbc-menu is a
+/// `#!/bin/sh` script, which the kernel runs by its interpreter.
 fn app_command(idx: usize) -> Option<(&'static str, &'static [&'static [u8]])> {
     match ICON_LABELS[idx] {
         "FILES" => Some(("/bin/files", &[b"files\0"])),
-        "GBC" => Some(("/bin/sh", &[b"sh\0", b"/bin/gbc-menu\0"])),
+        "GBC" => Some(("/bin/gbc-menu", &[b"gbc-menu\0"])),
         _ => None,
     }
 }

@@ -996,6 +996,14 @@ fn content_matches(fd: vfs::Fd, want: &[u8]) -> bool {
     true
 }
 
+/// Programs that were once installed into /bin and have left the build. /bin
+/// persists across flashes and install_userland only adds and replaces, so a
+/// retired program would otherwise stay runnable at its old version; the names
+/// are listed, rather than /bin swept, so files installed there by hand stay.
+/// `export` left when the shell's `export` became the only one: a child cannot
+/// change its parent's environment.
+const RETIRED_BINARIES: &[&str] = &["export"];
+
 fn install_userland() {
     if userland_bin::USERLAND_BINARIES.is_empty() {
         println!("[kernel] userland not embedded");
@@ -1003,6 +1011,12 @@ fn install_userland() {
     }
 
     let _ = vfs::mkdir("/bin");
+    for name in RETIRED_BINARIES {
+        let path = alloc::format!("/bin/{}", name);
+        if vfs::unlink(&path).is_ok() {
+            println!("[kernel] removed retired /bin/{}", name);
+        }
+    }
 
     let mut n = 0u32;
     for (name, bytes) in userland_bin::USERLAND_BINARIES {
@@ -1150,7 +1164,7 @@ fn init_etc_files() {
             vfs::OpenFlags::CREATE.0 | vfs::OpenFlags::WRONLY.0 | vfs::OpenFlags::TRUNC.0,
         ),
     ) {
-        let rc_content = b"# EspressoOS Startup Script (system-owned, rewritten every boot)\n/bin/echo [rc] System started!\nsh /etc/profile\nsh /etc/rc.local\n";
+        let rc_content = b"# EspressoOS Startup Script (system-owned, rewritten every boot)\n/bin/echo [rc] System started!\nsh /etc/rc.local\n";
         let _ = vfs::write(fd, rc_content);
         let _ = vfs::close(fd);
     }

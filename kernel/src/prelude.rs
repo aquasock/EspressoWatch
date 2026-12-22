@@ -104,7 +104,7 @@ pub mod layout {
     pub const PSRAM_SIZE: usize = 8 * 1024 * 1024;
     // 16K, no 8K. En Xtensa la excepción/syscall corre sobre la pila de la tarea
     // interrumpida, así que la pila de una tarea de usuario sostiene sus frames MÁS los
-    // del kernel durante un syscall -- y `spawn` (load_elf + relocación + write_argv +
+    // del kernel durante un syscall -- y `spawn` (load_elf + relocación + write_args +
     // register_process) es el camino más profundo. Con 8K, init desbordaba justo ahí,
     // pisaba sus propios slots de spill de registros, y el crash parecía un bug de
     // context-switch (no lo era: el scheduler preserva registros, verificado en hardware).

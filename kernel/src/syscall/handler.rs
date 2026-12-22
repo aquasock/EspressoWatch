@@ -321,7 +321,7 @@ fn sys_exit(args: &[usize]) -> isize {
 /// Most arguments a process can hand `spawn`.
 ///
 /// The walk terminates without this: `user_argv` cannot step outside the caller's
-/// region, and `write_argv` refuses a blob that will not fit a 16 KB slot. The limit
+/// region, and `write_args` refuses a blob that will not fit a 16 KB slot. The limit
 /// is here because the Vec<String> is built BEFORE either of those bites -- a
 /// thousand pointers to short strings would allocate a thousand kernel Strings and
 /// only then be told the blob was too big.
@@ -371,10 +371,13 @@ fn user_argv(argv_ptr: usize) -> KResult<Vec<String>> {
 ///
 ///     arg 0,1 = path (ptr, len) in the caller's memory
 ///     arg 2   = argv: NULL-terminated *const *const u8 in the caller's memory, or 0
+///     arg 3   = envp: NULL-terminated `NAME=value` strings, or 0 for an empty
+///               environment
 ///
-/// argv is copied into the child's slot, which is what execve does and for the same
-/// reason: the array the parent holds is in the parent's memory, and the child has
-/// its own.
+/// argv and envp are copied into the child's slot, which is what execve does and
+/// for the same reason: the arrays the parent holds are in the parent's memory, and
+/// the child has its own. A file starting with `#!` is run by its interpreter
+/// (`fs::exec`).
 ///
 /// The second form of this call -- a raw entry point, taken when arg 2 was non-zero
 /// -- is gone. Nothing used it; all five callers in the tree passed 0. What it did
@@ -401,24 +404,23 @@ fn sys_spawn(args: &[usize]) -> isize {
         argv.push(String::from(path));
     }
 
-    let loaded = match crate::fs::elf::load_elf(path) {
-        Ok(l) => l,
+    let envp = match user_argv(arg(args, 3)) {
+        Ok(v) => v,
         Err(e) => return e.as_errno(),
     };
 
     let refs: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
-    let argv_ptr = match crate::fs::elf::write_argv(&loaded, &refs) {
+    let env_refs: Vec<&str> = envp.iter().map(|s| s.as_str()).collect();
+    let prepared = match crate::fs::exec::prepare(path, &refs, &env_refs) {
         Ok(p) => p,
-        Err(e) => {
-            // Nothing owns the image yet, so the slot is ours to drop.
-            crate::mm::psram_exec::slot_free(loaded.slot);
-            return e.as_errno();
-        }
+        Err(e) => return e.as_errno(),
     };
+    let loaded = prepared.loaded;
+    let argv_ptr = prepared.args_ptr;
 
     let entry: fn(usize) = unsafe { core::mem::transmute(loaded.entry as usize) };
     let prio = crate::scheduler::process::nice_to_prio(crate::scheduler::process::caller_nice());
-    let stack_spawn = if path.ends_with("/gbc") {
+    let stack_spawn = if prepared.image.ends_with("/gbc") {
         crate::scheduler::spawn_blocked_internal_stack
     } else {
         crate::scheduler::spawn_blocked

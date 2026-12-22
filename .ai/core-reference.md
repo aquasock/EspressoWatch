@@ -171,6 +171,8 @@ rules:
 | What is drawn in the glass margins around the framebuffer | `DEV-011` |
 | How does a launcher app like Files claim the margins and receive button presses | `DEV-023`, `API-028` |
 | How does the home launcher receive icon taps and get the glass back from an app it started | `DEV-023`, `API-027` |
+| How does a program get its arguments and environment, and how does a `#!` script start | `API-029` |
+| Why does a variable set in one shell not appear in another, or in a child | `API-029` |
 | Which glyph tables does the firmware font resolve, and where do the arrow glyphs come from | `DEV-012` |
 | How is the DRV2605 haptic motor driven, and why must its rail be raised first | `DEV-013`, `BRD-005` |
 | How is the CST9217/CST9220 touch controller brought up and polled | `DEV-014` |
@@ -341,6 +343,7 @@ API-025: "esp-hal 0.23.1's blocking I2C read and write wait forever for FIFO fla
 API-026: "POSIX _exit closes every file descriptor of the exiting process before the parent can collect its status, and Linux does it in do_exit through exit_files before exit_notify, so a parent may read a child's pipe to EOF and only then wait; this kernel closed fds only at reap, which deadlocked that pattern until fds moved to exit"
 API-028: "Linux evdev delivers input as 16-byte struct input_event records (timeval, u16 type, u16 code, s32 value on 32-bit) grouped by SYN_REPORT, with keys as EV_KEY value 1 press and 0 release under input-event-codes.h codes, single-touch as ABS_X/ABS_Y plus BTN_TOUCH, and an overflowed client buffer reported as SYN_DROPPED; this kernel's /dev/input/event0 uses that format for the glass owner"
 API-027: "A terminal belongs to its foreground process group, set by tcsetpgrp within the session and by TIOCSCTTY to the caller's group; KDSETMODE KD_GRAPHICS stops the console drawing on a virtual terminal; POSIX shells enable job control (-m) only when interactive, so a script's children stay in its group; this kernel models glass ownership on these"
+API-029: "POSIX execve hands a program argv and an envp of NAME=value strings (environ, getenv), the shell passes only exported variables to children, and Linux binfmt_script runs a #! file by its interpreter with [interpreter, optional argument, script path, argv[1..]]; spawn, libc and /bin/sh follow that model"
 ```
 
 ---
@@ -1804,6 +1807,24 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "tools/tests/margin_host/main.rs: case_layout_slots"
     - "Measurement on this watch 2026-12-22 (core-log entry 16 in the rolled-over log)"
   verification: "Confirmed on this watch 2026-12-22 (core-log entry 16 in the rolled-over log): the Launcher held graphics as kind gfx with /dev/input/event0 present; its margin keys paged and scrolled the grid and icon taps launched Files and gbc-menu; Files navigated with the layout keys and quit on the power key; a root files started from the serial console took the glass while an SSH session stayed connected and returned it to the Launcher when killed; a non-root SSH files was refused; and the operator reported `works great. pass`."
+
+- record_id: API-029
+  kind: EXTERNAL
+  topic_id: API
+  title: "POSIX execve and environ, the shell's export, and Linux binfmt_script, as the model for starting programs"
+  status: VERIFIED
+  verified_date: 2026-12-22
+  statement: "POSIX execve(path, argv, envp) gives the new program its arguments and its environment as two NULL-terminated arrays of strings, envp holding NAME=value entries that the program sees as environ and reads with getenv; nothing else of the caller's variables reaches it. In the System V process start-up layout the environment array follows argv's NULL. The POSIX shell keeps variables local to itself until export marks them, passes only exported variables to the commands it runs, runs $(...) in a subshell environment that sees every variable, and gives a script $0, the positional parameters $1.., $#, $* and $@, and shift. Linux binfmt_script runs a file whose first two bytes are #! by reading the first line for the interpreter path and at most one optional argument (the rest of the line, trimmed, as a single word), then running the interpreter with argv [interpreter, optional argument, script path, original argv[1..]] and the same envp; the line is read from a fixed-size buffer (BINPRM_BUF_SIZE, 256 bytes)."
+  consequence: "Syscall 6 (spawn) takes envp as its fourth argument, 0 meaning an empty environment, and kernel/src/fs/elf.rs write_args lays out [argc][argv][NULL][envp][NULL][strings] at the top of the child's 16 KB data slot, refusing a blob that would reach the image's own data. kernel/src/fs/exec.rs prepare reads up to SHEBANG_MAX (128) bytes and, for a #! file, loads the interpreter instead; the interpreter must be an ELF, so a script naming a script is refused, and a #! line longer than 128 bytes is refused rather than truncated. sys_spawn and the kernel fallback shell's spawn_child both start programs through prepare. libc's _start keeps the blob so environ, env_entry and getenv work; libc::spawn passes the caller's own environment and spawn_env an explicit one. /bin/sh stores each variable as NAME=value with an exported flag, passes only exported ones to children, and imports its environment at start, reading /etc/profile instead when that is empty, so login shells on the panel, serial, SSH and rnsh no longer share variables through a file. Because /bin/sh cannot fork, $(...) runs a new sh that is handed every variable, exported or not, and the shell's positional parameters; and \"$@\" is joined like \"$*\" because the shell has no word list. A child cannot change its parent's environment, so the /bin/export program was retired and the kernel deletes a leftover /bin/export at boot."
+  sources:
+    - "POSIX.1-2017 (The Open Group Base Specifications Issue 7): exec (execve, environ), getenv, Shell Command Language 2.5 Parameters and Variables, 2.12 Shell Execution Environment, export, shift"
+    - "System V Application Binary Interface, process initialization: argc, argv, NULL, envp, NULL on the initial stack"
+    - "Linux fs/binfmt_script.c (load_script) and include/uapi/linux/binfmts.h (BINPRM_BUF_SIZE)"
+    - "kernel/src/fs/exec_args.rs: parse_shebang, SHEBANG_MAX, blob_len, write_blob; kernel/src/fs/exec.rs: prepare; kernel/src/fs/elf.rs: write_args; kernel/src/syscall/handler.rs: sys_spawn, user_argv; kernel/src/shell/commands/mod.rs: spawn_child; kernel/src/main.rs: RETIRED_BINARIES, install_userland"
+    - "userland/libc/src/lib.rs: _start, __libc_start, environ, env_entry, getenv, spawn, spawn_env; userland/apps/src/bin/sh.rs: env_set, env_export, build_envp, init_env, run_capture, pos, pos_count, set_positional; userland/apps/src/bin/env.rs; userland/apps/src/bin/printenv.rs"
+    - "tools/tests/exec_args_host/main.rs: case_shebang, case_blob"
+    - "Measurement on this watch 2026-12-22 (core-log entry 19 in the rolled-over log)"
+  verification: "Confirmed on this watch 2026-12-22 (core-log entry 19 in the rolled-over log): on the serial console `sh -c 'echo [$1] [$#] [$0]' x a b` printed `[a] [2] [x]`; after `export FOO=1` and `BAR=2`, `printenv FOO` printed 1 while `printenv BAR` failed, `env BAZ=3 printenv BAZ` printed 3 and `$(printenv BAR)` printed 2; a #!/bin/sh script in /tmp started by name printed its $0, $1, $2, $# and, after shift, $1 and $*; /bin/export was gone after the reflash; over SSH the serial shell's FOO was absent, USER and HOME were the account's, an exported variable reached `sh -c` while an unexported one did not; and the Launcher's GBC icon starts /bin/gbc-menu by name."
 
 - record_id: DEV-007
   kind: DEVICE

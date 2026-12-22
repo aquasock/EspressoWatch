@@ -184,8 +184,14 @@ fn spawn_child(
         format!("/bin/{}", name)
     };
 
-    let loaded = match crate::fs::elf::load_elf(&path) {
-        Ok(l) => l,
+    // argv[0] is the name as typed, the way a real shell passes it. The fallback
+    // shell has no variables, so the environment is empty.
+    let mut argv: Vec<&str> = Vec::with_capacity(1 + args.len());
+    argv.push(name);
+    argv.extend_from_slice(args);
+
+    let prepared = match crate::fs::exec::prepare(&path, &argv, &[]) {
+        Ok(p) => p,
         Err(KError::NotFound) => {
             eprint_line(&format!("shell: command not found: {}", name));
             return Err(127);
@@ -195,25 +201,13 @@ fn spawn_child(
             return Err(126);
         }
     };
-
-    // argv[0] is the name as typed, the way a real shell passes it.
-    let mut argv: Vec<&str> = Vec::with_capacity(1 + args.len());
-    argv.push(name);
-    argv.extend_from_slice(args);
-
-    let argv_ptr = match crate::fs::elf::write_argv(&loaded, &argv) {
-        Ok(p) => p,
-        Err(e) => {
-            crate::mm::psram_exec::slot_free(loaded.slot);
-            eprint_line(&format!("shell: {}: {}", name, err_str(e)));
-            return Err(126);
-        }
-    };
+    let loaded = prepared.loaded;
+    let argv_ptr = prepared.args_ptr;
 
     let entry: fn(usize) = unsafe { core::mem::transmute(loaded.entry as usize) };
     // The emulator's core keeps its hottest call frames on the stack, so give
     // it the internal-SRAM stack slot when no other gbc holds it.
-    let stack_spawn = if path.ends_with("/gbc") {
+    let stack_spawn = if prepared.image.ends_with("/gbc") {
         scheduler::spawn_blocked_internal_stack
     } else {
         scheduler::spawn_blocked

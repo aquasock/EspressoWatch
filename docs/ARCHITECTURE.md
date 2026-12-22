@@ -19,7 +19,7 @@ the foreground process group of the seat0 session, the way a terminal does.
   The glass shows the most recent holder in the foreground group.
 - A parent hands the glass to its child and takes it back after `waitpid`, the
   way bash hands the terminal to vim. The Launcher starts Files or
-  `sh /bin/gbc-menu`, waits, then asks for graphics again and redraws.
+  `/bin/gbc-menu`, waits, then asks for graphics again and redraws.
 - If the foreground group is alive but holds no graphics while another
   process does, the glass freezes on the last frame and input is dropped.
   That happens between the picker and the game in `gbc-menu`, for example. It
@@ -69,12 +69,23 @@ the foreground process group of the seat0 session, the way a terminal does.
 Because a picker prints to whichever session started it, `$(files --pick)` works
 from an SSH or rnsh shell too, given root.
 
+## Programs, scripts and the environment
+
+- `spawn(path, argv, envp)` works like `execve`: the child gets its arguments and
+  its environment, and nothing else is shared. libc's `spawn` passes the
+  caller's own environment, as `posix_spawn` with `environ` does.
+- A file starting with `#!/bin/sh` runs by name, as Linux `binfmt_script` does,
+  so `gbc-menu` is started like any program.
+- `sh` keeps variables local until `export` marks them; children get only the
+  exported ones. Each login shell (panel, serial, SSH, rnsh) starts from
+  `/etc/profile` and its account, so sessions don't see each other's variables.
+- Scripts get `$0`, `$1`-`$9`, `$#`, `$*`, `$@` and `shift`.
+- Two differences from POSIX, because `sh` cannot fork: `$(...)` runs a new
+  `sh` that is handed every variable, exported or not, and `"$@"` joins the
+  arguments with spaces like `"$*"`.
+
 ## Next steps
 
-- The kernel starting `#!` scripts by name (binfmt_script), so the Launcher can run
-  `gbc-menu` directly.
-- Per-process environment passed at spawn, in place of the shared `/run/sh.env`,
-  and positional arguments for scripts.
 - Freedesktop-style app metadata: `.desktop` files, `mime.types`, `mimeapps.list`
   and an `xdg-open` tool, so Enter on a file in Files opens it with its handler.
   The Launcher will then build its grid from the `.desktop` files.

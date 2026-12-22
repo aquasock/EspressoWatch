@@ -2,7 +2,7 @@
 #![no_main]
 
 use libc::{
-    arg, chdir, close, dup2, getcwd, getpid, open, pipe, read, readdir, setpgid, spawn, tcsetpgrp,
+    arg, chdir, close, dup2, env_entry, getcwd, getpid, open, pipe, read, readdir, setpgid, spawn_env, tcsetpgrp,
     isatty, seek, set_raw, winsize, SEEK_END, SEEK_SET, Winsize,
     umask, uptime_ms, waitpid, write, yield_now, sleep_ms, O_APPEND, O_CREATE, O_RDONLY, O_TRUNC, O_WRONLY,
     PATH_MAX, WNOHANG,
@@ -47,10 +47,21 @@ static mut HISTORY_BUF: [[u8; LINE]; HISTORY_MAX] = [[0; LINE]; HISTORY_MAX];
 static mut HISTORY_LENS: [usize; HISTORY_MAX] = [0; HISTORY_MAX];
 static mut HISTORY_COUNT: usize = 0;
 
-static mut ENV_KEYS: [[u8; KEY_MAX]; ENV_MAX] = [[0; KEY_MAX]; ENV_MAX];
+/// One variable per entry, stored as `NAME=value\0` so an exported entry can be
+/// handed to `spawn_env` as an `envp` string without copying.
+const ENT: usize = KEY_MAX + 1 + VAL_MAX + 1;
+static mut ENV_ENT: [[u8; ENT]; ENV_MAX] = [[0; ENT]; ENV_MAX];
 static mut ENV_KLEN: [usize; ENV_MAX] = [0; ENV_MAX];
-static mut ENV_VALS: [[u8; VAL_MAX]; ENV_MAX] = [[0; VAL_MAX]; ENV_MAX];
 static mut ENV_VLEN: [usize; ENV_MAX] = [0; ENV_MAX];
+/// Exported variables go to every child's environment; the rest stay in this
+/// shell (POSIX `export`).
+static mut ENV_EXP: [bool; ENV_MAX] = [false; ENV_MAX];
+/// Positional parameters: `$0` and `$1`.. from `sh script a b` or
+/// `sh -c cmd name a b`. Pointers into the argument blob, which lives as long
+/// as the process.
+static mut POS: [&str; MAX_ARGV] = [""; MAX_ARGV];
+static mut POS_N: usize = 0;
+static mut POS_SHIFT: usize = 0;
 
 #[inline(never)]
 fn bshift(buf: &mut [u8], src: usize, dst: usize, count: usize) {
@@ -216,36 +227,72 @@ fn is_var_char(b: u8) -> bool {
     (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_'
 }
 
+fn env_find(key: &[u8]) -> Option<usize> {
+    unsafe {
+        for i in 0..ENV_MAX {
+            if ENV_KLEN[i] == key.len() && sub(&ENV_ENT[i], 0, key.len()) == key {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// Sets `key` to `val`. A new variable is not exported unless `export` marks it;
+/// an existing one keeps its flag, as in POSIX.
 fn env_set(key: &[u8], val: &[u8]) {
     if key.is_empty() || key.len() > KEY_MAX {
         return;
     }
-    unsafe {
-        let mut free_slot = None;
-        for i in 0..ENV_MAX {
-            if ENV_KLEN[i] == key.len() && sub(&ENV_KEYS[i], 0, key.len()) == key {
-                ENV_VLEN[i] = bcopy(&mut ENV_VALS[i], 0, val);
-                return;
+    let i = match env_find(key) {
+        Some(i) => i,
+        None => {
+            let free = unsafe { (0..ENV_MAX).find(|&i| ENV_KLEN[i] == 0) };
+            let Some(i) = free else { return };
+            unsafe {
+                ENV_KLEN[i] = bcopy(&mut ENV_ENT[i], 0, key);
+                ENV_ENT[i][key.len()] = b'=';
+                ENV_EXP[i] = false;
             }
-            if ENV_KLEN[i] == 0 && free_slot.is_none() {
-                free_slot = Some(i);
-            }
+            i
         }
-        if let Some(i) = free_slot {
-            ENV_KLEN[i] = bcopy(&mut ENV_KEYS[i], 0, key);
-            ENV_VLEN[i] = bcopy(&mut ENV_VALS[i], 0, val);
+    };
+    unsafe {
+        let kl = ENV_KLEN[i];
+        let vl = bcopy(&mut ENV_ENT[i][..ENT - 1], kl + 1, val);
+        ENV_VLEN[i] = vl;
+        ENV_ENT[i][kl + 1 + vl] = 0;
+    }
+}
+
+fn env_export(key: &[u8]) {
+    if env_find(key).is_none() {
+        env_set(key, b"");
+    }
+    if let Some(i) = env_find(key) {
+        unsafe { ENV_EXP[i] = true; }
+    }
+}
+
+fn env_set_exported(key: &[u8], val: &[u8]) {
+    env_set(key, val);
+    env_export(key);
+}
+
+fn env_unset(key: &[u8]) {
+    if let Some(i) = env_find(key) {
+        unsafe {
+            ENV_KLEN[i] = 0;
+            ENV_VLEN[i] = 0;
+            ENV_EXP[i] = false;
         }
     }
 }
 
-fn env_unset(key: &[u8]) {
+fn env_val(i: usize) -> &'static [u8] {
     unsafe {
-        for i in 0..ENV_MAX {
-            if ENV_KLEN[i] == key.len() && sub(&ENV_KEYS[i], 0, key.len()) == key {
-                ENV_KLEN[i] = 0;
-                ENV_VLEN[i] = 0;
-            }
-        }
+        let e = &*core::ptr::addr_of!(ENV_ENT[i]);
+        sub(e, ENV_KLEN[i] + 1, ENV_KLEN[i] + 1 + ENV_VLEN[i])
     }
 }
 
@@ -257,35 +304,46 @@ fn env_get<'a>(key: &[u8], out: &'a mut [u8; PATH_MAX]) -> Option<&'a [u8]> {
         }
         return None;
     }
-    unsafe {
-        for i in 0..ENV_MAX {
-            if ENV_KLEN[i] == key.len() && sub(&ENV_KEYS[i], 0, key.len()) == key {
-                let vl = bcopy(out, 0, sub(&ENV_VALS[i], 0, ENV_VLEN[i]));
-                return Some(sub(out, 0, vl));
-            }
-        }
-    }
-    None
+    let i = env_find(key)?;
+    let vl = bcopy(out, 0, env_val(i));
+    Some(sub(out, 0, vl))
 }
 
-fn sync_env_file() {
-    let fd = open("/run/sh.env", O_WRONLY | O_CREATE | O_TRUNC);
-    if fd < 0 {
-        return;
-    }
-    let fd = fd as i32;
+/// The `envp` array for a child: the exported variables, or with `all` every
+/// variable (a `$(...)` child, which POSIX would run as a subshell that sees
+/// them all). NULL-terminated, pointing into `ENV_ENT`.
+fn build_envp(out: &mut [*const u8; ENV_MAX + 1], all: bool) -> *const *const u8 {
+    let mut n = 0usize;
     unsafe {
         for i in 0..ENV_MAX {
-            let kl = ENV_KLEN[i];
-            if kl > 0 {
-                let _ = write(fd, &ENV_KEYS[i][..kl]);
-                let _ = write(fd, b"=");
-                let _ = write(fd, &ENV_VALS[i][..ENV_VLEN[i]]);
-                let _ = write(fd, b"\n");
+            if ENV_KLEN[i] > 0 && (all || ENV_EXP[i]) {
+                out[n] = core::ptr::addr_of!(ENV_ENT[i]) as *const u8;
+                n += 1;
             }
         }
     }
-    close(fd);
+    out[n] = core::ptr::null();
+    out.as_ptr()
+}
+
+/// The number of positional parameters after `shift`: `$#`.
+fn pos_count() -> usize {
+    unsafe { POS_N.saturating_sub(1 + POS_SHIFT) }
+}
+
+/// `$k`: `$0` is the script or `-c` name, `$1`.. the arguments after `shift`;
+/// empty past the end.
+fn pos(k: usize) -> &'static str {
+    unsafe {
+        if k == 0 {
+            return if POS_N > 0 { POS[0] } else { "sh" };
+        }
+        if k <= pos_count() {
+            POS[POS_SHIFT + k]
+        } else {
+            ""
+        }
+    }
 }
 
 #[inline(never)]
@@ -327,47 +385,39 @@ fn parse_env_blob(blob: &[u8], require_export_prefix: bool) {
                 line
             };
             if let Some((k, v, _)) = split_kv(assign) {
-                env_set(k, v);
+                env_set_exported(k, v);
             }
         }
         start = end + 1;
     }
 }
 
+/// The shell's starting variables, all exported: defaults, then the environment
+/// this shell was started with. A shell started with an empty environment -- a
+/// login shell from the kernel, ssh or rnsh, or one the Launcher starts -- reads
+/// `/etc/profile` instead, as a POSIX login shell does.
 fn init_env() {
-    env_set(b"OS", b"EspressoOS");
-    env_set(b"ARCH", b"xtensa-lx7");
-    env_set(b"SHELL", b"/bin/sh");
-    env_set(b"PATH", b"/bin");
-    env_set(b"HOME", b"/root");
-    env_set(b"USER", b"root");
-    env_set(b"TERM", b"xterm-256color");
+    env_set_exported(b"OS", b"EspressoOS");
+    env_set_exported(b"ARCH", b"xtensa-lx7");
+    env_set_exported(b"SHELL", b"/bin/sh");
+    env_set_exported(b"PATH", b"/bin");
+    env_set_exported(b"HOME", b"/root");
+    env_set_exported(b"USER", b"root");
+    env_set_exported(b"TERM", b"xterm-256color");
 
-    unsafe {
-        if USER_LEN > 0 {
-            let u = &(&*core::ptr::addr_of!(USER_BUF))[..USER_LEN];
-            env_set(b"USER", u);
+    let mut imported = false;
+    let mut i = 0usize;
+    while let Some(e) = env_entry(i) {
+        if let Some((k, v, _)) = split_kv(e.as_bytes()) {
+            env_set_exported(k, v);
+            imported = true;
         }
+        i += 1;
     }
 
-    // The whole table (16 entries of up to 20 + 128 bytes) is larger than a
-    // stack buffer should be; DIR_BUF is free at start-up.
-    let ebuf = unsafe { &mut *core::ptr::addr_of_mut!(DIR_BUF) };
-    let fd = open("/run/sh.env", O_RDONLY);
-    if fd >= 0 {
-        let mut n = 0usize;
-        while n < ebuf.len() {
-            let r = read(fd as i32, &mut ebuf[n..]);
-            if r <= 0 {
-                break;
-            }
-            n += r as usize;
-        }
-        close(fd as i32);
-        if n > 0 {
-            parse_env_blob(&ebuf[..n], false);
-        }
-    } else {
+    if !imported {
+        // DIR_BUF is free at start-up.
+        let ebuf = unsafe { &mut *core::ptr::addr_of_mut!(DIR_BUF) };
         let pfd = open("/etc/profile", O_RDONLY);
         if pfd >= 0 {
             let n = read(pfd as i32, &mut ebuf[..]);
@@ -377,17 +427,20 @@ fn init_env() {
             }
         }
     }
-    // Applied last, deliberately. /etc/profile is a system-wide file and may set
-    // HOME for the root account; a session that was given an account's own home
-    // must not have it overwritten by that.
+
+    // Applied last, deliberately: the account this session was started for
+    // wins over the environment and over /etc/profile, which is system-wide and
+    // may set HOME for the root account.
     unsafe {
+        if USER_LEN > 0 {
+            let u = &(&*core::ptr::addr_of!(USER_BUF))[..USER_LEN];
+            env_set_exported(b"USER", u);
+        }
         if HOME_LEN > 0 {
             let h = &(&*core::ptr::addr_of!(HOME_BUF))[..HOME_LEN];
-            env_set(b"HOME", h);
+            env_set_exported(b"HOME", h);
         }
     }
-
-    sync_env_file();
 }
 
 fn push_history_mem(entry: &[u8]) {
@@ -569,6 +622,18 @@ fn trim_history_file() {
     close(fd as i32);
 }
 
+/// Takes argv[from..] as `$0 $1 ..`.
+fn set_positional(argc: i32, argv: *const *const u8, from: i32) {
+    let mut k = from;
+    unsafe {
+        while k < argc && POS_N < MAX_ARGV {
+            POS[POS_N] = arg(argv, k);
+            POS_N += 1;
+            k += 1;
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let mut script_path: Option<&str> = None;
@@ -593,8 +658,14 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         } else if a == "-c" && i + 1 < argc {
             i += 1;
             cmd_string = Some(unsafe { arg(argv, i) });
-        } else if script_path.is_none() {
+            // `sh -c cmd name a b`: $0 is name, $1.. are a b.
+            set_positional(argc, argv, i + 1);
+            break;
+        } else {
+            // `sh script a b`: $0 is script, $1.. are a b.
             script_path = Some(a);
+            set_positional(argc, argv, i);
+            break;
         }
         i += 1;
     }
@@ -732,15 +803,15 @@ fn run_script(path: &str) -> i32 {
     get_status()
 }
 
-/// Runs `cmd` as `sh -c cmd` with its stdout on a pipe and collects the output
-/// into `SUBST_OUT`, returning the byte count; output past the buffer is read
-/// and dropped so the child never blocks on a full pipe. The child inherits
-/// stdin and stderr and reads the variables from `/run/sh.env`, which is
-/// synced first so a loop variable set in this shell is current. The child's
-/// exit status is kept for an assignment-only line.
+/// Runs `cmd` as `sh -c cmd $0 $1..` with its stdout on a pipe and collects the
+/// output into `SUBST_OUT`, returning the byte count; output past the buffer is
+/// read and dropped so the child never blocks on a full pipe. The child inherits
+/// stdin and stderr, this shell's positional parameters, and every variable,
+/// exported or not: POSIX runs `$(...)` in a subshell that sees them all, and
+/// this shell cannot fork, so it passes them as the child's environment. The
+/// child's exit status is kept for an assignment-only line.
 #[inline(never)]
 fn run_capture(cmd: &[u8]) -> usize {
-    sync_env_file();
     let cbuf = unsafe { &mut *core::ptr::addr_of_mut!(SUBST_CMD) };
     let out = unsafe { &mut *core::ptr::addr_of_mut!(SUBST_OUT) };
     let n = bcopy(&mut cbuf[..LINE], 0, cmd);
@@ -756,8 +827,26 @@ fn run_capture(cmd: &[u8]) -> usize {
     }
     let saved_out = dup2(1, 14) as i32;
     let _ = dup2(pp[1], 1);
-    let argv = [b"sh\0".as_ptr(), b"-c\0".as_ptr(), cbuf.as_ptr(), core::ptr::null()];
-    let pid = spawn("/bin/sh", argv.as_ptr());
+    // Positional parameters are pointers into this process's argument blob,
+    // which the kernel NUL-terminated, so they can be passed on as they are.
+    let mut argv = [core::ptr::null::<u8>(); MAX_ARGV + 4];
+    argv[0] = b"sh\0".as_ptr();
+    argv[1] = b"-c\0".as_ptr();
+    argv[2] = cbuf.as_ptr();
+    let mut an = 3usize;
+    if unsafe { POS_N } > 0 {
+        argv[an] = pos(0).as_ptr();
+        an += 1;
+        for k in 1..=pos_count() {
+            if an + 1 >= argv.len() {
+                break;
+            }
+            argv[an] = pos(k).as_ptr();
+            an += 1;
+        }
+    }
+    let mut envp = [core::ptr::null::<u8>(); ENV_MAX + 1];
+    let pid = spawn_env("/bin/sh", argv.as_ptr(), build_envp(&mut envp, true));
     // An interactive shell runs the substitution as a foreground job, so `^C`
     // reaches it and a graphics program inside it (`$(files --pick)`) is in the
     // foreground group that owns the glass.
@@ -858,6 +947,27 @@ fn expand_segment(src: &[u8], out: &mut [u8; LINE + 1]) -> usize {
                 w += bcopy(&mut exp[..LINE], w, bytes);
                 r += 2;
                 continue;
+            } else if next == b'#' {
+                let mut nbuf = [0u8; 16];
+                let bytes = fmt_usize(pos_count(), &mut nbuf);
+                w += bcopy(&mut exp[..LINE], w, bytes);
+                r += 2;
+                continue;
+            } else if next >= b'0' && next <= b'9' {
+                w += bcopy(&mut exp[..LINE], w, pos((next - b'0') as usize).as_bytes());
+                r += 2;
+                continue;
+            } else if next == b'*' || next == b'@' {
+                // `"$@"` is joined like `"$*"`: this shell has no word list to
+                // keep the arguments apart in.
+                for k in 1..=pos_count() {
+                    if k > 1 {
+                        w += bcopy(&mut exp[..LINE], w, b" ");
+                    }
+                    w += bcopy(&mut exp[..LINE], w, pos(k).as_bytes());
+                }
+                r += 2;
+                continue;
             } else if next == b'{' {
                 let mut close_pos = r + 2;
                 while close_pos < src.len() && src[close_pos] != b'}' {
@@ -910,17 +1020,19 @@ fn is_assignment_only<'a>(seg: &'a [u8], vbuf: &'a mut [u8]) -> Option<(&'a [u8]
     Some((sub(seg, 0, eq), sub(vbuf, 0, n)))
 }
 
+/// `export` lists the exported variables; `export NAME` marks one exported and
+/// `export NAME=value` sets and marks it.
 fn builtin_export(rest: &[u8]) {
     let (s, e) = trim(rest, 0, rest.len());
     if s >= e {
         unsafe {
             for i in 0..ENV_MAX {
                 let kl = ENV_KLEN[i];
-                if kl > 0 {
+                if kl > 0 && ENV_EXP[i] {
                     puts(b"export ");
-                    puts(sub(&ENV_KEYS[i], 0, kl));
+                    puts(sub(&*core::ptr::addr_of!(ENV_ENT[i]), 0, kl));
                     puts(b"=\"");
-                    puts(sub(&ENV_VALS[i], 0, ENV_VLEN[i]));
+                    puts(env_val(i));
                     putln(b"\"");
                 }
             }
@@ -928,11 +1040,22 @@ fn builtin_export(rest: &[u8]) {
         set_status(0);
         return;
     }
-    if let Some((k, v, _)) = split_kv(sub(rest, s, e)) {
-        env_set(k, v);
+    let mut status = 0;
+    for word in sub(rest, s, e).split(|&b| b == b' ' || b == b'\t') {
+        if word.is_empty() {
+            continue;
+        }
+        if let Some((k, v, _)) = split_kv(word) {
+            env_set_exported(k, v);
+        } else if word.iter().all(|&b| is_var_char(b)) {
+            env_export(word);
+        } else {
+            puts(b"sh: export: bad name: ");
+            putln(word);
+            status = 1;
+        }
     }
-    sync_env_file();
-    set_status(0);
+    set_status(status);
 }
 
 fn builtin_history() {
@@ -1019,9 +1142,31 @@ fn exec_line(raw_buf: &[u8], s: usize, e: usize) -> bool {
             let (ks, ke) = trim(slice, 6, slice.len());
             if ks < ke {
                 env_unset(sub(slice, ks, ke));
-                sync_env_file();
             }
             set_status(0);
+            return true;
+        }
+        if slice == b"shift" || slice.starts_with(b"shift ") {
+            let (ns, ne) = trim(slice, 5, slice.len());
+            let mut n = 0usize;
+            let mut ok = true;
+            if ns < ne {
+                for &b in sub(slice, ns, ne) {
+                    if b.is_ascii_digit() {
+                        n = n * 10 + (b - b'0') as usize;
+                    } else {
+                        ok = false;
+                    }
+                }
+            } else {
+                n = 1;
+            }
+            if ok && n <= pos_count() {
+                unsafe { POS_SHIFT += n; }
+                set_status(0);
+            } else {
+                set_status(1);
+            }
             return true;
         }
         if slice == b"umask" || slice.starts_with(b"umask ") {
@@ -1040,7 +1185,6 @@ fn exec_line(raw_buf: &[u8], s: usize, e: usize) -> bool {
         let mut vbuf = [0u8; VAL_MAX];
         if let Some((k, v)) = is_assignment_only(slice, &mut vbuf) {
             env_set(k, v);
-            sync_env_file();
             // POSIX: an assignment's status is that of its last command
             // substitution, so `while x=$(cmd); do` stops when cmd fails.
             set_status(if unsafe { SUBST_RAN } { unsafe { SUBST_STATUS } } else { 0 });
@@ -1203,7 +1347,6 @@ fn try_control_flow(raw: &[u8]) -> Option<bool> {
                 }
             }
         }
-        sync_env_file();
         return Some(true);
     }
     None
@@ -2143,7 +2286,8 @@ fn run_stages(buf: &mut [u8], stages: &[(usize, usize)], is_bg: bool) {
             let _ = dup2(saved_err, 2);
         }
 
-        let pid = spawn(path, argv.as_ptr());
+        let mut envp = [core::ptr::null::<u8>(); ENV_MAX + 1];
+        let pid = spawn_env(path, argv.as_ptr(), build_envp(&mut envp, false));
         if pid >= 0 {
             let upid = pid as u32;
             if leader_pgid == 0 {
