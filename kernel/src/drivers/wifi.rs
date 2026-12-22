@@ -169,11 +169,14 @@ pub fn home_mode() -> bool {
 }
 
 /// True while margin buttons and taps go to a graphics program rather than the
-/// console: a home or app owner, or a frozen glass, where they are dropped.
+/// console: a home, app or layout owner, or a frozen glass, where they are
+/// dropped.
 pub fn launcher_owns_glass() -> bool {
     matches!(
         crate::drivers::glass::kind(),
-        crate::drivers::glass::KIND_HOME | crate::drivers::glass::KIND_APP
+        crate::drivers::glass::KIND_HOME
+            | crate::drivers::glass::KIND_APP
+            | crate::drivers::glass::KIND_GFX
     ) || crate::drivers::glass::mode() == crate::drivers::glass::MODE_FROZEN
 }
 

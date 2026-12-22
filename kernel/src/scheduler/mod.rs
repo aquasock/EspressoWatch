@@ -670,7 +670,9 @@ pub const EVENT_TOUCH: u32 = 1;
 pub const EVENT_PANEL: u32 = 2;
 /// A client has handed a frame to the frame sender.
 pub const EVENT_FRAME: u32 = 3;
-const EVENT_COUNT: usize = 4;
+/// An input event was queued for the glass owner on `/dev/input/event0`.
+pub const EVENT_INPUT: u32 = 4;
+const EVENT_COUNT: usize = 5;
 
 struct EventState {
     waiters: Vec<(u32, Tid)>,

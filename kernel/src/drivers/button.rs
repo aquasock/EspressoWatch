@@ -89,8 +89,13 @@ pub fn poll() {
     // not moved). Only the emulator consumes a press; on the normal console it
     // sends nothing. A short press requests a cooperative stop so the emulator
     // can save and exit cleanly; a long press cuts power in PMU hardware.
-    if crate::drivers::axp2101::poll_power_key() && crate::drivers::wifi::emu_mode() {
-        crate::drivers::wifi::request_emu_stop();
+    // A layout owner of the glass gets it as KEY_POWER on /dev/input/event0.
+    if crate::drivers::axp2101::poll_power_key() {
+        if crate::drivers::wifi::emu_mode() {
+            crate::drivers::wifi::request_emu_stop();
+        } else if crate::drivers::glass::kind() == crate::drivers::glass::KIND_GFX {
+            crate::drivers::input::key_tap(crate::drivers::margins_geom::KEY_POWER);
+        }
     }
 
     let raw = match crate::drivers::gpio::read(BTN_GPIO) {

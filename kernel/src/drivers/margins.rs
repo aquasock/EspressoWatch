@@ -125,6 +125,8 @@ enum MarginMode {
     Main,
     Emu,
     App,
+    /// A graphics owner's own layout, passed alongside.
+    Layout,
 }
 
 /// Index into `EMU_VOLUME_LABELS`, reset to `MUTE` whenever emulator mode
@@ -155,6 +157,10 @@ const BTN_LABEL_SCALE: i32 = 2;
 
 use crate::drivers::margins_geom::{
     BTN_X0, BTN_X1, BTN_Y0, BTN_Y1, COL_Y0, COL_Y1, LEFT_X0, LEFT_X1, RIGHT_X0, RIGHT_X1,
+};
+use crate::drivers::margins_geom::{
+    arrow_for, Layout, Slot, EMPTY_LAYOUT, SLOT_ACCENT, SLOT_ARROW, SLOT_BOTTOM0, SLOT_LEFT0,
+    SLOT_RIGHT0,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -261,7 +267,29 @@ fn column_corners(s: i32, desk_right: bool) -> Corners {
     }
 }
 
-fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, mode: MarginMode) -> u16 {
+/// A column slot drawn from an owner's layout: black and inert unless shown,
+/// the accent fill on request, an arrow for its key code or its label turned
+/// to read along the column.
+fn layout_column_pixel(sl: &Slot, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: i32, desk_right: bool, s: i32) -> u16 {
+    if !sl.shown() {
+        return 0x0000;
+    }
+    let fill = if sl.flags & SLOT_ACCENT != 0 { COL_FILL_HOLD } else { COL_FILL };
+    let c = button_pixel(x, y, x0, g0, x1, g1, column_corners(s, desk_right), fill);
+    if c != fill {
+        return c;
+    }
+    let ink = if sl.flags & SLOT_ARROW != 0 {
+        arrow_for(sl.code).and_then(|cp| arrow_pixel(cp, x, y, x0, x1, g0, g1))
+    } else if desk_right {
+        clockwise_label_pixel(sl.label_str(), x, y, x0, x1, g0, g1)
+    } else {
+        counterclockwise_label_pixel(sl.label_str(), x, y, x0, x1, g0, g1)
+    };
+    ink.unwrap_or(c)
+}
+
+fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, mode: MarginMode, layout: &Layout) -> u16 {
     if x < x0 || x > x1 || y < COL_Y0 || y > COL_Y1 {
         return 0x0000;
     }
@@ -269,6 +297,10 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, mode: Margin
         let (g0, g1) = col_face_y(s);
         if y < g0 || y > g1 {
             continue;
+        }
+        if mode == MarginMode::Layout {
+            let base = if desk_right { SLOT_LEFT0 } else { SLOT_RIGHT0 };
+            return layout_column_pixel(&layout.slots[base + s as usize], x, y, x0, x1, g0, g1, desk_right, s);
         }
         let fill = if !desk_right && s == EMU_HOLD_SLOT {
             COL_FILL_HOLD
@@ -298,6 +330,7 @@ fn column_pixel(x: i32, y: i32, x0: i32, x1: i32, desk_right: bool, mode: Margin
                         column_arrow_pixel(s, x, y, x0, x1, g0, g1)
                     }
                 }
+                MarginMode::Layout => None,
                 MarginMode::Main => {
                     if desk_right {
                         let label = if HOLD_DOWN.load(Ordering::Relaxed) { "" } else { LEFT_LABELS[s as usize] };
@@ -378,7 +411,11 @@ fn clockwise_label_pixel(label: &str, x: i32, y: i32, x0: i32, x1: i32, g0: i32,
 /// by the radius and shifted a quarter of its height toward the glyph's top
 /// edge, the same raise the bottom labels get in their own orientation.
 fn column_arrow_pixel(s: i32, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> Option<u16> {
-    let cp = RIGHT_ARROWS[s as usize]?;
+    arrow_pixel(RIGHT_ARROWS[s as usize]?, x, y, x0, x1, g0, g1)
+}
+
+/// The upright arrow glyph `cp` centred in a column face, as above.
+fn arrow_pixel(cp: u16, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: i32) -> Option<u16> {
     let glyph = crate::drivers::font::glyph(cp);
     let w = (FONT_CELL_W as i32) * BTN_LABEL_SCALE;
     let h = (FONT_CELL_H as i32) * BTN_LABEL_SCALE;
@@ -452,15 +489,17 @@ fn emu_right_label_pixel(s: i32, x: i32, y: i32, x0: i32, x1: i32, g0: i32, g1: 
     counterclockwise_label_pixel(label, x, y, x0, x1, g0, g1)
 }
 
-fn bottom_pixel(x: i32, y: i32, mode: MarginMode) -> u16 {
+fn bottom_pixel(x: i32, y: i32, labels: &[&str; BTN_N as usize], shown: [bool; BTN_N as usize]) -> u16 {
     if x < BTN_X0 || x > BTN_X1 || y < BTN_Y0 || y > BTN_Y1 {
         return 0x0000;
     }
-    let labels = bottom_labels(mode);
     for s in 0..BTN_N {
         let (g0, g1) = btn_face_x(s);
         if x < g0 || x > g1 {
             continue;
+        }
+        if !shown[s as usize] {
+            return 0x0000;
         }
         let c = button_pixel(x, y, g0, BTN_Y0, g1, BTN_Y1, bar_corners(s), COL_FILL);
         // Gate on the face so glyph ink can never eat into the violet border.
@@ -607,7 +646,7 @@ pub fn paint_emu_right() -> Result<(), esp_hal::spi::Error> {
         (COL_Y0 - 1) as u16,
         (RIGHT_X1 - RIGHT_X0 + 2) as u16,
         (g1 - COL_Y0 + 2) as u16,
-        |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false, MarginMode::Emu),
+        |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false, MarginMode::Emu, &EMPTY_LAYOUT),
     )
 }
 
@@ -625,7 +664,7 @@ pub fn paint_emu_left() -> Result<(), esp_hal::spi::Error> {
         (COL_Y0 - 1) as u16,
         (LEFT_X1 - LEFT_X0 + 2) as u16,
         (g1 - COL_Y0 + 2) as u16,
-        |x, y| column_pixel(x, y, LEFT_X0, LEFT_X1, true, MarginMode::Emu),
+        |x, y| column_pixel(x, y, LEFT_X0, LEFT_X1, true, MarginMode::Emu, &EMPTY_LAYOUT),
     )
 }
 
@@ -670,7 +709,7 @@ pub fn cycle_emu_volume() -> u8 {
 
 /// Paints the two full side columns in `mode` with the current Hold state,
 /// including the sacrificial margins.
-fn paint_columns_mode(mode: MarginMode) -> Result<(), esp_hal::spi::Error> {
+fn paint_columns_mode(mode: MarginMode, layout: &Layout) -> Result<(), esp_hal::spi::Error> {
     if !co5300::is_ready() {
         return Ok(());
     }
@@ -683,7 +722,7 @@ fn paint_columns_mode(mode: MarginMode) -> Result<(), esp_hal::spi::Error> {
         (COL_Y0 - 1) as u16,
         (LEFT_X1 - LEFT_X0 + 2) as u16,
         (COL_Y1 - COL_Y0 + 2) as u16,
-        |x, y| column_pixel(x, y, LEFT_X0, LEFT_X1, true, mode),
+        |x, y| column_pixel(x, y, LEFT_X0, LEFT_X1, true, mode, layout),
     )?;
 
     // Right column: the sacrificial column is the framebuffer's own last
@@ -693,16 +732,25 @@ fn paint_columns_mode(mode: MarginMode) -> Result<(), esp_hal::spi::Error> {
         (COL_Y0 - 1) as u16,
         (RIGHT_X1 - RIGHT_X0 + 2) as u16,
         (COL_Y1 - COL_Y0 + 2) as u16,
-        |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false, mode),
+        |x, y| column_pixel(x, y, RIGHT_X0, RIGHT_X1, false, mode, layout),
     )?;
 
     Ok(())
 }
 
-fn paint_bottom_mode(mode: MarginMode) -> Result<(), esp_hal::spi::Error> {
+fn paint_bottom_mode(mode: MarginMode, layout: &Layout) -> Result<(), esp_hal::spi::Error> {
     if !co5300::is_ready() {
         return Ok(());
     }
+    let (labels, shown) = if mode == MarginMode::Layout {
+        let b = &layout.slots[SLOT_BOTTOM0..SLOT_BOTTOM0 + BTN_N as usize];
+        (
+            [b[0].label_str(), b[1].label_str(), b[2].label_str()],
+            [b[0].shown(), b[1].shown(), b[2].shown()],
+        )
+    } else {
+        (*bottom_labels(mode), [true; BTN_N as usize])
+    };
     let off = co5300::PANEL_COL_OFFSET as i32;
     // Bottom strip: one sacrificial column in the black margin below the left
     // column; no row can be spent without touching the framebuffer's last row.
@@ -711,22 +759,22 @@ fn paint_bottom_mode(mode: MarginMode) -> Result<(), esp_hal::spi::Error> {
         BTN_Y0 as u16,
         (BTN_X1 - BTN_X0 + 2) as u16,
         (BTN_Y1 - BTN_Y0 + 1) as u16,
-        |x, y| bottom_pixel(x, y, mode),
+        |x, y| bottom_pixel(x, y, &labels, shown),
     )
 }
 
 /// Paints the two full side columns in main-UI mode with the current Hold
 /// state, including the sacrificial margins.
 fn paint_columns() -> Result<(), esp_hal::spi::Error> {
-    paint_columns_mode(MarginMode::Main)
+    paint_columns_mode(MarginMode::Main, &EMPTY_LAYOUT)
 }
 
 /// Paints all three margin groups in the main UI: the two side columns and the
 /// bottom strip.
 pub fn paint() -> Result<(), esp_hal::spi::Error> {
     HOLD_DOWN.store(false, Ordering::Relaxed);
-    paint_columns_mode(MarginMode::Main)?;
-    paint_bottom_mode(MarginMode::Main)
+    paint_columns_mode(MarginMode::Main, &EMPTY_LAYOUT)?;
+    paint_bottom_mode(MarginMode::Main, &EMPTY_LAYOUT)
 }
 
 /// Paints all three margin groups with the launcher app labels: the right
@@ -734,6 +782,14 @@ pub fn paint() -> Result<(), esp_hal::spi::Error> {
 /// Up. Called when a launcher app claims app mode.
 pub fn paint_app() -> Result<(), esp_hal::spi::Error> {
     HOLD_DOWN.store(false, Ordering::Relaxed);
-    paint_columns_mode(MarginMode::App)?;
-    paint_bottom_mode(MarginMode::App)
+    paint_columns_mode(MarginMode::App, &EMPTY_LAYOUT)?;
+    paint_bottom_mode(MarginMode::App, &EMPTY_LAYOUT)
+}
+
+/// Paints all three margin groups from a graphics owner's layout. Called by
+/// `glass` whenever such an owner gets the glass or changes its layout.
+pub fn paint_layout(layout: &Layout) -> Result<(), esp_hal::spi::Error> {
+    HOLD_DOWN.store(false, Ordering::Relaxed);
+    paint_columns_mode(MarginMode::Layout, layout)?;
+    paint_bottom_mode(MarginMode::Layout, layout)
 }

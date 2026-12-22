@@ -142,6 +142,42 @@ struct TouchState {
     taps: [(i16, i16); 4],
     tap_head: u8,
     tap_tail: u8,
+    /// The gesture as a layout owner sees it on `/dev/input/event0`.
+    ev: EvGesture,
+}
+
+/// What the current gesture is sending to `/dev/input/event0`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EvGesture {
+    None,
+    /// A finger on the framebuffer, last reported at this point, for the
+    /// input generation it began in.
+    Touch { x: i32, y: i32, gen: u32 },
+    /// A margin slot's key held down.
+    Key { code: u16, gen: u32 },
+}
+
+/// One thing for the touch task to hand to the input queue once its own lock
+/// is released.
+#[derive(Clone, Copy)]
+enum EvEmit {
+    None,
+    Down(i32, i32),
+    Move(i32, i32),
+    Up,
+    Key(u16, i32),
+}
+
+impl EvEmit {
+    fn send(self) {
+        match self {
+            EvEmit::None => {}
+            EvEmit::Down(x, y) => crate::drivers::input::touch_down(x, y),
+            EvEmit::Move(x, y) => crate::drivers::input::touch_move(x, y),
+            EvEmit::Up => crate::drivers::input::touch_up(),
+            EvEmit::Key(code, v) => crate::drivers::input::key(code, v),
+        }
+    }
 }
 
 impl TouchState {
@@ -173,7 +209,21 @@ impl TouchState {
             taps: [(0, 0); 4],
             tap_head: 0,
             tap_tail: 0,
+            ev: EvGesture::None,
         }
+    }
+
+    /// Ends the event gesture on a release. The release is sent only if the
+    /// glass has not changed hands since the gesture began.
+    fn end_ev(&mut self) -> EvEmit {
+        let gen = crate::drivers::input::generation();
+        let e = match self.ev {
+            EvGesture::Touch { gen: g, .. } if g == gen => EvEmit::Up,
+            EvGesture::Key { code, gen: g } if g == gen => EvEmit::Key(code, 0),
+            _ => EvEmit::None,
+        };
+        self.ev = EvGesture::None;
+        e
     }
 
     fn queue_tap(&mut self, fx: i32, fy: i32) {
@@ -391,11 +441,15 @@ pub fn service() {
     let mut emu_state_tap: u8 = 0;
     st.last_error = !got;
     if !got {
+        let mut emit = EvEmit::None;
         if st.count > 0 && now.wrapping_sub(st.last_ms) >= RELEASE_MS {
             st.tap.release();
             st.count = 0;
             st.releases = st.releases.saturating_add(1);
+            emit = st.end_ev();
         }
+        drop(st);
+        emit.send();
         return;
     }
     st.reads = st.reads.saturating_add(1);
@@ -404,7 +458,9 @@ pub fn service() {
     let r = touch_report::decode(&b);
     let app_now = crate::drivers::wifi::launcher_owns_glass();
     let emu_now = crate::drivers::wifi::emu_mode() && !app_now;
+    let gfx_now = crate::drivers::glass::kind() == crate::drivers::glass::KIND_GFX;
     let mut hold_now = false;
+    let mut emit = EvEmit::None;
     if r.contact {
         let prev_n = st.count;
         let first_down = prev_n == 0;
@@ -434,7 +490,30 @@ pub fn service() {
                 }
             }
         }
-        if first_down && app_now {
+        if gfx_now {
+            // A layout owner gets the whole gesture: a slot's key while the
+            // finger is down, or touch down, moves and up on the framebuffer.
+            let gen = crate::drivers::input::generation();
+            if first_down {
+                if let Some(slot) = crate::drivers::margins_geom::slot_at(r.x[0], r.y[0]) {
+                    let code = crate::drivers::glass::slot_code(slot);
+                    if code != 0 {
+                        st.ev = EvGesture::Key { code, gen };
+                        emit = EvEmit::Key(code, 1);
+                        haptic_press = true;
+                    }
+                } else if let Some((fx, fy)) = crate::drivers::margins_geom::fb_point(r.x[0], r.y[0]) {
+                    st.ev = EvGesture::Touch { x: fx, y: fy, gen };
+                    emit = EvEmit::Down(fx, fy);
+                }
+            } else if let EvGesture::Touch { x, y, gen: g } = st.ev {
+                let (fx, fy) = crate::drivers::margins_geom::fb_clamp(r.x[0], r.y[0]);
+                if g == gen && (fx, fy) != (x, y) {
+                    st.ev = EvGesture::Touch { x: fx, y: fy, gen: g };
+                    emit = EvEmit::Move(fx, fy);
+                }
+            }
+        } else if first_down && app_now {
             if let Some((fx, fy)) = crate::drivers::margins_geom::fb_point(r.x[0], r.y[0]) {
                 st.queue_tap(fx, fy);
             }
@@ -445,7 +524,7 @@ pub fn service() {
             {
                 emu_vol_tap = true;
             }
-            if let Some(button) = hit {
+            if let Some(button) = hit.filter(|_| !gfx_now) {
                 let emu_margin = emu
                     && crate::drivers::margins_geom::emu_right_button(r.x[0], r.y[0]).is_some();
                 if button.is_actionable()
@@ -494,9 +573,11 @@ pub fn service() {
             st.tap.release();
             st.count = 0;
             st.releases = st.releases.saturating_add(1);
+            emit = st.end_ev();
         }
     }
     drop(st);
+    emit.send();
     if !app_now {
         crate::drivers::margins::set_hold(hold_now, emu_now);
     }

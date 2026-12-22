@@ -13,16 +13,21 @@
 //! apps by one row, its PgUp/PgDn buttons jump between the four pages, and the
 //! bottom strip's Quit exits. At boot it runs as the home screen from
 //! `/etc/services.d/launcher.service`: it joins seat0 as its foreground group
-//! through `/dev/glass` and claims `/dev/touch0` home mode, which draws over
-//! the panel console while the status strip, GNSS and network keep running.
+//! and holds the glass through `/dev/glass` with its own margin layout, reading
+//! keys and taps from `/dev/input/event0`; it draws over the panel console
+//! while the status strip, GNSS and network keep running.
 //! A launched program inherits the seat and the group, so when it asks for the
 //! glass it owns it, and when it exits the glass comes back here.
 
 extern crate alloc;
 
 use alloc::vec;
-use libc::{close, ioctl, open, sleep_ms, spawn, waitpid, write, O_RDONLY};
+use libc::{close, ioctl, open, spawn, waitpid, write, O_RDONLY};
 use libfb::Fb;
+
+#[path = "../glass_input.rs"]
+mod glass_input;
+use glass_input::{Glass, Input, APP_LAYOUT, KEY_DOWN, KEY_ESC, KEY_PAGEDOWN, KEY_PAGEUP, KEY_UP};
 
 #[path = "../launcher_icons.rs"]
 mod launcher_icons;
@@ -34,19 +39,7 @@ use launcher_icons::{
 mod font_lumen;
 use font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FONT_LAST};
 
-const TOUCH_IOC_HOME_MODE: u32 = 0x4907;
-const GLASS_SETCTTY: u32 = 0x4B01;
-const TOUCH_IOC_APP_BUTTON: u32 = 0x4906;
-const TOUCH_IOC_APP_TAP: u32 = 0x4908;
-const TAP_PRESENT: isize = 1 << 20;
 const HAPTIC_IOC_TAP: u32 = 0x4801;
-const WLAN_EMU_STOP: u32 = 6;
-
-const BUTTON_QUIT: isize = 3;
-const BUTTON_PAGE_UP: isize = 4;
-const BUTTON_PAGE_DOWN: isize = 5;
-const BUTTON_UP: isize = 6;
-const BUTTON_DOWN: isize = 7;
 
 const FB_W: usize = 320;
 const FB_H: usize = 400;
@@ -277,10 +270,10 @@ fn app_command(idx: usize) -> Option<(&'static str, &'static [&'static [u8]])> {
 
 /// Runs `path` as a child and waits for it to exit. The child is in this
 /// process's foreground group, so the glass goes to it when it asks for
-/// graphics and returns here when it releases or exits. Home mode is then
-/// reclaimed (a no-op while the glass is already here) and stale input dropped
-/// before the caller redraws.
-fn run_app(touch_fd: i32, path: &str, args: &[&[u8]]) {
+/// graphics and returns here when it releases or exits. Graphics is then
+/// asked for again (a no-op while the glass is already here) and stale input
+/// dropped before the caller redraws.
+fn run_app(glass: &mut Glass, path: &str, args: &[&[u8]]) {
     let haptic_fd = open("/dev/haptic0", O_RDONLY) as i32;
     if haptic_fd >= 0 {
         let _ = ioctl(haptic_fd, HAPTIC_IOC_TAP, 0);
@@ -301,9 +294,7 @@ fn run_app(touch_fd: i32, path: &str, args: &[&[u8]]) {
         let mut status = 0i32;
         let _ = waitpid(pid as i32, &mut status, 0);
     }
-    let _ = ioctl(touch_fd, TOUCH_IOC_HOME_MODE, 1);
-    while ioctl(touch_fd, TOUCH_IOC_APP_BUTTON, 0) > 0 {}
-    while ioctl(touch_fd, TOUCH_IOC_APP_TAP, 0) > 0 {}
+    glass.reclaim();
 }
 
 fn clamp_top_row(row: usize) -> usize {
@@ -352,104 +343,51 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
     // virtual terminal. Programs started from here inherit the seat and the
     // group, so they own the glass while they run and it comes back here when
     // they exit.
-    let glass_fd = open("/dev/glass", O_RDONLY) as i32;
-    if glass_fd < 0 || ioctl(glass_fd, GLASS_SETCTTY, 0) < 0 {
-        out("launcher: could not join seat0\n");
-    }
-    if glass_fd >= 0 {
-        close(glass_fd);
-    }
+    Glass::join_seat("launcher");
+    let mut glass = match Glass::open("launcher", &APP_LAYOUT) {
+        Some(g) => g,
+        None => return 1,
+    };
 
-    let touch_fd = open("/dev/touch0", O_RDONLY) as i32;
-    if touch_fd < 0 {
-        out("launcher: no /dev/touch0\n");
-        return 1;
-    }
-    if ioctl(touch_fd, TOUCH_IOC_HOME_MODE, 1) < 0 {
-        out("launcher: home mode refused\n");
-        close(touch_fd);
-        return 1;
-    }
-
-    let wlan_fd = open("/dev/wlan0", O_RDONLY) as i32;
     let mut top_row = 0usize;
     render(&mut fb, &icon_pixels, top_row);
 
     let mut quit = false;
     while !quit {
-        if wlan_fd >= 0 && ioctl(wlan_fd, WLAN_EMU_STOP, 0) > 0 {
-            break;
-        }
         let mut changed = false;
-        loop {
-            let code = ioctl(touch_fd, TOUCH_IOC_APP_BUTTON, 0);
-            if code <= 0 {
-                break;
-            }
-            match code {
-                BUTTON_UP => {
-                    let target = top_row.saturating_sub(1);
-                    if target != top_row {
-                        top_row = target;
-                        changed = true;
-                    }
-                }
-                BUTTON_DOWN => {
-                    let target = clamp_top_row(top_row + 1);
-                    if target != top_row {
-                        top_row = target;
-                        changed = true;
-                    }
-                }
-                BUTTON_PAGE_UP => {
-                    let target = previous_page(top_row);
-                    if target != top_row {
-                        top_row = target;
-                        changed = true;
-                    }
-                }
-                BUTTON_PAGE_DOWN => {
-                    let target = next_page(top_row);
-                    if target != top_row {
-                        top_row = target;
-                        changed = true;
-                    }
-                }
-                BUTTON_QUIT => {
+        while let Some(input) = glass.next() {
+            let target = match input {
+                Input::Key(KEY_UP) => top_row.saturating_sub(1),
+                Input::Key(KEY_DOWN) => clamp_top_row(top_row + 1),
+                Input::Key(KEY_PAGEUP) => previous_page(top_row),
+                Input::Key(KEY_PAGEDOWN) => next_page(top_row),
+                Input::Key(KEY_ESC) => {
                     quit = true;
                     break;
                 }
-                _ => {}
-            }
-        }
-        if quit {
-            break;
-        }
-        loop {
-            let tap = ioctl(touch_fd, TOUCH_IOC_APP_TAP, 0);
-            if tap <= 0 || tap & TAP_PRESENT == 0 {
-                break;
-            }
-            let fx = (tap >> 10) & 0x3FF;
-            let fy = tap & 0x3FF;
-            if let Some((path, args)) =
-                tap_target(fx, fy, top_row).and_then(app_command)
-            {
-                run_app(touch_fd, path, args);
+                Input::Tap(fx, fy) => {
+                    if let Some((path, args)) =
+                        tap_target(fx as isize, fy as isize, top_row).and_then(app_command)
+                    {
+                        run_app(&mut glass, path, args);
+                        changed = true;
+                        break;
+                    }
+                    top_row
+                }
+                Input::Key(_) => top_row,
+            };
+            if target != top_row {
+                top_row = target;
                 changed = true;
-                break;
             }
         }
         if changed {
             render(&mut fb, &icon_pixels, top_row);
         }
-        sleep_ms(20);
+        glass.wait(500);
     }
 
-    let _ = ioctl(touch_fd, TOUCH_IOC_HOME_MODE, 0);
-    close(touch_fd);
-    if wlan_fd >= 0 {
-        close(wlan_fd);
-    }
+    drop(glass);
     0
 }

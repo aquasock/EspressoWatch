@@ -25,6 +25,7 @@ pub mod gnss;
 pub mod haptic;
 pub mod gps;
 pub mod i2c;
+pub mod input;
 pub mod margins;
 pub mod margins_geom;
 pub mod netdiag;

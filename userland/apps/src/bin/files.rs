@@ -6,9 +6,10 @@
 //! Draws the approved launcher chrome on the 320x400 framebuffer: a location
 //! bar with a green position counter, a violet divider, single-row directory
 //! entries with a green selection bar, and a right-hand scrollbar. While the
-//! app runs it claims the gesture margins through `/dev/touch0`, which parks
-//! the console, status strip and network and relabels the margin buttons for
-//! the launcher (right column PgUp/PgDn, bottom strip Up/Enter/Quit).
+//! app runs it holds the glass through `/dev/glass` with its own margin
+//! layout (right column PgUp/PgDn and arrows, bottom strip Up/Enter/Quit) and
+//! reads those keys from `/dev/input/event0`; the status strip and network
+//! keep running.
 //!
 //! `files [--pick] [path]`: a path naming a file opens its folder with that
 //! file selected. With `--pick` it is a file chooser in the manner of
@@ -24,24 +25,19 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt::Write as _;
 
-use libc::{arg, close, ioctl, open, readdir, sleep_ms, uptime_ms, write, O_RDONLY};
+use libc::{arg, readdir, uptime_ms, write};
 use libfb::Fb;
+
+#[path = "../glass_input.rs"]
+mod glass_input;
+use glass_input::{
+    Glass, Input, APP_LAYOUT, KEY_BACKSPACE, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_PAGEDOWN,
+    KEY_PAGEUP, KEY_POWER, KEY_UP,
+};
 
 #[path = "../../../../kernel/src/drivers/font_lumen.rs"]
 mod font_lumen;
 use font_lumen::{FONT, FONT_CELL_H, FONT_CELL_W, FONT_FIRST, FONT_LAST};
-
-const TOUCH_IOC_APP_MODE: u32 = 0x4905;
-const TOUCH_IOC_APP_BUTTON: u32 = 0x4906;
-const WLAN_EMU_STOP: u32 = 6;
-
-const BUTTON_NEXT: isize = 1;
-const BUTTON_ENTER: isize = 2;
-const BUTTON_QUIT: isize = 3;
-const BUTTON_LEFT: isize = 4;
-const BUTTON_RIGHT: isize = 5;
-const BUTTON_UP: isize = 6;
-const BUTTON_DOWN: isize = 7;
 
 const SD_ROOT: &str = "/mnt/sd";
 /// The watch's filesystem root.
@@ -676,18 +672,11 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         return 1;
     }
 
-    let touch_fd = open("/dev/touch0", O_RDONLY) as i32;
-    if touch_fd < 0 {
-        out("files: no /dev/touch0\n");
-        return 1;
-    }
-    if ioctl(touch_fd, TOUCH_IOC_APP_MODE, 1) < 0 {
-        out("files: app mode refused\n");
-        close(touch_fd);
-        return 1;
-    }
+    let mut glass = match Glass::open("files", &APP_LAYOUT) {
+        Some(g) => g,
+        None => return 1,
+    };
 
-    let wlan_fd = open("/dev/wlan0", O_RDONLY) as i32;
     let mut st = State::open(initial);
     st.clamp();
     let mut scroll = ScrollState::new(&st);
@@ -696,37 +685,33 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let mut quit = false;
     let mut picked: Option<String> = None;
     while !quit {
-        if wlan_fd >= 0 && ioctl(wlan_fd, WLAN_EMU_STOP, 0) > 0 {
-            break;
-        }
         let mut changed = false;
-        loop {
-            let code = ioctl(touch_fd, TOUCH_IOC_APP_BUTTON, 0);
-            if code <= 0 {
-                break;
-            }
+        while let Some(input) = glass.next() {
+            let Input::Key(code) = input else {
+                continue;
+            };
             match code {
-                BUTTON_UP => {
+                KEY_UP => {
                     st.move_by(-1);
                     changed = true;
                 }
-                BUTTON_DOWN => {
+                KEY_DOWN => {
                     st.move_by(1);
                     changed = true;
                 }
-                BUTTON_LEFT => {
+                KEY_PAGEUP => {
                     st.move_by(-(VISIBLE as isize));
                     changed = true;
                 }
-                BUTTON_RIGHT => {
+                KEY_PAGEDOWN => {
                     st.move_by(VISIBLE as isize);
                     changed = true;
                 }
-                BUTTON_NEXT => {
+                KEY_BACKSPACE => {
                     st.up();
                     changed = true;
                 }
-                BUTTON_ENTER => {
+                KEY_ENTER => {
                     if let Some(file) = st.enter() {
                         if pick {
                             picked = Some(file);
@@ -736,7 +721,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
                     }
                     changed = true;
                 }
-                BUTTON_QUIT => {
+                KEY_ESC | KEY_POWER => {
                     quit = true;
                     break;
                 }
@@ -750,14 +735,11 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
         if changed || scroll_changed {
             render(&mut fb, &st, scroll.offset);
         }
-        sleep_ms(20);
+        // The marquee steps every 20 ms; a key wakes the wait at once.
+        glass.wait(20);
     }
 
-    let _ = ioctl(touch_fd, TOUCH_IOC_APP_MODE, 0);
-    close(touch_fd);
-    if wlan_fd >= 0 {
-        close(wlan_fd);
-    }
+    drop(glass);
     if !pick {
         return 0;
     }

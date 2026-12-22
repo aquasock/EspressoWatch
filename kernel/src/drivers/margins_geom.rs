@@ -315,3 +315,143 @@ impl TapTracker {
         self.down = false;
     }
 }
+
+// ---- Owner-set layouts ----
+//
+// A graphics owner of the glass describes the margins itself: for each of the
+// thirteen slots, whether it is shown, the key code it sends and the label it
+// carries. The kernel only draws and hit-tests. Slots are numbered left column
+// top to bottom (0..4), right column top to bottom (5..9), then the bottom
+// strip left to right (10..12).
+
+pub const SLOT_COUNT: usize = (2 * COL_N + BTN_N) as usize;
+pub const SLOT_LEFT0: usize = 0;
+pub const SLOT_RIGHT0: usize = COL_N as usize;
+pub const SLOT_BOTTOM0: usize = 2 * COL_N as usize;
+
+/// The slot has a face; without it the slot is black and inert.
+pub const SLOT_SHOWN: u16 = 1;
+/// Draw the arrow glyph for the slot's key code instead of its label.
+pub const SLOT_ARROW: u16 = 2;
+/// Fill the face with the accent colour of the console's Hold button.
+pub const SLOT_ACCENT: u16 = 4;
+
+/// Longest label, in bytes; the label field is NUL padded.
+pub const SLOT_LABEL_MAX: usize = 8;
+
+/// One margin slot as an owner describes it. Wire format of `GLASS_SET_LAYOUT`.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Slot {
+    /// Linux input key code sent on press and release; 0 is inert.
+    pub code: u16,
+    pub flags: u16,
+    pub label: [u8; SLOT_LABEL_MAX],
+}
+
+pub const EMPTY_SLOT: Slot = Slot {
+    code: 0,
+    flags: 0,
+    label: [0; SLOT_LABEL_MAX],
+};
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Layout {
+    pub slots: [Slot; SLOT_COUNT],
+}
+
+pub const EMPTY_LAYOUT: Layout = Layout {
+    slots: [EMPTY_SLOT; SLOT_COUNT],
+};
+
+impl Slot {
+    /// The label up to its first NUL, or empty if it is not printable ASCII.
+    pub fn label_str(&self) -> &str {
+        let n = self
+            .label
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(SLOT_LABEL_MAX);
+        let bytes = &self.label[..n];
+        if bytes.iter().all(|&b| (0x20..0x7f).contains(&b)) {
+            core::str::from_utf8(bytes).unwrap_or("")
+        } else {
+            ""
+        }
+    }
+
+    pub fn shown(&self) -> bool {
+        self.flags & SLOT_SHOWN != 0
+    }
+}
+
+/// The slot under a panel point, if it lands on a button face.
+pub fn slot_at(x: i32, y: i32) -> Option<usize> {
+    if y >= COL_Y0 && y <= COL_Y1 {
+        let base = if x >= LEFT_X0 && x <= LEFT_X1 {
+            SLOT_LEFT0
+        } else if x >= RIGHT_X0 && x <= RIGHT_X1 {
+            SLOT_RIGHT0
+        } else {
+            return None;
+        };
+        for s in 0..COL_N {
+            let (g0, g1) = col_face_y(s);
+            if y >= g0 && y <= g1 {
+                return Some(base + s as usize);
+            }
+        }
+        return None;
+    }
+    if x >= BTN_X0 && x <= BTN_X1 && y >= BTN_Y0 && y <= BTN_Y1 {
+        for s in 0..BTN_N {
+            let (g0, g1) = btn_face_x(s);
+            if x >= g0 && x <= g1 {
+                return Some(SLOT_BOTTOM0 + s as usize);
+            }
+        }
+    }
+    None
+}
+
+/// A panel point clamped into framebuffer coordinates, for a touch that began
+/// on the framebuffer and slid off it.
+pub fn fb_clamp(x: i32, y: i32) -> (i32, i32) {
+    (
+        (x - FB_X0).clamp(0, FB_W - 1),
+        (y - FB_Y0).clamp(0, FB_H - 1),
+    )
+}
+
+// Linux input event types and codes (include/uapi/linux/input-event-codes.h).
+pub const EV_SYN: u16 = 0x00;
+pub const EV_KEY: u16 = 0x01;
+pub const EV_ABS: u16 = 0x03;
+pub const SYN_REPORT: u16 = 0;
+pub const SYN_DROPPED: u16 = 3;
+pub const ABS_X: u16 = 0x00;
+pub const ABS_Y: u16 = 0x01;
+pub const BTN_TOUCH: u16 = 0x14a;
+pub const KEY_ESC: u16 = 1;
+pub const KEY_BACKSPACE: u16 = 14;
+pub const KEY_TAB: u16 = 15;
+pub const KEY_ENTER: u16 = 28;
+pub const KEY_UP: u16 = 103;
+pub const KEY_PAGEUP: u16 = 104;
+pub const KEY_LEFT: u16 = 105;
+pub const KEY_RIGHT: u16 = 106;
+pub const KEY_DOWN: u16 = 108;
+pub const KEY_PAGEDOWN: u16 = 109;
+pub const KEY_POWER: u16 = 116;
+
+/// The arrow a `SLOT_ARROW` slot shows for its key code.
+pub fn arrow_for(code: u16) -> Option<u16> {
+    match code {
+        KEY_LEFT => Some(0x2190),
+        KEY_UP => Some(0x2191),
+        KEY_RIGHT => Some(0x2192),
+        KEY_DOWN => Some(0x2193),
+        _ => None,
+    }
+}

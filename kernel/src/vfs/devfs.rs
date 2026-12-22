@@ -162,6 +162,59 @@ pub fn register(devfs: &Arc<DevFs>, name: &str, dev: Arc<dyn Device>) -> KResult
     register_node(devfs, name, Arc::new(DevNode { dev }))
 }
 
+/// A fixed directory of devices under `/dev`, such as `/dev/input`.
+struct DevDir {
+    entries: Vec<(&'static str, Arc<dyn Inode>)>,
+}
+
+impl Inode for DevDir {
+    fn kind(&self) -> InodeKind {
+        InodeKind::Dir
+    }
+
+    fn size(&self) -> u64 {
+        0
+    }
+
+    fn read_at(&self, _off: u64, _buf: &mut [u8]) -> KResult<usize> {
+        Err(KError::IsADirectory)
+    }
+
+    fn write_at(&self, _off: u64, _buf: &[u8]) -> KResult<usize> {
+        Err(KError::IsADirectory)
+    }
+
+    fn readdir(&self, index: usize) -> KResult<Option<DirEntry>> {
+        Ok(self.entries.get(index).map(|(name, _)| DirEntry {
+            name: String::from(*name),
+            kind: InodeKind::Device,
+            ino: index as u64 + 1,
+            meta: None,
+        }))
+    }
+
+    fn lookup(&self, name: &str) -> KResult<Arc<dyn Inode>> {
+        self.entries
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, node)| node.clone())
+            .ok_or(KError::NotFound)
+    }
+}
+
+/// Adds a directory of devices under `/dev`.
+pub fn register_dir(
+    devfs: &Arc<DevFs>,
+    name: &str,
+    devices: Vec<(&'static str, Arc<dyn Device>)>,
+) -> KResult<()> {
+    let entries = devices
+        .into_iter()
+        .map(|(n, dev)| (n, Arc::new(DevNode { dev }) as Arc<dyn Inode>))
+        .collect();
+    register_node(devfs, name, Arc::new(DevDir { entries }))
+}
+
 pub fn init() -> KResult<Arc<DevFs>> {
     let devfs = DevFs::new();
     register(&devfs, "null", Arc::new(NullDevice))?;
@@ -187,6 +240,11 @@ pub fn init() -> KResult<Arc<DevFs>> {
     register(&devfs, "haptic0", crate::drivers::haptic::devfs_device())?;
     register(&devfs, "touch0", crate::drivers::touch::devfs_device())?;
     register(&devfs, "glass", crate::drivers::glass::devfs_device())?;
+    register_dir(
+        &devfs,
+        "input",
+        alloc::vec![("event0", crate::drivers::input::devfs_device())],
+    )?;
     register(&devfs, "snd0", crate::drivers::audio::devfs_device())?;
 
     let rand_dev = Arc::new(RandomDevice);

@@ -6,6 +6,11 @@ mod margins_geom;
 
 use margins_geom::*;
 
+fn center_col_left(s: i32) -> (i32, i32) {
+    let (g0, g1) = col_face_y(s);
+    ((LEFT_X0 + LEFT_X1) / 2, (g0 + g1) / 2)
+}
+
 fn center_col_right(s: i32) -> (i32, i32) {
     let (g0, g1) = col_face_y(s);
     ((RIGHT_X0 + RIGHT_X1) / 2, (g0 + g1) / 2)
@@ -417,6 +422,50 @@ fn case_fb_tap() {
     }
 }
 
+fn case_layout_slots() {
+    // Every face maps to its slot number and agrees with the console buttons.
+    for s in 0..COL_N {
+        let (x, y) = center_col_left(s);
+        assert_eq!(slot_at(x, y), Some(SLOT_LEFT0 + s as usize));
+        let (x, y) = center_col_right(s);
+        assert_eq!(slot_at(x, y), Some(SLOT_RIGHT0 + s as usize));
+    }
+    for s in 0..BTN_N {
+        let (x, y) = center_bottom(s);
+        assert_eq!(slot_at(x, y), Some(SLOT_BOTTOM0 + s as usize));
+    }
+    assert_eq!(SLOT_COUNT, 13);
+    // Gaps, the framebuffer and the status strip are not slots.
+    assert_eq!(slot_at(200, 245), None);
+    assert_eq!(slot_at(200, 10), None);
+    let (_, g1) = col_face_y(0);
+    assert_eq!(slot_at(LEFT_X0 + 5, g1 + 1), None);
+    // A slot is exactly where hit_test sees a button.
+    for y in 0..PANEL_H {
+        for x in 0..PANEL_W {
+            assert_eq!(slot_at(x, y).is_some(), hit_test(x, y).is_some(), "({x},{y})");
+        }
+    }
+    // Clamping keeps a slid touch inside the framebuffer.
+    assert_eq!(fb_clamp(0, 0), (0, 0));
+    assert_eq!(fb_clamp(PANEL_W, PANEL_H), (FB_W - 1, FB_H - 1));
+    assert_eq!(fb_clamp(200, 245), (155, 200));
+    // Labels stop at the first NUL and reject non-printable bytes.
+    let mut sl = EMPTY_SLOT;
+    sl.label[..4].copy_from_slice(b"PgUp");
+    assert_eq!(sl.label_str(), "PgUp");
+    sl.label = *b"Enter\0\0\0";
+    assert_eq!(sl.label_str(), "Enter");
+    sl.label = *b"12345678";
+    assert_eq!(sl.label_str(), "12345678");
+    sl.label[2] = 0x07;
+    assert_eq!(sl.label_str(), "");
+    assert_eq!(core::mem::size_of::<Slot>(), 12);
+    assert_eq!(core::mem::size_of::<Layout>(), 156);
+    assert_eq!(arrow_for(KEY_UP), Some(0x2191));
+    assert_eq!(arrow_for(KEY_ENTER), None);
+}
+
 fn main() {
     let name = std::env::args().nth(1).expect("case name");
     match name.as_str() {
@@ -432,6 +481,7 @@ fn main() {
         "emu_volume" => case_emu_volume(),
         "emu_hold" => case_emu_hold(),
         "fb_tap" => case_fb_tap(),
+        "layout_slots" => case_layout_slots(),
         other => panic!("unknown case {other}"),
     }
 }

@@ -79,6 +79,9 @@ class TestMarginInput(unittest.TestCase):
     def test_emu_hold(self):
         self.run_case("emu_hold")
 
+    def test_layout_slots(self):
+        self.run_case("layout_slots")
+
     def test_fb_tap(self):
         self.run_case("fb_tap")
 

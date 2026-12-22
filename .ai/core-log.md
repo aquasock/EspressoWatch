@@ -533,3 +533,48 @@ Cycle 3b is next: a read()-able input event device for the glass foreground with
 - User Test: PASS
 
 ---
+
+## 16 COMMIT Unreleased 2026-12-22T14:48:25-07:00
+
+#### Coming From:
+
+Unreleased 7a6409d
+
+#### Purpose:
+
+Give the glass owner a read()-able Linux input event device and owner-set margin layouts, as cycle 3b of the approved architecture plan, and move the Launcher and Files onto them so Files stops parking the network.
+
+#### Outcome:
+
+The new `kernel/src/drivers/input.rs` serves `/dev/input/event0` (registered through a new devfs directory node) in the Linux 16-byte `struct input_event` format with Linux key codes (API-028): margin presses arrive as `EV_KEY` press and release with the code the owner assigned, framebuffer touches as single-touch `ABS_X`/`ABS_Y` and `BTN_TOUCH` with moves, every group ends in `SYN_REPORT`, an overflow of the 64-event queue is replaced by `SYN_DROPPED`, the queue is readable only by the graphics owner and is emptied whenever the glass changes hands, `read` never blocks, and `INPUT_IOC_WAIT` (0x4501) sleeps on the new `EVENT_INPUT` with a millisecond timeout in place of `poll`. `kernel/src/drivers/glass.rs` gained `GLASS_GRAPHICS` (0x4B02) for a new `gfx` holder kind that parks only the console's drawing, and `GLASS_SET_LAYOUT` (0x4B03), a 156-byte array of thirteen slots each holding a key code, shown, arrow and accent flags and an 8-byte label, kept per holder and drawn by the new `margins::paint_layout` on every handoff in the existing margin style; a take from another session now requires root for every kind. `kernel/src/drivers/touch.rs` maps a fresh press through `margins_geom::slot_at` to the owner's slot code and sends a release only if the owner has not changed, and Hold is a plain slot in a layout. As agreed when the plan was approved, one item was pulled forward from 3c: `kernel/src/drivers/button.rs` sends the power key as `KEY_POWER` to a layout owner, so Files keeps its power-key quit in the picker. The shared client `userland/apps/src/glass_input.rs` is used by `userland/apps/src/bin/launcher.rs` and `userland/apps/src/bin/files.rs`, which dropped the `/dev/touch0` app and home mode ioctls; gbc still uses emulator mode until 3c. The release build was clean, the host suite passed 724 of 724 tests with the new `case_layout_slots` checking slot numbering against `hit_test` over every panel pixel, and image `/tmp/eswatch_input1.img` (2,888,960 bytes of application, sha256 `1c08f28ed85e72e3a116d1ce0b157158605f53b7e2e1fd2be221c4aba7b2b3e3`) was flashed at `0x20000` with the hash verified. On the watch `/dev/glass` showed the Launcher as the `gfx` owner and `/dev/input/event0` was listed, `files` from the non-root SSH login was refused, and a root `files` started in the background from the serial console took the glass while the SSH session stayed connected, then returned the glass to the Launcher when killed. The operator tested Launcher paging and taps, Files navigation and power-key quit, and the gbc-menu flow on the glass and reported `works great. pass`. README gained the event device, layout and driver table text, `.ai/core-reference.md` gained API-028 and a DEV-023 revision, and the core-syntax audit re-read `.ai/core.md` and `.ai/core-syntax.md`, inspected the complete `.ai/` diff, confirmed `.ai/core.md` is unchanged, and validated this entry as entry sixteen with a four-field header, six sections in canonical order, single-paragraph prose, a one-sentence Purpose, eligible source paths only under Files Modified, and allowed Status values.
+
+#### Next Steps:
+
+Cycle 3c is next: parking as an explicit request rather than a mode, `KEY_POWER` and owner layouts for gbc, gbc drawing its own gamepad cluster through a panel blit ioctl, and a volume ioctl on `/dev/snd0`, stopping to decide slot geometry if gbc outgrows its 48 KB text slot. Cycle 3d then removes the old mode ioctls and adds `docs/ARCHITECTURE.md`; kernel `#!` scripts, per-process environment inheritance, Files touch row selection and the previously carried emulator performance, memory-setting, soak, README and `/run/systemd/units.state.tmp` items remain open.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/button.rs
+- kernel/src/drivers/glass.rs
+- kernel/src/drivers/input.rs
+- kernel/src/drivers/margins.rs
+- kernel/src/drivers/margins_geom.rs
+- kernel/src/drivers/mod.rs
+- kernel/src/drivers/touch.rs
+- kernel/src/drivers/wifi.rs
+- kernel/src/scheduler/mod.rs
+- kernel/src/vfs/devfs.rs
+- tools/tests/margin_host/main.rs
+- tools/tests/margin_input_tests.py
+- userland/apps/src/bin/files.rs
+- userland/apps/src/bin/launcher.rs
+- userland/apps/src/glass_input.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---
