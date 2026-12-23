@@ -1410,6 +1410,54 @@ pub fn seen_addr(index: usize) -> Option<[u8; 6]> {
     seen.get(index).and_then(|s| s.as_ref()).map(|s| s.addr)
 }
 
+/// The remembered advertisers as `BLE_SEEN_LIST` records, in slot order.
+/// Returns how many were written; each carries its slot, so a caller connects
+/// with `BLE_CONNECT_INDEX` to exactly the record it shows.
+pub fn seen_records(out: &mut [crate::drivers::ble_abi::SeenRecord]) -> usize {
+    use crate::drivers::ble_abi::{SeenRecord, NAME_MAX};
+    let seen = SEEN.lock();
+    let mut n = 0;
+    for (i, s) in seen.iter().enumerate() {
+        if n == out.len() {
+            break;
+        }
+        if let Some(p) = s {
+            let len = p.name_len.min(NAME_MAX);
+            let mut name = [0u8; NAME_MAX];
+            name[..len].copy_from_slice(&p.name[..len]);
+            out[n] = SeenRecord { slot: i as u8, rssi: p.rssi, addr: p.addr, name_len: len as u8, name };
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Controller and link state for `BLE_INFO`. Like `status_summary`, every value
+/// comes from a counter or a brief Mutex; nothing writes HCI or reads flash, so
+/// a program may poll it.
+pub fn info() -> crate::drivers::ble_abi::BleInfo {
+    use crate::drivers::ble_abi::*;
+    let mut i = BleInfo { step: step_number() as u8, last_disconnect: last_disconnect_reason(), ..BleInfo::default() };
+    let mut f = 0;
+    if crate::drivers::ble::is_enabled() { f |= F_ENABLED; }
+    if is_scanning() { f |= F_SCANNING; }
+    if is_watching() { f |= F_WATCHING; }
+    if let Some(h) = handle() {
+        f |= F_LINKED;
+        i.handle = h;
+        if let Some((a, _)) = peer() { i.peer = a; }
+        if crate::drivers::smp::is_encrypted() { f |= F_ENCRYPTED; }
+        if crate::drivers::att::is_ready() { f |= F_ATT_READY; }
+    }
+    if let Some(a) = known_keyboard() {
+        f |= F_REMEMBERED;
+        i.remembered = a;
+    }
+    i.flags = f;
+    i.seen_count = SEEN.lock().iter().filter(|s| s.is_some()).count() as u8;
+    i
+}
+
 /// Renders the remembered advertisers, newest slot first, for the console.
 pub fn render_seen() -> alloc::string::String {
     let seen = SEEN.lock();

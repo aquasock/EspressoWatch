@@ -239,6 +239,25 @@ fn emit_text(arg: usize, text: alloc::string::String) -> KResult<usize> {
     Ok(total)
 }
 
+/// Copies a binary record into the caller's `BleTextReq` buffer and returns the
+/// bytes copied. Unlike `emit_text`, a zero argument is refused: there is no
+/// console form of a binary record.
+fn emit_bytes(arg: usize, data: &[u8]) -> KResult<usize> {
+    if arg == 0 {
+        return Err(KError::InvalidArgument);
+    }
+    crate::syscall::handler::validate_user(arg, core::mem::size_of::<BleTextReq>())?;
+    let req = unsafe { &*(arg as *const BleTextReq) };
+    let n = core::cmp::min(data.len(), req.len);
+    if n > 0 {
+        crate::syscall::handler::validate_user(req.buf, n)?;
+        unsafe {
+            core::ptr::copy_nonoverlapping(data.as_ptr(), req.buf as *mut u8, n);
+        }
+    }
+    Ok(n)
+}
+
 struct BleDevice;
 
 impl crate::vfs::devfs::Device for BleDevice {
@@ -323,6 +342,22 @@ impl crate::vfs::devfs::Device for BleDevice {
                 Ok(0)
             }
             BLE_SEEN => emit_text(arg, crate::drivers::ble_hci::render_seen()),
+            crate::drivers::ble_abi::BLE_INFO => {
+                let rec = crate::drivers::ble_hci::info().encode();
+                emit_bytes(arg, &rec)
+            }
+            crate::drivers::ble_abi::BLE_SEEN_LIST => {
+                use crate::drivers::ble_abi::{SeenRecord, NAME_MAX, SEEN_LEN, SEEN_MAX};
+                let blank = SeenRecord { slot: 0, rssi: 0, addr: [0; 6], name_len: 0, name: [0; NAME_MAX] };
+                let mut recs = [blank; SEEN_MAX];
+                let n = crate::drivers::ble_hci::seen_records(&mut recs);
+                let mut bytes = [0u8; SEEN_LEN * SEEN_MAX];
+                for (k, r) in recs[..n].iter().enumerate() {
+                    bytes[k * SEEN_LEN..(k + 1) * SEEN_LEN].copy_from_slice(&r.encode());
+                }
+                let copied = emit_bytes(arg, &bytes[..n * SEEN_LEN])?;
+                Ok(copied / SEEN_LEN)
+            }
             BLE_CONNECT_INDEX => {
                 // Index into the seen list, not a packed address: six bytes do
                 // not fit the usize an ioctl returns on a 32-bit target.

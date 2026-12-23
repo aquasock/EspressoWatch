@@ -906,3 +906,40 @@ The next work is the operator's choice among checking whether the differences le
 - User Test: PASS
 
 ---
+
+## 24 COMMIT Unreleased 2026-12-22T23:38:25-07:00
+
+#### Coming From:
+
+Unreleased 263ca55
+
+#### Purpose:
+
+Give programs the Bluetooth controller state and the seen-device list as binary records, as cycle 1 of the approved plan for a Bluetooth settings app on a home-made widget module.
+
+#### Outcome:
+
+The operator chose to draw a small immediate-mode widget module of our own rather than port a toolkit, since ratatui had needed 64 KB slots, and approved a two-cycle plan: structured `/dev/ble0` ioctls first, then `userland/apps/src/ui.rs` and a `bluetooth` app opened from the Launcher's BLE icon. This cycle adds `kernel/src/drivers/ble_abi.rs`, shared by the kernel and by userland through a path include, with `BLE_INFO` (19), a 24-byte record of the step, flag bits, seen count, last disconnect reason, link handle, peer address and remembered address, and `BLE_SEEN_LIST` (20), up to eight 32-byte records of slot, RSSI, address and name, filled by `ble_hci::info` and `ble_hci::seen_records` and copied by `emit_bytes` in `kernel/src/drivers/ble.rs` (API-031). The record reports the remembered address from RAM rather than the stored bond, because reading the bond goes to flash on every poll. The `ble` command gains `info` and `list`, and the new `tools/tests/ble_abi_tests.py` harness pins both layouts byte for byte. While testing a planned stop-advertising ioctl, a host `bluetoothctl` scan never saw the watch, by name or by its address 80:45:6B:46:DF:56, after `ble advertise`, even with the watch's own scanning stopped; the advertising data also declares 14 significant bytes where the name needs 15. The watch is central-only with no GATT server, so the operator chose to leave advertising out: the stop ioctl, the advertising flag and `ble advertise off` were removed again and the plan file updated. The release build was clean, the host suite passed 738 of 738 across 29 harnesses, and image `/tmp/eswatch_bleabi2.img` (3,076,768 bytes, sha256 `62e28bdba882c6289d1ef71683d33d830f08f524259da59b1c8d9ee8e20fb338`) was flashed with the hash verified. After boot, `ble info` over SSH reported the controller enabled and watching for the K06 with remembered address D1:14:38:F6:3A:FF and 8 devices seen, and `ble list` printed the 8 records. The operator deferred testing to the next session and asked for this handoff commit. README and API-031 were updated, and the core-syntax audit of the changed `.ai/` files passed.
+
+#### Next Steps:
+
+The operator's test of this build is pending: `ble info`, then `ble scan` and `ble list`, optionally with the K06 connected to see `encrypted: yes` and `att ready: yes`. After that pass, cycle 2 of the plan in the session's plan file builds `userland/apps/src/ui.rs`, an immediate-mode widget module drawing through a small fill-rectangle and glyph trait in the Files look with Lumen text, the green selection bar and violet dividers, with header, label, button, toggle, scrolling list and confirm dialog widgets, no `core::fmt` and no layout engine, tested by a new `ui_host` harness. Cycle 2 also builds the `bluetooth` binary, polling `BLE_INFO` and `BLE_SEEN_LIST` about four times a second, with a status header, a Scan/Stop button, the device list, and Connect, Disconnect and Forget behind a confirm dialog, and it turns `ble.desktop` into a real entry with `Exec=bluetooth`, with size targets of about 8 KB for `ui.rs` and under 30 KB for the app. Advertising, text entry, multiple bonds and moving Files onto `ui.rs` are out of scope. The carried items remain: the `units.state.tmp` rename and `systemctl`'s direct-path stale pid file, hp_stone slow frames and audio drops, the 120 MHz memory test, the 300-boot soak and the README's untested rnsh items.
+
+#### Files Modified:
+
+- README.md
+- kernel/src/drivers/ble.rs
+- kernel/src/drivers/ble_abi.rs
+- kernel/src/drivers/ble_hci.rs
+- kernel/src/drivers/mod.rs
+- tools/tests/ble_abi_host/main.rs
+- tools/tests/ble_abi_tests.py
+- userland/apps/src/bin/ble.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: NOT RUN
+
+---

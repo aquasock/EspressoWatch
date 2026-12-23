@@ -185,6 +185,7 @@ rules:
 | What is drawn in the top status strip above the framebuffer | `DEV-015` |
 | Which timezone does the status strip show, and how is it changed | `DEV-015` |
 | Why does the BLE keyboard take 45 s to type, or refuse to reconnect; how does it pair | `DEV-010` |
+| How does a program read Bluetooth state and the devices seen, and does the watch advertise | `API-031` |
 | Where does a small persistent setting go | `FLS-003` |
 | Is the systimer tick frozen, and why does the CPU never idle | `API-014` |
 | Why does a program that sleeps still burn CPU | `API-015` |
@@ -351,6 +352,7 @@ API-028: "Linux evdev delivers input as 16-byte struct input_event records (time
 API-027: "A terminal belongs to its foreground process group, set by tcsetpgrp within the session and by TIOCSCTTY to the caller's group; KDSETMODE KD_GRAPHICS stops the console drawing on a virtual terminal; POSIX shells enable job control (-m) only when interactive, so a script's children stay in its group; this kernel models glass ownership on these"
 API-029: "POSIX execve hands a program argv and an envp of NAME=value strings (environ, getenv), the shell passes only exported variables to children, and Linux binfmt_script runs a #! file by its interpreter with [interpreter, optional argument, script path, argv[1..]]; spawn, libc and /bin/sh follow that model"
 API-030: "freedesktop desktop entries give an app's Exec line with %f/%F/%u/%U field codes, mimeapps.list [Default Applications] names the default desktop file per MIME type read from ~/.config, then /etc/xdg, then the distribution's list, and /etc/mime.types maps extensions to types; xdg-open and Files follow that model, and the Launcher builds its grid from the same entries with hicolor 64x64 PGM icons and a launcher.order overridable in /etc/xdg"
+API-031: "BLE_INFO (19) and BLE_SEEN_LIST (20) copy fixed 24-byte and 32-byte binary records of the controller state and the seen devices into a BleTextReq buffer, with layouts shared through kernel/src/drivers/ble_abi.rs; advertising is not reported, because the watch's advertising never reaches the air and nothing serves a connection to it"
 ```
 
 ---
@@ -1854,6 +1856,22 @@ Records are grouped in the order of the topic catalog, and numbered within each 
     - "tools/tests/xdg_host/main.rs: case_mime, case_list, case_desktop, case_exec"
     - "Measurement on this watch 2026-12-22 (core-log entries 20 and 21 in the rolled-over log)"
   verification: "Confirmed on this watch 2026-12-22 (core-log entry 20 in the rolled-over log): /usr/share/applications held files.desktop, gbc.desktop and mimeapps.list and /etc/mime.types was installed; xdg-open exited 2 for a missing file, 3 with `no application for application/octet-stream` for a .zip and 1 with no argument; with a temporary echo.desktop named in /etc/xdg/mimeapps.list for inode/directory, `xdg-open /tmp` printed `opened /tmp`, showing the override read first and %f expanded; `xdg-open` on a .gbc ROM from the root serial shell started gbc, which took the glass, and stopping gbc returned it to the Launcher; and the operator opened a ROM from Files launched by the Launcher, returned to Files on quitting the game and reported `works great. pass`. Revised 2026-12-22 (core-log entry 21): added the Icon key, the hicolor icon theme with this project's PGM deviation, Hidden, removal of field codes with no file, and the Launcher's grid and launcher.order; on the watch /usr/share/icons/hicolor/64x64/apps held 36 icons, the rendered PGMs rounded to the former built-in masks with all 147,456 pixels identical, a /etc/xdg/launcher.order listing about.desktop and gbc-menu.desktop put ABOUT and GBC first with the rest by name, GBC and FILES started from that grid, a placeholder tap did nothing, and the operator reported `works perfect. pass`."
+
+- record_id: API-031
+  kind: PROTOCOL
+  topic_id: API
+  title: "/dev/ble0 hands programs the controller state and the seen-device list as fixed binary records, and the watch's advertising does not reach the air"
+  status: VERIFIED
+  verified_date: 2026-12-22
+  statement: "BLE_INFO (ioctl 19) copies a 24-byte record into the caller's BleTextReq { buf, len } buffer and returns the bytes copied: layout version 1, the ble_hci step number, flag bits (enabled 0x01, linked 0x04, encrypted 0x08, remembered 0x10, scanning 0x20, watching 0x40, ATT ready 0x80; bit 1 unused), the seen count, the last disconnect reason, the link handle, the peer address and the remembered device address (least significant octet first). BLE_SEEN_LIST (ioctl 20) copies up to eight 32-byte records, one per remembered advertiser, and returns the number of whole records: slot, RSSI in dBm, name length, address and up to 20 name bytes. A zero argument is refused, since a binary record has no console form."
+  consequence: "The layouts and ioctl numbers live in kernel/src/drivers/ble_abi.rs, which the kernel compiles and userland includes by path, so encoder and decoder cannot drift; tools/tests/ble_abi_host pins every byte offset. The slot in a seen record is the index BLE_CONNECT_INDEX takes, so a program connects to exactly the row it shows. BLE_INFO reads only counters and brief mutexes and reports the remembered address from KNOWN_KBD in RAM rather than the stored bond, whose read goes to flash, so a program may poll it; BLE_FORGET clears both together. Advertising is deliberately absent from the record: drivers::ble::start_advertising writes LE Set Advertising Parameters, Data and Enable, and its ADVERTISING flag turns on, but the watch never appears to a host scan, by name or by address, even with the watch's own scanning stopped. Its advertising data also declares 14 significant bytes where the flags and the EspressoOS name need 15, cutting the name's last byte. The watch acts only as a central and has no GATT server, so a connection made to it would serve nothing; advertising stays out of the settings app until something on the watch serves incoming connections."
+  sources:
+    - "kernel/src/drivers/ble_abi.rs: BleInfo, SeenRecord, format_addr; kernel/src/drivers/ble.rs: ioctl, emit_bytes, start_advertising; kernel/src/drivers/ble_hci.rs: info, seen_records, known_keyboard"
+    - "userland/apps/src/bin/ble.rs: show_info, show_list"
+    - "tools/tests/ble_abi_host/main.rs: info, seen, addr cases"
+    - "Bluetooth Core 5.x Vol 4 Part E 7.8.5, 7.8.7 and 7.8.9: LE Set Advertising Parameters, Data and Enable"
+    - "Measurement on this watch 2026-12-22 (core-log entry 24), with bluetoothctl scan on the bench host"
+  verification: "Confirmed on this watch 2026-12-22 (core-log entry 24): after flashing, ble info over SSH reported the controller enabled and watching for the K06 with the remembered address D1:14:38:F6:3A:FF and 8 devices seen, and ble list printed the 8 records with slot, address, RSSI and name, matching ble seen. With ble advertise issued, with and without the watch's scanning stopped, bluetoothctl scan on the bench host saw nearby devices including the same ET-2800 printer but never EspressoOS or the watch's address 80:45:6B:46:DF:56. The operator's own test of ble info and ble list is pending."
 
 - record_id: DEV-007
   kind: DEVICE

@@ -16,6 +16,7 @@ pub mod font;
 pub mod frame_sender;
 pub mod glass;
 pub mod font_box;
+pub mod ble_abi;
 pub mod font_lumen;
 pub mod font_symbol;
 pub mod gpio;

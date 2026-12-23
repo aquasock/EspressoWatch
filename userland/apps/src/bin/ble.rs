@@ -3,6 +3,11 @@
 
 use libc::{arg, close, ioctl, open, print, println, read};
 
+#[path = "../../../../kernel/src/drivers/ble_abi.rs"]
+#[allow(dead_code)]
+mod ble_abi;
+use ble_abi::{BleInfo, SeenRecord};
+
 const O_RDONLY: u32 = 1;
 const BLE_ADVERTISE: u32 = 0;
 const BLE_SCAN_START: u32 = 1;
@@ -60,12 +65,83 @@ fn show_text(fd: i32, cmd: u32, what: &str) -> i32 {
     0
 }
 
+/// Fills `buf` through a binary-record ioctl; the return value is the ioctl's.
+fn fetch(fd: i32, cmd: u32, buf: &mut [u8]) -> isize {
+    let req = BleTextReq { buf: buf.as_mut_ptr() as usize, len: buf.len() };
+    ioctl(fd, cmd, &req as *const BleTextReq as usize)
+}
+
+fn addr_text(a: &[u8; 6]) -> [u8; 17] {
+    let mut t = [0u8; 17];
+    ble_abi::format_addr(a, &mut t);
+    t
+}
+
+/// `ble info`: the `BLE_INFO` record, one fact per line.
+fn show_info(fd: i32) -> i32 {
+    use ble_abi::*;
+    let mut b = [0u8; INFO_LEN];
+    let rc = fetch(fd, BLE_INFO, &mut b);
+    let info = match BleInfo::decode(&b) {
+        Some(i) if rc as usize == INFO_LEN => i,
+        _ => {
+            println!("ble info: failed ({})", rc);
+            return 1;
+        }
+    };
+    let yes = |f: u8| if info.has(f) { "yes" } else { "no" };
+    println!("enabled: {}", yes(F_ENABLED));
+    println!("scanning: {}", yes(F_SCANNING));
+    println!("watching: {}", yes(F_WATCHING));
+    println!("step: {}", info.step);
+    if info.has(F_LINKED) {
+        let a = addr_text(&info.peer);
+        println!("link: handle 0x{:04x}, peer {}", info.handle, core::str::from_utf8(&a).unwrap_or("?"));
+        println!("encrypted: {}", yes(F_ENCRYPTED));
+        println!("att ready: {}", yes(F_ATT_READY));
+    } else {
+        println!("link: none");
+    }
+    if info.has(F_REMEMBERED) {
+        let a = addr_text(&info.remembered);
+        println!("remembered: {}", core::str::from_utf8(&a).unwrap_or("?"));
+    } else {
+        println!("remembered: none");
+    }
+    println!("seen: {}", info.seen_count);
+    println!("last disconnect reason: 0x{:02x}", info.last_disconnect);
+    0
+}
+
+/// `ble list`: the `BLE_SEEN_LIST` records, with the slot `connidx` takes.
+fn show_list(fd: i32) -> i32 {
+    use ble_abi::*;
+    let mut b = [0u8; SEEN_LEN * SEEN_MAX];
+    let rc = fetch(fd, BLE_SEEN_LIST, &mut b);
+    if rc < 0 {
+        println!("ble list: failed ({})", rc);
+        return 1;
+    }
+    if rc == 0 {
+        println!("(no advertisers seen)");
+    }
+    for k in 0..(rc as usize).min(SEEN_MAX) {
+        if let Some(r) = SeenRecord::decode(&b[k * SEEN_LEN..]) {
+            let a = addr_text(&r.addr);
+            let name = core::str::from_utf8(r.name()).unwrap_or("?");
+            println!("{}  {}  {:4} dBm  {}", r.slot, core::str::from_utf8(&a).unwrap_or("?"), r.rssi,
+                if name.is_empty() { "(no name)" } else { name });
+        }
+    }
+    0
+}
+
 /// ble(1): `ble status` (lee `/dev/ble0`, D-3) o `ble advertise` (ioctl → anuncia como
 /// 'EspressoOS'). Las acciones por ioctl, el estado por read.
 #[no_mangle]
 pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     if argc < 2 {
-        println!("usage: ble status | advertise | scan | scanstop | scanstat | conn | disconnect | forget");
+        println!("usage: ble status | info | list | advertise | scan | scanstop | scanstat | conn | disconnect | forget");
         return 1;
     }
     let fd = open("/dev/ble0", O_RDONLY);
@@ -97,6 +173,8 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             }
             0
         }
+        "info" => show_info(fd),
+        "list" => show_list(fd),
         "advertise" => {
             // El ioctl ENCOLA (D-4); el net_task ejecuta las escrituras HCI. No bloquea.
             let rc = ioctl(fd, BLE_ADVERTISE, 0);
@@ -309,7 +387,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             0
         }
         _ => {
-            println!("usage: ble status | advertise | scan | scanstop | scanstat | pending | drain | forget");
+            println!("usage: ble status | info | list | advertise | scan | scanstop | scanstat | pending | drain | forget");
             1
         }
     };
