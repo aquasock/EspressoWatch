@@ -48,8 +48,9 @@ the foreground process group of the seat0 session, the way a terminal does.
 
 ## How the pieces connect
 
-- **Launcher** (`launcher`): the desktop shell. It draws the icon grid, sends
-  the margin keys PgUp/PgDn and the arrows, and starts an app on an icon tap.
+- **Launcher** (`launcher`): the desktop shell. It builds the icon grid from
+  the desktop entries (see "The app grid" below), pages it with the margin keys
+  PgUp/PgDn and the arrows, and starts an app's `Exec` line on an icon tap.
 - **Files** (`files [--pick] [path]`): a file browser. Enter on a file runs
   `xdg-open` on it and waits. With `--pick` it is a chooser in the manner of
   `zenity --file-selection`: Enter on a file prints the path on stdout and exits
@@ -88,6 +89,24 @@ This follows the freedesktop layout, so it reads like a Linux desktop's:
 - The data files live in `userland/share/` at the paths they are installed to,
   and the kernel installs them at boot the way it installs `/bin`.
 
+## The app grid
+
+The Launcher reads the same desktop entries as `xdg-open`:
+
+- Each entry in `/usr/share/applications` with `Type=Application`, and without
+  `NoDisplay=true` or `Hidden=true`, is an icon labelled with its `Name`.
+- `Icon=clock` is drawn from `/usr/share/icons/hicolor/64x64/apps/clock.pgm`.
+  The theme path is freedesktop's, but the files are 8-bit PGM coverage maps
+  rather than PNG, so the watch needs no decoder. `tools/launcher_icons.py`
+  renders them from the Tabler SVGs named by the `Icon=` keys.
+- The order is one desktop-file id per line, from `/etc/xdg/launcher.order` if
+  present, else the image's `/usr/share/applications/launcher.order`. Apps not
+  listed follow, sorted by name.
+- Entries without `Exec` are placeholders: they show an icon and do nothing.
+
+Adding an app to the grid takes a desktop file and an icon; the Launcher's code
+does not change. `systemctl restart launcher` from a root console rereads them.
+
 ## Programs, scripts and the environment
 
 - `spawn(path, argv, envp)` works like `execve`: the child gets its arguments and
@@ -105,5 +124,5 @@ This follows the freedesktop layout, so it reads like a Linux desktop's:
 
 ## Next steps
 
-- The Launcher builds its grid from `.desktop` files and icon files, with the
-  order from a config file.
+- Steps 1 to 5 of the plan are done. Remaining work is tracked in the project
+  log: Files touch row selection, and wiring more apps as desktop entries.

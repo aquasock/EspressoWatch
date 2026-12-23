@@ -762,3 +762,81 @@ Step 5 of the architecture plan comes next: the Launcher builds its grid from `.
 - User Test: PASS
 
 ---
+
+## 21 COMMIT Unreleased 2026-12-22T19:42:38-07:00
+
+#### Coming From:
+
+Unreleased 8237847
+
+#### Purpose:
+
+Make the Launcher build its icon grid from freedesktop desktop entries, icon theme files and an overridable order file, as step 5 of the approved architecture plan.
+
+#### Outcome:
+
+`userland/apps/src/bin/launcher.rs` now reads every desktop entry in `/usr/share/applications` with `Type=Application` and a `Name`, skipping `NoDisplay=true` and `Hidden=true`, labels each icon with its `Name` in capitals, draws it from `/usr/share/icons/hicolor/64x64/apps/<Icon>.pgm`, an 8-bit binary PGM coverage map rounded to four tint levels in place of freedesktop's PNG so the watch needs no decoder, and orders the grid by `/etc/xdg/launcher.order` if present, else the image's `/usr/share/applications/launcher.order`, with unlisted apps following by name; rows and pages follow the app count, a tap runs the entry's `Exec` line with field codes removed through `Glass::run`, and an entry without `Exec` does nothing. The PGM parser, tint rounding and ordering are in the new `userland/apps/src/launcher_apps.rs` with the new host harness `tools/tests/launcher_apps_tests.py`, and `userland/apps/src/xdg.rs` now removes `%f`, `%F`, `%u` and `%U` when there is no file. The image carries `gbc-menu.desktop`, an `Icon` key in `files.desktop` and 34 placeholder entries without `Exec` marked `X-Espresso-Placeholder=true`, ordered by `launcher.order` into the same 36 icons on the same four pages as before; `tools/launcher_icons.py` now renders the Tabler SVGs named by the `Icon` keys into the PGM files under `userland/share/` and validates them with `--check` (run by the new `tools/tests/launcher_icons_tests.py`), the embedded `userland/apps/src/launcher_icons.rs` table was removed, and the rendered icons round to the old masks with all 147,456 pixels identical. The Launcher's slot use moved from 4,455 bytes of text and 10,780 of data to 25,471 and 2,164. README, `docs/ARCHITECTURE.md`, `THIRD_PARTY.md` and API-030 were updated. The release build was clean, the host suite passed 733 of 733 tests across 28 harnesses, and image `/tmp/eswatch_grid1.img` (3,071,616 bytes, sha256 `f1b1c5189b95efd7337bd9d38e785509aa7f3de1a4ea59b3b0eebcd070be9fa0`) was flashed with the hash verified. On the watch the 36 icons and 39 application-directory files were installed and the Launcher owned the glass at boot; with a temporary `/etc/xdg/launcher.order` listing `about.desktop` and `gbc-menu.desktop`, the operator saw ABOUT and GBC first with the rest by name, ran GBC and opened a ROM from FILES on that grid, confirmed a placeholder tap did nothing and reported `works perfect. pass`, after which the override and `/etc/xdg` were removed and the Launcher restarted on the image's order. During the test a `systemctl restart launcher` over SSH as a non-root user fell back to systemctl's direct path, because init's `units.state` is missing, failed to join seat0 and left a stale `/run/launcher.pid`, so a later root restart left two Launchers running until the older was killed; a clean root restart afterwards replaced the Launcher correctly. The core-syntax audit of the changed `.ai/` files passed.
+
+#### Next Steps:
+
+Steps 1 to 5 of the architecture plan are complete, and the next work is the operator's choice among wiring further apps as desktop entries, Files touch row selection and the carried items: the `units.state.tmp` rename, now also known to leave `systemctl` managing services through its direct path where a non-root restart can leave a stale pid file, hp_stone slow frames and audio drops, the 120 MHz memory test, the 300-boot soak and the README's untested rnsh items.
+
+#### Files Modified:
+
+- docs/ARCHITECTURE.md
+- README.md
+- THIRD_PARTY.md
+- tools/launcher_icons.py
+- tools/tests/launcher_apps_host/main.rs
+- tools/tests/launcher_apps_tests.py
+- tools/tests/launcher_icons_tests.py
+- tools/tests/xdg_host/main.rs
+- userland/apps/src/bin/launcher.rs
+- userland/apps/src/launcher_apps.rs
+- userland/apps/src/launcher_icons.rs
+- userland/apps/src/xdg.rs
+- userland/share/usr/share/applications/about.desktop
+- userland/share/usr/share/applications/alarm.desktop
+- userland/share/usr/share/applications/battery.desktop
+- userland/share/usr/share/applications/ble.desktop
+- userland/share/usr/share/applications/calc.desktop
+- userland/share/usr/share/applications/camera.desktop
+- userland/share/usr/share/applications/clock.desktop
+- userland/share/usr/share/applications/config.desktop
+- userland/share/usr/share/applications/console.desktop
+- userland/share/usr/share/applications/date.desktop
+- userland/share/usr/share/applications/files.desktop
+- userland/share/usr/share/applications/games.desktop
+- userland/share/usr/share/applications/gbc-menu.desktop
+- userland/share/usr/share/applications/gps.desktop
+- userland/share/usr/share/applications/health.desktop
+- userland/share/usr/share/applications/launcher.order
+- userland/share/usr/share/applications/light.desktop
+- userland/share/usr/share/applications/lock.desktop
+- userland/share/usr/share/applications/mail.desktop
+- userland/share/usr/share/applications/maps.desktop
+- userland/share/usr/share/applications/music.desktop
+- userland/share/usr/share/applications/network.desktop
+- userland/share/usr/share/applications/news.desktop
+- userland/share/usr/share/applications/notes.desktop
+- userland/share/usr/share/applications/photos.desktop
+- userland/share/usr/share/applications/radar.desktop
+- userland/share/usr/share/applications/radio.desktop
+- userland/share/usr/share/applications/readme.desktop
+- userland/share/usr/share/applications/steps.desktop
+- userland/share/usr/share/applications/storage.desktop
+- userland/share/usr/share/applications/system.desktop
+- userland/share/usr/share/applications/timer.desktop
+- userland/share/usr/share/applications/video.desktop
+- userland/share/usr/share/applications/voice.desktop
+- userland/share/usr/share/applications/weather.desktop
+- userland/share/usr/share/applications/web.desktop
+- userland/share/usr/share/applications/wifi.desktop
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

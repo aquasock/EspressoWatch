@@ -10,6 +10,7 @@
 //! * Desktop entries: the `[Desktop Entry]` group's `key=value` lines, and the
 //!   `Exec` key's quoting and field codes (freedesktop Desktop Entry
 //!   Specification, "The Exec key").
+#![allow(dead_code)]
 
 /// Lines of `text` with comments and surrounding blanks removed; empty lines
 /// are skipped.
@@ -76,8 +77,9 @@ pub fn desktop_key<'a>(entry: &'a str, key: &str) -> Option<&'a str> {
 /// is malformed (an unterminated quote) or does not fit.
 ///
 /// Double quotes group an argument, and inside them a backslash escapes `"`,
-/// `` ` ``, `$` and `\`. `%f`, `%F`, `%u` and `%U` become `path`, `%%` becomes
-/// `%`, and every other field code is removed; an argument that was only a
+/// `` ` ``, `$` and `\`. `%f`, `%F`, `%u` and `%U` become `path` (and are
+/// removed when `path` is empty), `%%` becomes `%`, and every other field code
+/// is removed; an argument that was only a
 /// removed field code is dropped.
 pub fn expand_exec(exec: &str, path: &str, out: &mut [u8], starts: &mut [usize]) -> Option<usize> {
     let b = exec.as_bytes();
@@ -114,7 +116,9 @@ pub fn expand_exec(exec: &str, path: &str, out: &mut [u8], starts: &mut [usize])
                 let code = b[i + 1];
                 i += 2;
                 match code {
-                    b'f' | b'F' | b'u' | b'U' => {
+                    // With no file (an app started from the Launcher) the
+                    // file codes are removed like the others.
+                    b'f' | b'F' | b'u' | b'U' if !path.is_empty() => {
                         let p = path.as_bytes();
                         out.get_mut(w..w + p.len())?.copy_from_slice(p);
                         w += p.len();

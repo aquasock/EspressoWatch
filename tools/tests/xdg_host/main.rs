@@ -75,6 +75,8 @@ fn case_exec() {
     assert_eq!(exec("a \"\"", "/p"), v(&["a", ""]), "empty quoted argument kept");
     assert_eq!(exec("a \"open", "/p"), None, "unterminated quote");
     assert_eq!(exec("", "/p"), v(&[]));
+    assert_eq!(exec("files %f", ""), v(&["files"]), "no file: the code is removed");
+    assert_eq!(exec("x --in=%f", ""), v(&["x", "--in="]));
     // Does not fit.
     let mut out = [0u8; 8];
     let mut starts = [0usize; 8];

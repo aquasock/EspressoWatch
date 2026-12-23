@@ -3,4 +3,5 @@ Type=Application
 Name=Files
 Comment=Browse files and open them
 Exec=files %f
+Icon=folder
 MimeType=inode/directory;

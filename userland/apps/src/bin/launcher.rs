@@ -3,37 +3,40 @@
 
 //! `launcher` — the watch's app-grid launcher.
 //!
-//! Draws the approved 3x3 page of the 4-page app grid on the 320x400
-//! framebuffer: 64x64 Tabler outline icons at 1x with no tile background or
-//! border, all tinted selection green, and 2x Lumen labels beneath them in
-//! white. There is no selector. Tapping FILES launches `/bin/files` and
-//! tapping GBC runs the `/bin/gbc-menu` script (the Files picker, then gbc);
-//! the launcher waits for the program, then redraws when it exits. The other
-//! icons are not wired yet. The right margin's up/down arrows scroll the visible
-//! apps by one row, its PgUp/PgDn buttons jump between the four pages, and the
-//! bottom strip's Quit exits. At boot it runs as the home screen from
-//! `/etc/services.d/launcher.service`: it joins seat0 as its foreground group
-//! and holds the glass through `/dev/glass` with its own margin layout, reading
-//! keys and taps from `/dev/input/event0`; it draws over the panel console
-//! while the status strip, GNSS and network keep running.
+//! Builds its grid the way a freedesktop desktop does: every desktop entry in
+//! `/usr/share/applications` with `Type=Application` and without `NoDisplay`
+//! or `Hidden` is an icon, labelled with its `Name` in capitals and drawn from
+//! `/usr/share/icons/hicolor/64x64/apps/<Icon>.pgm` (an 8-bit coverage map,
+//! rounded to four levels of selection green). The order comes from
+//! `/etc/xdg/launcher.order` if present, else the image's
+//! `/usr/share/applications/launcher.order`; apps it does not list follow by
+//! name. Tapping an icon runs its `Exec` line and waits, then redraws; an entry
+//! without `Exec` (the placeholders) does nothing. The page is 3x3 with no
+//! selector, 64x64 icons at 1x and 2x Lumen labels in white. The right
+//! margin's up/down arrows scroll by one row, its PgUp/PgDn buttons jump a
+//! page, and the bottom strip's Quit exits. At boot it runs as the home screen
+//! from `/etc/services.d/launcher.service`: it joins seat0 as its foreground
+//! group and holds the glass through `/dev/glass` with its own margin layout,
+//! reading keys and taps from `/dev/input/event0`; it draws over the panel
+//! console while the status strip, GNSS and network keep running.
 //! A launched program inherits the seat and the group, so when it asks for the
 //! glass it owns it, and when it exits the glass comes back here.
 
 extern crate alloc;
 
-use alloc::vec;
-use libc::{close, ioctl, open, write, O_RDONLY};
+use alloc::string::String;
+use alloc::vec::Vec;
+use libc::{close, ioctl, open, read, readdir, write, O_RDONLY};
 use libfb::Fb;
 
 #[path = "../glass_input.rs"]
 mod glass_input;
 use glass_input::{Glass, Input, APP_LAYOUT, KEY_DOWN, KEY_ESC, KEY_PAGEDOWN, KEY_PAGEUP, KEY_UP};
 
-#[path = "../launcher_icons.rs"]
-mod launcher_icons;
-use launcher_icons::{
-    ICON_COUNT, ICON_DATA_LZSS, ICON_LABELS, ICON_PIXEL_BYTES, ICON_SIZE,
-};
+#[path = "../launcher_apps.rs"]
+mod launcher_apps;
+#[path = "../xdg.rs"]
+mod xdg;
 
 #[path = "../../../../kernel/src/drivers/font_lumen.rs"]
 mod font_lumen;
@@ -44,13 +47,15 @@ const HAPTIC_IOC_TAP: u32 = 0x4801;
 const FB_W: usize = 320;
 const FB_H: usize = 400;
 
+const APPS_DIR: &str = "/usr/share/applications";
+const ICON_DIR: &str = "/usr/share/icons/hicolor/64x64/apps";
+const ORDER_FILES: [&str; 2] = ["/etc/xdg/launcher.order", "/usr/share/applications/launcher.order"];
+
 const ICON: isize = 64;
+const ICON_SIZE: usize = 64;
+const ICON_PIXELS: usize = ICON_SIZE * ICON_SIZE;
 const COLS: usize = 3;
 const VISIBLE_ROWS: usize = 3;
-const APPS_PER_PAGE: usize = COLS * VISIBLE_ROWS;
-const PAGE_COUNT: usize = ICON_COUNT / APPS_PER_PAGE;
-const TOTAL_ROWS: usize = ICON_COUNT / COLS;
-const MAX_TOP_ROW: usize = TOTAL_ROWS - VISIBLE_ROWS;
 
 const MARGIN_X: isize = 20;
 const MARGIN_TOP: isize = 24;
@@ -113,75 +118,149 @@ fn draw_text(fb: &mut Fb, text: &str, x: isize, y: isize, scale: isize, color: u
     }
 }
 
-/// Decodes the LZSS icon stream into `dst`; returns true when the whole
-/// table came out. Each flag byte precedes up to eight tokens LSB first: a
-/// clear bit is one literal byte, a set bit is a 16-bit token of
-/// `(offset - 1) << 5 | (length - 3)`. Copies go byte by byte so overlapping
-/// matches work.
-fn decompress_icons(dst: &mut [u8], src: &[u8]) -> bool {
-    let mut sp = 0usize;
-    let mut dp = 0usize;
-    while sp < src.len() && dp < dst.len() {
-        let flags = src[sp];
-        sp += 1;
-        let mut k = 0usize;
-        while k < 8 && dp < dst.len() {
-            if flags & (1 << k) != 0 {
-                if sp + 1 >= src.len() {
-                    return false;
-                }
-                let word = ((src[sp] as usize) << 8) | src[sp + 1] as usize;
-                sp += 2;
-                let off = (word >> 5) + 1;
-                let len = (word & 0x1F) + 3;
-                let mut j = 0usize;
-                while j < len && dp < dst.len() {
-                    let b = if dp >= off { dst[dp - off] } else { 0 };
-                    dst[dp] = b;
-                    dp += 1;
-                    j += 1;
-                }
-            } else {
-                if sp >= src.len() {
-                    return false;
-                }
-                dst[dp] = src[sp];
-                sp += 1;
-                dp += 1;
-            }
-            k += 1;
+/// One icon of the grid.
+struct App {
+    label: String,
+    /// The desktop entry's `Exec` value; `None` for a placeholder.
+    exec: Option<String>,
+    /// Coverage levels 0..3, one byte per pixel, or empty with no icon.
+    icon: Vec<u8>,
+}
+
+fn read_file(path: &str) -> Option<Vec<u8>> {
+    let fd = open(path, O_RDONLY);
+    if fd < 0 {
+        return None;
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        let n = read(fd as i32, &mut chunk);
+        if n <= 0 {
+            break;
         }
+        buf.extend_from_slice(&chunk[..n as usize]);
     }
-    dp == dst.len()
+    close(fd as i32);
+    Some(buf)
 }
 
-/// Returns the 2-bit coverage level for pixel `i` of a packed icon.
-fn icon_level(pixels: &[u8], i: usize) -> usize {
-    let byte = pixels[i / 4];
-    ((byte >> (6 - (i % 4) * 2)) & 3) as usize
+fn read_text(path: &str) -> Option<String> {
+    String::from_utf8(read_file(path)?).ok()
 }
 
-fn draw_icon(fb: &mut Fb, icons: &[u8], idx: usize, x: isize, y: isize) {
-    if idx >= ICON_COUNT {
+/// The names in `dir` ending in `suffix`.
+fn list_dir(dir: &str, suffix: &str) -> Vec<String> {
+    let mut buf: Vec<u8> = Vec::new();
+    buf.resize(8192, 0);
+    let n = readdir(dir, &mut buf);
+    let mut out = Vec::new();
+    if n <= 0 {
+        return out;
+    }
+    let limit = n as usize;
+    let mut pos = 0usize;
+    while pos + 11 <= limit {
+        let name_len = u16::from_le_bytes([buf[pos + 9], buf[pos + 10]]) as usize;
+        pos += 11;
+        if pos + name_len > limit {
+            break;
+        }
+        if let Ok(name) = core::str::from_utf8(&buf[pos..pos + name_len]) {
+            if name.len() > suffix.len() && name.ends_with(suffix) {
+                out.push(String::from(name));
+            }
+        }
+        pos += name_len;
+    }
+    out
+}
+
+/// The 64x64 icon named `name` as coverage levels, or empty when it is
+/// missing or not a 64x64 8-bit PGM. An absolute name is a file path, as
+/// the desktop entry specification allows.
+fn load_icon(name: &str) -> Vec<u8> {
+    let mut path = String::new();
+    if name.starts_with('/') {
+        path.push_str(name);
+    } else {
+        path.push_str(ICON_DIR);
+        path.push('/');
+        path.push_str(name);
+        path.push_str(".pgm");
+    }
+    let Some(data) = read_file(&path) else {
+        return Vec::new();
+    };
+    match launcher_apps::parse_pgm(&data) {
+        Some((ICON_SIZE, ICON_SIZE, maxval, px)) => {
+            px.iter().map(|&a| launcher_apps::coverage_level(a, maxval)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The grid's apps from the desktop entries, in grid order.
+fn load_apps() -> Vec<App> {
+    struct Entry {
+        id: String,
+        name: String,
+        exec: Option<String>,
+        icon: Option<String>,
+    }
+    let mut entries: Vec<Entry> = Vec::new();
+    for id in list_dir(APPS_DIR, ".desktop") {
+        let mut path = String::from(APPS_DIR);
+        path.push('/');
+        path.push_str(&id);
+        let Some(text) = read_text(&path) else { continue };
+        let key = |k: &str| xdg::desktop_key(&text, k);
+        if key("Type") != Some("Application")
+            || key("NoDisplay") == Some("true")
+            || key("Hidden") == Some("true")
+        {
+            continue;
+        }
+        let Some(name) = key("Name") else { continue };
+        entries.push(Entry {
+            name: String::from(name),
+            exec: key("Exec").filter(|e| !e.is_empty()).map(String::from),
+            icon: key("Icon").map(String::from),
+            id,
+        });
+    }
+    let order = ORDER_FILES.iter().find_map(|p| read_text(p)).unwrap_or_default();
+    let keys: Vec<(&str, &str)> = entries.iter().map(|e| (e.id.as_str(), e.name.as_str())).collect();
+    let grid = launcher_apps::grid_order(&order, &keys);
+    grid.iter()
+        .map(|&k| {
+            let e = &entries[k];
+            App {
+                label: e.name.to_ascii_uppercase(),
+                exec: e.exec.clone(),
+                icon: e.icon.as_deref().map(load_icon).unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+fn draw_icon(fb: &mut Fb, levels: &[u8], x: isize, y: isize) {
+    if levels.len() != ICON_PIXELS {
         return;
     }
-    let base = idx * ICON_PIXEL_BYTES;
-    if base + ICON_PIXEL_BYTES > icons.len() {
-        return;
-    }
-    let pixels = &icons[base..base + ICON_PIXEL_BYTES];
     let mut py = 0usize;
     while py < ICON_SIZE {
+        let row = &levels[py * ICON_SIZE..(py + 1) * ICON_SIZE];
         let mut px = 0usize;
         while px < ICON_SIZE {
-            let level = icon_level(pixels, py * ICON_SIZE + px);
+            let level = row[px] as usize;
             if level == 0 {
                 px += 1;
                 continue;
             }
             let start = px;
             let mut end = px + 1;
-            while end < ICON_SIZE && icon_level(pixels, py * ICON_SIZE + end) == level {
+            while end < ICON_SIZE && row[end] as usize == level {
                 end += 1;
             }
             fb.fill_rect(
@@ -189,12 +268,24 @@ fn draw_icon(fb: &mut Fb, icons: &[u8], idx: usize, x: isize, y: isize) {
                 y + py as isize,
                 end - start,
                 1,
-                GREEN_LEVELS[level],
+                GREEN_LEVELS[level & 3],
             );
             px = end;
         }
         py += 1;
     }
+}
+
+fn total_rows(apps: &[App]) -> usize {
+    (apps.len() + COLS - 1) / COLS
+}
+
+fn max_top_row(apps: &[App]) -> usize {
+    total_rows(apps).saturating_sub(VISIBLE_ROWS)
+}
+
+fn page_count(apps: &[App]) -> usize {
+    ((total_rows(apps) + VISIBLE_ROWS - 1) / VISIBLE_ROWS).max(1)
 }
 
 fn cell_position(col: usize, row: usize) -> (isize, isize) {
@@ -204,28 +295,25 @@ fn cell_position(col: usize, row: usize) -> (isize, isize) {
     )
 }
 
-fn render(fb: &mut Fb, icons: &[u8], top_row: usize) {
+fn render(fb: &mut Fb, apps: &[App], top_row: usize) {
     fb.fill_rect(0, 0, FB_W, FB_H, COL_BLACK);
 
     let mut row = 0usize;
     while row < VISIBLE_ROWS {
-        let app_row = top_row + row;
-        if app_row < TOTAL_ROWS {
-            let mut col = 0usize;
-            while col < COLS {
-                let idx = app_row * COLS + col;
-                if idx < ICON_COUNT {
-                    let (x, y) = cell_position(col, row);
-                    draw_icon(fb, icons, idx, x, y);
+        let mut col = 0usize;
+        while col < COLS {
+            let idx = (top_row + row) * COLS + col;
+            if let Some(app) = apps.get(idx) {
+                let (x, y) = cell_position(col, row);
+                draw_icon(fb, &app.icon, x, y);
 
-                    let label = ICON_LABELS[idx];
-                    let label_w = label.len() as isize * FONT_CELL_W as isize * LABEL_SCALE;
-                    let label_x = x + (ICON - label_w) / 2;
-                    let label_y = y + ICON + ICON_LABEL_GAP;
-                    draw_text(fb, label, label_x, label_y, LABEL_SCALE, COL_WHITE);
-                }
-                col += 1;
+                let label = app.label.as_str();
+                let label_w = label.len() as isize * FONT_CELL_W as isize * LABEL_SCALE;
+                let label_x = x + (ICON - label_w) / 2;
+                let label_y = y + ICON + ICON_LABEL_GAP;
+                draw_text(fb, label, label_x, label_y, LABEL_SCALE, COL_WHITE);
             }
+            col += 1;
         }
         row += 1;
     }
@@ -236,7 +324,7 @@ fn render(fb: &mut Fb, icons: &[u8], top_row: usize) {
 /// The app index under framebuffer point (fx, fy) on the page starting at
 /// `top_row`. Each icon's hit box spans its icon and label plus half the gap
 /// to each neighbour, so the grid has no dead space between icons.
-fn tap_target(fx: isize, fy: isize, top_row: usize) -> Option<usize> {
+fn tap_target(fx: isize, fy: isize, top_row: usize, count: usize) -> Option<usize> {
     let mut row = 0usize;
     while row < VISIBLE_ROWS {
         let mut col = 0usize;
@@ -248,7 +336,7 @@ fn tap_target(fx: isize, fy: isize, top_row: usize) -> Option<usize> {
                 && fy < y + CELL_H + GAP_Y / 2
             {
                 let idx = (top_row + row) * COLS + col;
-                return if idx < ICON_COUNT { Some(idx) } else { None };
+                return if idx < count { Some(idx) } else { None };
             }
             col += 1;
         }
@@ -257,47 +345,55 @@ fn tap_target(fx: isize, fy: isize, top_row: usize) -> Option<usize> {
     None
 }
 
-/// The program an icon launches and its NUL-terminated argv. gbc-menu is a
-/// `#!/bin/sh` script, which the kernel runs by its interpreter.
-fn app_command(idx: usize) -> Option<(&'static str, &'static [&'static [u8]])> {
-    match ICON_LABELS[idx] {
-        "FILES" => Some(("/bin/files", &[b"files\0"])),
-        "GBC" => Some(("/bin/gbc-menu", &[b"gbc-menu\0"])),
-        _ => None,
-    }
-}
-
-/// Taps the haptic and runs `path` through `Glass::run`, which waits for it
-/// and takes the glass back before the caller redraws.
-fn run_app(glass: &mut Glass, path: &str, args: &[&[u8]]) {
+/// Taps the haptic and runs a desktop entry's `Exec` line through
+/// `Glass::run`, which waits for the program and takes the glass back before
+/// the caller redraws. The Launcher passes no file, so file field codes drop
+/// out; a program named without a slash is looked up in /bin.
+fn run_app(glass: &mut Glass, exec: &str) {
     let haptic_fd = open("/dev/haptic0", O_RDONLY) as i32;
     if haptic_fd >= 0 {
         let _ = ioctl(haptic_fd, HAPTIC_IOC_TAP, 0);
         close(haptic_fd);
     }
-    let mut argv = [core::ptr::null::<u8>(); 4];
-    let mut k = 0usize;
-    while k < args.len() && k + 1 < argv.len() {
-        argv[k] = args[k].as_ptr();
-        k += 1;
+    let mut buf = [0u8; 256];
+    let mut starts = [0usize; 16];
+    let n = match xdg::expand_exec(exec, "", &mut buf, &mut starts) {
+        Some(n) if n > 0 => n,
+        _ => {
+            out("launcher: bad Exec line: ");
+            out(exec);
+            out("\n");
+            return;
+        }
+    };
+    let mut argv = [core::ptr::null::<u8>(); 17];
+    for k in 0..n {
+        argv[k] = buf[starts[k]..].as_ptr();
     }
-    if glass.run(path, argv.as_ptr()) < 0 {
+    let prog_len = buf[starts[0]..].iter().position(|&c| c == 0).unwrap_or(0);
+    let prog = core::str::from_utf8(&buf[starts[0]..starts[0] + prog_len]).unwrap_or("");
+    let mut path = String::new();
+    if !prog.contains('/') {
+        path.push_str("/bin/");
+    }
+    path.push_str(prog);
+    if glass.run(&path, argv.as_ptr()) < 0 {
         out("launcher: cannot start ");
-        out(path);
+        out(&path);
         out("\n");
     }
 }
 
-fn clamp_top_row(row: usize) -> usize {
-    if row > MAX_TOP_ROW { MAX_TOP_ROW } else { row }
+fn clamp_top_row(row: usize, apps: &[App]) -> usize {
+    row.min(max_top_row(apps))
 }
 
-fn next_page(top_row: usize) -> usize {
+fn next_page(top_row: usize, apps: &[App]) -> usize {
     let page = top_row / VISIBLE_ROWS;
-    if page + 1 < PAGE_COUNT {
-        (page + 1) * VISIBLE_ROWS
+    if page + 1 < page_count(apps) {
+        clamp_top_row((page + 1) * VISIBLE_ROWS, apps)
     } else {
-        page * VISIBLE_ROWS
+        top_row
     }
 }
 
@@ -324,10 +420,9 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
         return 1;
     }
 
-    let mut icon_pixels = vec![0u8; ICON_PIXEL_BYTES * ICON_COUNT];
-    if !decompress_icons(&mut icon_pixels, &ICON_DATA_LZSS) {
-        out("launcher: icon data decode failed\n");
-        return 1;
+    let apps = load_apps();
+    if apps.is_empty() {
+        out("launcher: no applications in /usr/share/applications\n");
     }
 
     // Join seat0 as its foreground group, as a display server acquires its
@@ -341,7 +436,7 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
     };
 
     let mut top_row = 0usize;
-    render(&mut fb, &icon_pixels, top_row);
+    render(&mut fb, &apps, top_row);
 
     let mut quit = false;
     while !quit {
@@ -349,18 +444,18 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
         while let Some(input) = glass.next() {
             let target = match input {
                 Input::Key(KEY_UP) => top_row.saturating_sub(1),
-                Input::Key(KEY_DOWN) => clamp_top_row(top_row + 1),
+                Input::Key(KEY_DOWN) => clamp_top_row(top_row + 1, &apps),
                 Input::Key(KEY_PAGEUP) => previous_page(top_row),
-                Input::Key(KEY_PAGEDOWN) => next_page(top_row),
+                Input::Key(KEY_PAGEDOWN) => next_page(top_row, &apps),
                 Input::Key(KEY_ESC) => {
                     quit = true;
                     break;
                 }
                 Input::Tap(fx, fy) => {
-                    if let Some((path, args)) =
-                        tap_target(fx as isize, fy as isize, top_row).and_then(app_command)
-                    {
-                        run_app(&mut glass, path, args);
+                    let exec = tap_target(fx as isize, fy as isize, top_row, apps.len())
+                        .and_then(|k| apps[k].exec.as_deref());
+                    if let Some(exec) = exec {
+                        run_app(&mut glass, exec);
                         changed = true;
                         break;
                     }
@@ -374,7 +469,7 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
             }
         }
         if changed {
-            render(&mut fb, &icon_pixels, top_row);
+            render(&mut fb, &apps, top_row);
         }
         glass.wait(500);
     }

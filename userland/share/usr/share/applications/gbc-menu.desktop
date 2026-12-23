@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=GBC
+Comment=Choose a Game Boy ROM and play it
+Exec=gbc-menu
+Icon=device-gamepad-2

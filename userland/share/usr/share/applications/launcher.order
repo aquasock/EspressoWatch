@@ -1,0 +1,39 @@
+# The Launcher's grid order: one desktop-file id per line, nine to a page.
+# Override in /etc/xdg/launcher.order, which the image never writes. Apps not
+# listed follow, sorted by name.
+files.desktop
+gbc-menu.desktop
+clock.desktop
+music.desktop
+notes.desktop
+console.desktop
+config.desktop
+calc.desktop
+date.desktop
+weather.desktop
+camera.desktop
+radio.desktop
+timer.desktop
+photos.desktop
+mail.desktop
+maps.desktop
+web.desktop
+video.desktop
+voice.desktop
+alarm.desktop
+light.desktop
+battery.desktop
+wifi.desktop
+ble.desktop
+gps.desktop
+health.desktop
+steps.desktop
+games.desktop
+news.desktop
+readme.desktop
+system.desktop
+storage.desktop
+network.desktop
+radar.desktop
+lock.desktop
+about.desktop
