@@ -702,10 +702,12 @@ impl Gnuboy {
             let idx = base + (self.ioregs[ps] & 0x3F) as usize;
             self.pal[idx] = b;
             self.lcd_pal_dirty();
-            self.ioregs[ps + 1] = b;
             if self.ioregs[ps] & 0x80 != 0 {
                 self.ioregs[ps] = (self.ioregs[ps] + 1) & 0xBF;
             }
+            // Reading the data register returns palette memory at the index
+            // now selected, which after an auto-increment is the next byte.
+            self.ioregs[ps + 1] = self.pal[base + (self.ioregs[ps] & 0x3F) as usize];
         }
     }
 

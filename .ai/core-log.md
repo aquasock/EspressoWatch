@@ -873,3 +873,36 @@ The next work is the operator's choice among profiling further games that show e
 - User Test: PASS
 
 ---
+
+## 23 COMMIT Unreleased 2026-12-22T23:07:08-07:00
+
+#### Coming From:
+
+Unreleased d3d26af
+
+#### Purpose:
+
+Fix the flickering fades and wrong colours in Alice in Wonderland's Game Boy Color intro.
+
+#### Outcome:
+
+Dumping the intro on the host and comparing it frame by frame with gambatte-libretro, built from source as a reference, showed our core's fades flashing through unrelated colours and the title screen left with wrong colours, while gambatte darkened smoothly. The game fades by reading its colours back through BCPD, and `vendor/gnuboy/src/hw.rs` `pal_write` left the byte just written as the BCPD and OCPD read value even after an auto-increment moved the index, where hardware returns palette memory at the new index (DEV-024). The read value now follows the selected index, and the new `palette_readback` case in `tools/tests/gnuboy_host/main.rs`, run by `tools/tests/gnuboy_core_tests.py`, checks reads after an auto-incrementing write, a plain write and a reselect for both palettes; it fails on the previous core. Over 1,800 intro frames against gambatte, the average pixel mismatch fell from 19.4% to 1.8% and the frames more than 5% off from 1,132 to 100, the remainder being animation steps a frame apart. Across the 543 GBC images on the card over 900 frames, only Alice in Wonderland, Little Nicky, and Pooh and Tigger's Hunny Safari changed, and both of the others moved closer to gambatte, Pooh from 16.2% to 5.5% and Little Nicky from 4.5% to 4.2%. The core does not model the mode-3 palette lockout, and nothing found so far depends on it. The release build was clean with gbc text at 48,041 of 49,152 bytes, the host suite passed 735 of 735 across 28 harnesses, and image `/tmp/eswatch_palrb1.img` (3,071,744 bytes, sha256 `ed39dfee89006a7022ad52d145e34fe7200bde687f12e96d8084df60443bb8e2`) was flashed with the hash verified. On the watch 600 Alice frames ran in 10.18 s at `emu_avg_us` 10,989 with one frame over budget, and 600 Zelda DX frames in 10.19 s at 12,361 with none. The operator played the Alice intro and another game and reported `works perfect. pass`. DEV-024 and README were added or updated, and the core-syntax audit of the changed `.ai/` files passed.
+
+#### Next Steps:
+
+The next work is the operator's choice among checking whether the differences left from gambatte in Pooh and Tigger's Hunny Safari and Little Nicky are visible, profiling further games that show emulation issues, wiring further apps as desktop entries, Files touch row selection and the carried items: the `units.state.tmp` rename and `systemctl`'s direct-path stale pid file, hp_stone slow frames and audio drops, the 120 MHz memory test, the 300-boot soak and the README's untested rnsh items.
+
+#### Files Modified:
+
+- README.md
+- tools/tests/gnuboy_core_tests.py
+- tools/tests/gnuboy_host/main.rs
+- vendor/gnuboy/src/hw.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

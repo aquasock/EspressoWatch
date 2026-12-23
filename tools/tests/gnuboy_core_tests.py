@@ -99,6 +99,9 @@ class TestGnuboyCore(unittest.TestCase):
     def test_raster_palette_lands_on_its_row(self):
         self.run_case("raster_palette")
 
+    def test_palette_readback_follows_the_index(self):
+        self.run_case("palette_readback")
+
 
 if __name__ == "__main__":
     unittest.main()

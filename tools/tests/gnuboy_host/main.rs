@@ -1395,6 +1395,54 @@ fn raster_palette() -> u32 {
     failed
 }
 
+/// Reading BCPD or OCPD returns palette memory at the index BCPS or OCPS
+/// selects, so after an auto-incrementing write it is the next byte, not the
+/// one written; games that fade by reading colours back rely on this. The
+/// program records its reads in cartridge RAM with the LCD off.
+fn palette_readback() -> u32 {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x143] = 0x80; // CGB
+    rom[0x147] = 0x03; // MBC1, RAM, battery
+    rom[0x149] = 0x02; // 8 KiB
+    let ldh = |c: &mut Vec<u8>, reg: u8, v: u8| c.extend([0x3E, v, 0xE0, reg]);
+    let mut prog = Vec::new();
+    prog.extend([0x3E, 0x0A, 0xEA, 0x00, 0x00]); // enable RAM
+    ldh(&mut prog, 0x40, 0x00); // LCD off
+    let mut out = 0xA000u16;
+    for (index, data) in [(0x68u8, 0x69u8), (0x6A, 0x6B)] {
+        ldh(&mut prog, index, 0x80); // colour 0, auto-increment
+        for v in [0x12, 0x34, 0x56] {
+            ldh(&mut prog, data, v);
+        }
+        ldh(&mut prog, index, 0x80);
+        ldh(&mut prog, data, 0xAA); // byte 0, index moves to byte 1
+        prog.extend([0xF0, data, 0xEA, out as u8, (out >> 8) as u8]); // read -> RAM
+        ldh(&mut prog, index, 0x02); // byte 2, no increment
+        ldh(&mut prog, data, 0x77);
+        prog.extend([0xF0, data, 0xEA, (out + 1) as u8, ((out + 1) >> 8) as u8]);
+        ldh(&mut prog, index, 0x00); // back to byte 0
+        prog.extend([0xF0, data, 0xEA, (out + 2) as u8, ((out + 2) >> 8) as u8]);
+        out += 3;
+    }
+    prog.extend([0x18, 0xFE]);
+    rom[0x150..0x150 + prog.len()].copy_from_slice(&prog);
+    let mut gb = boot(rom);
+    for _ in 0..2 {
+        gb.run_frame(false);
+    }
+    let want = [0x34, 0x77, 0xAA];
+    let mut failed = 0;
+    for (k, name) in ["BCPD", "OCPD"].iter().enumerate() {
+        let got = &gb.sram()[k * 3..k * 3 + 3];
+        if got != want {
+            failed += 1;
+            eprintln!("palette readback {name}: after increment, plain write, reselect = {got:02x?}, want {want:02x?}");
+        }
+    }
+    failed
+}
+
 /// Row colours of a program that reads STAT and LY and writes background
 /// colour 0 in a tight loop, so reads and writes land at every point of a
 /// line, including the instruction in which a line is drawn. The result is
@@ -1453,6 +1501,7 @@ fn main() {
         "rtc" => std::process::exit((rtc() != 0) as i32),
         "savestate" => std::process::exit((savestate() != 0) as i32),
         "raster_palette" => std::process::exit((raster_palette() != 0) as i32),
+        "palette_readback" => std::process::exit((palette_readback() != 0) as i32),
         _ => {}
     }
     let mut failed = 0;
