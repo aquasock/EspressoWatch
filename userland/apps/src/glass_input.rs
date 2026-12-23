@@ -1,7 +1,7 @@
 //! The glass as a graphics program sees it: ask `/dev/glass` for graphics with
 //! a margin layout, read input from `/dev/input/event0`.
 //!
-//! Shared by the Launcher, Files and gbc through `#[path]`. The layout wire format
+//! Shared by the Launcher, Files, gbc and bluetooth through `#[path]`. The layout wire format
 //! matches the kernel's `margins_geom::Layout`; key codes and event types are
 //! Linux's (`input-event-codes.h`).
 
@@ -19,6 +19,7 @@ pub const EV_SYN: u16 = 0x00;
 pub const EV_KEY: u16 = 0x01;
 pub const EV_ABS: u16 = 0x03;
 pub const SYN_REPORT: u16 = 0;
+pub const SYN_DROPPED: u16 = 3;
 pub const ABS_X: u16 = 0x00;
 pub const ABS_Y: u16 = 0x01;
 pub const BTN_TOUCH: u16 = 0x14a;
@@ -115,6 +116,18 @@ pub enum Input {
     Tap(i32, i32),
 }
 
+/// One thing the user did, with the whole touch gesture reported.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// A key pressed (releases are not reported).
+    Key(u16),
+    Down(i32, i32),
+    Move(i32, i32),
+    Up(i32, i32),
+    /// The kernel dropped events; any gesture in progress is void.
+    Cancel,
+}
+
 pub struct Glass {
     glass_fd: i32,
     ev_fd: i32,
@@ -122,6 +135,7 @@ pub struct Glass {
     y: i32,
     touch: bool,
     was_touch: bool,
+    moved: bool,
 }
 
 impl Glass {
@@ -153,6 +167,7 @@ impl Glass {
             y: 0,
             touch: false,
             was_touch: false,
+            moved: false,
         })
     }
 
@@ -188,6 +203,7 @@ impl Glass {
         let _ = ioctl(self.glass_fd, GLASS_GRAPHICS, 1);
         while self.next().is_some() {}
         self.touch = false;
+        self.was_touch = false;
     }
 
     /// Runs `path` with the NULL-terminated `argv` as a child, waits for it,
@@ -215,6 +231,17 @@ impl Glass {
 
     /// The next key press or tap, or `None` once the queue is empty.
     pub fn next(&mut self) -> Option<Input> {
+        loop {
+            match self.next_event()? {
+                Event::Key(c) => return Some(Input::Key(c)),
+                Event::Down(x, y) => return Some(Input::Tap(x, y)),
+                _ => {}
+            }
+        }
+    }
+
+    /// The next key press or touch event, or `None` once the queue is empty.
+    pub fn next_event(&mut self) -> Option<Event> {
         let mut ev = [0u8; 16];
         loop {
             if read(self.ev_fd, &mut ev) != 16 {
@@ -225,14 +252,30 @@ impl Glass {
             let value = i32::from_le_bytes([ev[12], ev[13], ev[14], ev[15]]);
             match (kind, code) {
                 (EV_KEY, BTN_TOUCH) => self.touch = value != 0,
-                (EV_KEY, c) if value == 1 => return Some(Input::Key(c)),
-                (EV_ABS, ABS_X) => self.x = value,
-                (EV_ABS, ABS_Y) => self.y = value,
+                (EV_KEY, c) if value == 1 => return Some(Event::Key(c)),
+                (EV_ABS, ABS_X) => {
+                    self.x = value;
+                    self.moved = true;
+                }
+                (EV_ABS, ABS_Y) => {
+                    self.y = value;
+                    self.moved = true;
+                }
+                (EV_SYN, SYN_DROPPED) => {
+                    self.touch = false;
+                    self.was_touch = false;
+                    return Some(Event::Cancel);
+                }
                 (EV_SYN, SYN_REPORT) => {
-                    let landed = self.touch && !self.was_touch;
+                    let was = self.was_touch;
+                    let moved = self.moved;
                     self.was_touch = self.touch;
-                    if landed {
-                        return Some(Input::Tap(self.x, self.y));
+                    self.moved = false;
+                    match (was, self.touch) {
+                        (false, true) => return Some(Event::Down(self.x, self.y)),
+                        (true, false) => return Some(Event::Up(self.x, self.y)),
+                        (true, true) if moved => return Some(Event::Move(self.x, self.y)),
+                        _ => {}
                     }
                 }
                 _ => {}

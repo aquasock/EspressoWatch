@@ -44,7 +44,8 @@ the foreground process group of the seat0 session, the way a terminal does.
 | Raw multi-touch, if needed | `TOUCH_IOC_POINTS` (0x4904) on `/dev/touch0`: both fingers in panel coordinates |
 | Park the network, if needed | `WLAN_PARK` (8) on `/dev/wlan0`: Wi-Fi, the network stack, Reticulum, GNSS and the status strip stand down until release or exit. BLE stays up. |
 
-`userland/apps/src/glass_input.rs` wraps these for the Launcher, Files and gbc.
+`userland/apps/src/glass_input.rs` wraps these for the Launcher, Files, gbc and
+bluetooth.
 
 ## How the pieces connect
 
@@ -106,6 +107,17 @@ The Launcher reads the same desktop entries as `xdg-open`:
 
 Adding an app to the grid takes a desktop file and an icon; the Launcher's code
 does not change. `systemctl restart launcher` from a root console rereads them.
+
+## Widgets
+
+`userland/apps/src/ui.rs` is a small immediate-mode widget module for settings
+apps: header, button, switch, scrolling list and confirm dialog, in the look of
+Files. A program describes its screen in one function. That function runs once
+per touch event, to find out what was pressed, and once more to draw. Widgets
+mark the rows they changed, and only those are drawn and sent to the panel.
+Buttons fire on release and cancel if the finger slides off. Drawing goes
+through the one-method `Canvas` trait, so `tools/tests/ui_tests.py` runs the
+same code against memory. `bluetooth` is the first program to use it.
 
 ## Programs, scripts and the environment
 

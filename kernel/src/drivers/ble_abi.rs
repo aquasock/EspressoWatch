@@ -156,6 +156,19 @@ impl SeenRecord {
     }
 }
 
+/// Which slot of a full seen list a new advertiser called something should take:
+/// the weakest device without a name, or `None` when every slot has one.
+/// `slots` gives each slot's name length and signal strength.
+pub fn slot_to_replace(slots: &[(u8, i8)]) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for (i, &(name_len, rssi)) in slots.iter().enumerate() {
+        if name_len == 0 && best.map_or(true, |b| rssi < slots[b].1) {
+            best = Some(i);
+        }
+    }
+    best
+}
+
 /// Writes `addr` (least significant octet first) as `AA:BB:CC:DD:EE:FF`, most
 /// significant first, the way Bluetooth addresses are read.
 pub fn format_addr(addr: &[u8; 6], out: &mut [u8; 17]) {

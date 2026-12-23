@@ -222,7 +222,7 @@ pub fn poll() -> usize {
         // silently dropped a transition; the state is re-read after anything
         // that can change it.
         let after = *STEP.lock();
-        if after == Step::Idle || after == Step::WatchWait {
+        if (after == Step::Idle || after == Step::WatchWait) && !esp_wifi::ble::have_hci_read_data() {
             return 0;
         }
     }
@@ -234,7 +234,11 @@ pub fn poll() -> usize {
     // read, so ATT notifications were never delivered while the link looked
     // healthy. The handle, not the scan state, decides whether there is traffic
     // to collect.
-    if step == Step::Idle && handle().is_none() {
+    //
+    // Data already waiting is always read. After `disconnect` there is no handle
+    // and the step is Idle, but the Disconnection Complete is still to come; left
+    // unread it was collected by the next scan instead, whose steps it reset.
+    if step == Step::Idle && handle().is_none() && !esp_wifi::ble::have_hci_read_data() {
         return 0;
     }
 
@@ -1372,13 +1376,29 @@ fn note_peer(addr: [u8; 6], rssi: i8, data: &[u8]) {
             }
         }
     }
-    if let Some(i) = free {
-        let mut name = [0u8; 20];
-        let mut name_len = 0usize;
-        if let Some(n) = adv_name(data) {
-            name_len = core::cmp::min(n.len(), name.len());
-            name[..name_len].copy_from_slice(&n[..name_len]);
+    let mut name = [0u8; 20];
+    let mut name_len = 0usize;
+    if let Some(n) = adv_name(data) {
+        name_len = core::cmp::min(n.len(), name.len());
+        name[..name_len].copy_from_slice(&n[..name_len]);
+    }
+    // A full list makes room for a device with a name: passing phones and
+    // trackers advertise without one and would otherwise hold every slot. The
+    // remembered keyboard also reconnects without a name, so it both displaces
+    // others and is never displaced.
+    let known = *KNOWN_KBD.lock();
+    if free.is_none() && (name_len != 0 || known == Some(addr)) {
+        let mut slots = [(1u8, 0i8); SEEN_MAX];
+        for (slot, s) in slots.iter_mut().zip(seen.iter()) {
+            if let Some(s) = s {
+                if known != Some(s.addr) {
+                    *slot = (s.name_len as u8, s.rssi);
+                }
+            }
         }
+        free = crate::drivers::ble_abi::slot_to_replace(&slots);
+    }
+    if let Some(i) = free {
         // Print the first handful of distinct names seen after boot, so the boot
         // window can be asked directly whether the keyboard was advertising at
         // all rather than inferred from a match count of zero.
@@ -1396,6 +1416,11 @@ fn note_peer(addr: [u8; 6], rssi: i8, data: &[u8]) {
         seen[i] = Some(Seen { addr, rssi, name, name_len });
         SEEN_COUNT.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Empties the seen list, so a scan the user asks for shows what is here now.
+pub fn clear_seen() {
+    *SEEN.lock() = [const { None }; SEEN_MAX];
 }
 
 /// Address of the nth remembered advertiser, if present.

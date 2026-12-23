@@ -43,7 +43,7 @@ const APPS: &[&str] = &[
     "findmnt", "mountpoint", "lsblk", "lslocks", "uuidgen", "ss",
     "gzip", "awk",
     "sdprobe", "sdread", "button", "lcd", "led", "haptic", "touchpad", "gbc", "launcher",
-    "xdg-open",
+    "xdg-open", "bluetooth",
 ];
 
 // Every binary links at the same address and the loader relocates it into whatever

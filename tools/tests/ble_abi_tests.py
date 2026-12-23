@@ -4,7 +4,7 @@
 Compiles `kernel/src/drivers/ble_abi.rs` with the host `rustc` and runs cases
 that pin the `BLE_INFO` and `BLE_SEEN_LIST` layouts byte for byte, check that
 decoding refuses short, out-of-range and other-version records, and check the
-address formatting.
+address formatting and the choice of slot to reuse.
 Needs a host rustc; skipped without one.
 """
 from __future__ import annotations
@@ -56,6 +56,10 @@ class TestBleAbi(unittest.TestCase):
 
     def test_addr(self):
         self.run_case("addr")
+
+    def test_replace(self):
+        self.run_case("replace")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

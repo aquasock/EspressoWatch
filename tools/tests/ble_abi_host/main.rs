@@ -67,12 +67,20 @@ fn case_addr() {
     assert_eq!(&t, b"80:7F:B0:0A:01:00");
 }
 
+fn case_replace() {
+    assert_eq!(slot_to_replace(&[(0, -50), (0, -90), (4, -99), (0, -90)]), Some(1), "weakest nameless");
+    assert_eq!(slot_to_replace(&[(4, -99), (0, -40)]), Some(1), "names are kept");
+    assert_eq!(slot_to_replace(&[(4, -99), (1, -98)]), None);
+    assert_eq!(slot_to_replace(&[]), None);
+}
+
 fn main() {
     let case = std::env::args().nth(1).unwrap_or_default();
     match case.as_str() {
         "info" => case_info(),
         "seen" => case_seen(),
         "addr" => case_addr(),
+        "replace" => case_replace(),
         _ => {
             eprintln!("unknown case {case}");
             std::process::exit(2);

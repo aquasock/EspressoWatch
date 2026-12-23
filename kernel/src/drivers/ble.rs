@@ -288,6 +288,7 @@ impl crate::vfs::devfs::Device for BleDevice {
                 Ok(0)
             }
             BLE_SCAN_START => {
+                crate::drivers::ble_hci::clear_seen();
                 request_scan(true);
                 Ok(0)
             }
