@@ -684,7 +684,42 @@ impl Gnuboy {
         }
     }
 
+    /// Whether reading I/O register `reg` must first bring the hardware up
+    /// to the current instruction. Between scheduled events only the divider
+    /// and the timer counter move; every other register changes at an event.
+    #[inline(always)]
+    fn io_needs_sync(&self, reg: u8) -> bool {
+        self.hw_pending >= self.hw_event || reg == RI_DIV as u8 || reg == RI_TIMA as u8
+    }
+
+    /// A write to a CGB palette index or data register.
+    fn pal_write(&mut self, r: usize, b: u8) {
+        let (ps, base) = if r <= RI_BCPD { (RI_BCPS, 0) } else { (RI_OCPS, 64) };
+        if r == ps {
+            self.ioregs[ps] = b & 0xBF;
+            self.ioregs[ps + 1] = self.pal[base + (b & 0x3F) as usize];
+        } else {
+            let idx = base + (self.ioregs[ps] & 0x3F) as usize;
+            self.pal[idx] = b;
+            self.lcd_pal_dirty();
+            self.ioregs[ps + 1] = b;
+            if self.ioregs[ps] & 0x80 != 0 {
+                self.ioregs[ps] = (self.ioregs[ps] + 1) & 0xBF;
+            }
+        }
+    }
+
     fn hw_write_reg(&mut self, cpu: &mut crate::Cpu, a: u16, b: u8) {
+        let r = (a & 0xFF) as usize;
+        // Palette writes change nothing the scheduler tracks; with no event
+        // due they apply directly, as a later sync renders the same lines.
+        if (r == RI_BCPS || r == RI_BCPD || r == RI_OCPS || r == RI_OCPD)
+            && self.hw_pending < self.hw_event
+            && self.is_cgb()
+        {
+            self.pal_write(r, b);
+            return;
+        }
         // Register writes take effect in the instruction's last machine
         // cycle, so first bring the hardware up to that point.
         self.hw_sync(cpu, self.hw_pending);
@@ -778,37 +813,7 @@ impl Gnuboy {
                                     self.ioregs[r] = b;
                                 }
                                 RI_HDMA5 => self.hw_hdma(cpu, b),
-                                RI_BCPS => {
-                                    self.ioregs[RI_BCPS] = b & 0xBF;
-                                    self.ioregs[RI_BCPD] =
-                                        self.pal[(b & 0x3F) as usize];
-                                }
-                                RI_BCPD => {
-                                    let idx = (self.ioregs[RI_BCPS] & 0x3F) as usize;
-                                    self.pal[idx] = b;
-                                    self.lcd_pal_dirty();
-                                    self.ioregs[RI_BCPD] = b;
-                                    if self.ioregs[RI_BCPS] & 0x80 != 0 {
-                                        self.ioregs[RI_BCPS] =
-                                            (self.ioregs[RI_BCPS] + 1) & 0xBF;
-                                    }
-                                }
-                                RI_OCPS => {
-                                    self.ioregs[RI_OCPS] = b & 0xBF;
-                                    self.ioregs[RI_OCPD] =
-                                        self.pal[64 + (b & 0x3F) as usize];
-                                }
-                                RI_OCPD => {
-                                    let idx = 64
-                                        + (self.ioregs[RI_OCPS] & 0x3F) as usize;
-                                    self.pal[idx] = b;
-                                    self.lcd_pal_dirty();
-                                    self.ioregs[RI_OCPD] = b;
-                                    if self.ioregs[RI_OCPS] & 0x80 != 0 {
-                                        self.ioregs[RI_OCPS] =
-                                            (self.ioregs[RI_OCPS] + 1) & 0xBF;
-                                    }
-                                }
+                                RI_BCPS | RI_BCPD | RI_OCPS | RI_OCPD => self.pal_write(r, b),
                                 RI_SVBK => {
                                     self.ioregs[r] = b | 0xF8;
                                     self.hw_updatemap();
@@ -828,7 +833,7 @@ impl Gnuboy {
         if reg >= 0x10 && reg <= 0x3F {
             return self.sound_read(cpu, reg);
         }
-        if reg < 0x80 {
+        if reg < 0x80 && self.io_needs_sync(reg) {
             self.hw_sync(cpu, self.hw_pending);
         }
         self.ioregs[reg as usize]
@@ -858,7 +863,9 @@ impl Gnuboy {
             if a >= 0xFF10 && a <= 0xFF3F {
                 return self.sound_read(cpu, (a & 0xFF) as u8);
             }
-            self.hw_sync(cpu, self.hw_pending);
+            if self.io_needs_sync((a & 0xFF) as u8) {
+                self.hw_sync(cpu, self.hw_pending);
+            }
             return self.ioregs[(a & 0xFF) as usize];
         }
         match a & 0xE000 {

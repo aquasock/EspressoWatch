@@ -840,3 +840,36 @@ Steps 1 to 5 of the architecture plan are complete, and the next work is the ope
 - User Test: PASS
 
 ---
+
+## 22 COMMIT Unreleased 2026-12-22T22:47:11-07:00
+
+#### Coming From:
+
+Unreleased 2893c1d
+
+#### Purpose:
+
+Bring Aladdin's Game Boy Color intro to full speed by skipping hardware syncs that cannot change the result.
+
+#### Outcome:
+
+Profiling the 1,800-frame Aladdin intro on the watch gave `emu_avg_us` 18,512 with 1,626 frames over budget, 35.5 s against 30.1 s at full speed. Host counters traced this to a raster loop that, on about 110 lines a frame, waits on STAT and writes 32 bytes to BCPD, for about 1,900 STAT reads, 3,571 palette writes and 6,845 hardware syncs a frame, against about 900 syncs for Zelda DX and Harry Potter and the Sorcerer's Stone. `vendor/gnuboy/src/hw.rs` now syncs on a register read only when an event is due or the register is DIV or TIMA (`io_needs_sync`); sound register reads and other writes still sync. CGB palette index and data writes apply directly through `pal_write` when no event is due, since no line is rendered before the next event. An incremental palette conversion was also tried on the host and dropped, because it was slower than this change alone. The new `raster_palette` case in `tools/tests/gnuboy_host/main.rs`, run by `tools/tests/gnuboy_core_tests.py`, checks a per-line palette effect, and pins to the earlier core's hashes a loop that reads STAT and LY and writes the palette at every point of a line in both CPU speeds; two deliberately broken versions of the change failed it. On the host, frame and audio hashes matched the previous core over 3,000 scripted frames each of Aladdin, Zelda DX and Harry Potter and the Sorcerer's Stone, and 1,500 frames each of 14 other games. Aladdin ran 22 to 24% faster on the host and the others were unchanged. The release build was clean, with gbc text at 48,029 of 49,152 bytes, and the host suite passed 734 of 734 across 28 harnesses. Image `/tmp/eswatch_raster1.img` (3,071,744 bytes, sha256 `6b441e1cb08b82c2785c45706dc9c37892577268087b2ac211656c8e8a142d3a`) was flashed with the hash verified. On the watch, 1,800 Aladdin frames then measured `emu_avg_us` 15,231 with 417 over budget in 30.27 s, which is full speed. In an A/B against the previous image, Zelda DX measured 10,896 against 10,932 us and Harry Potter and the Sorcerer's Stone 11,807 against 11,857 us. The operator played Aladdin's intro and another game and reported `works perfect. pass`. DEV-022 and README were updated, and the core-syntax audit of the changed `.ai/` files passed.
+
+#### Next Steps:
+
+The next work is the operator's choice among profiling further games that show emulation issues or slowdowns, wiring further apps as desktop entries, Files touch row selection and the carried items: the `units.state.tmp` rename and `systemctl`'s direct-path stale pid file, hp_stone slow frames and audio drops, the 120 MHz memory test, the 300-boot soak and the README's untested rnsh items.
+
+#### Files Modified:
+
+- README.md
+- tools/tests/gnuboy_core_tests.py
+- tools/tests/gnuboy_host/main.rs
+- vendor/gnuboy/src/hw.rs
+
+#### Status:
+
+- Build: PASS
+- Deployment: PASS
+- User Test: PASS
+
+---

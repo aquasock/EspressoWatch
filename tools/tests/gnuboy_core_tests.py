@@ -96,6 +96,9 @@ class TestGnuboyCore(unittest.TestCase):
     def test_savestate(self):
         self.run_case("savestate")
 
+    def test_raster_palette_lands_on_its_row(self):
+        self.run_case("raster_palette")
+
 
 if __name__ == "__main__":
     unittest.main()

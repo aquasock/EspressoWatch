@@ -1343,6 +1343,98 @@ fn savestate() -> u32 {
     failed
 }
 
+/// `palette_race` results from the core before the catch-up could be skipped.
+const RACE_NORMAL: u64 = 0x85641d9df9ccf49f;
+const RACE_DOUBLE: u64 = 0x419f4cdddf665584;
+
+/// A raster palette effect, as Aladdin's intro does it: the program waits on
+/// STAT for each HBlank and then writes background colour 0 through BCPS/BCPD,
+/// so every row must show the colour written in the HBlank before it. STAT
+/// reads and palette writes between hardware events skip the catch-up, which
+/// must not move a write onto the wrong row.
+fn raster_palette() -> u32 {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x143] = 0x80; // CGB
+    let prog: &[u8] = &[
+        0x21, 0x41, 0xFF, // LD HL,0xFF41 (STAT)
+        0x7E, 0xE6, 0x03, 0x28, 0xFB, // 0x153: LD A,(HL); AND 3; JR Z,-5 (leave HBlank)
+        0x7E, 0xE6, 0x03, 0x20, 0xFB, // 0x158: LD A,(HL); AND 3; JR NZ,-5 (wait for HBlank)
+        0xF0, 0x44, // LDH A,(LY)
+        0x47, // LD B,A
+        0x3E, 0x80, 0xE0, 0x68, // BCPS = colour 0, auto-increment
+        0x78, 0xE0, 0x69, // BCPD low = LY
+        0xAF, 0xE0, 0x69, // BCPD high = 0
+        0x18, 0xE7, // JR back to 0x153
+    ];
+    rom[0x150..0x150 + prog.len()].copy_from_slice(prog);
+    let mut gb = boot(rom);
+    for _ in 0..4 {
+        gb.run_frame(true);
+    }
+    let mut failed = 0;
+    for y in 0..144usize {
+        let v = ((y + 143) % 144) as u32; // LY in the HBlank before row y
+        let (r, g) = (v & 0x1F, (v >> 5) & 0x07);
+        let want = ((r << 11) | (g << 6)) as u16;
+        let got = gb.frame().colour(0, y);
+        if got != want {
+            failed += 1;
+            if failed < 4 {
+                eprintln!("raster palette row {y}: colour {got:#06x}, want {want:#06x}");
+            }
+        }
+    }
+    for (double_speed, want) in [(false, RACE_NORMAL), (true, RACE_DOUBLE)] {
+        let got = palette_race(double_speed);
+        if got != want {
+            failed += 1;
+            eprintln!("palette race double_speed={double_speed}: {got:#018x}, want {want:#018x}");
+        }
+    }
+    failed
+}
+
+/// Row colours of a program that reads STAT and LY and writes background
+/// colour 0 in a tight loop, so reads and writes land at every point of a
+/// line, including the instruction in which a line is drawn. The result is
+/// pinned to the core from before STAT reads and palette writes could skip
+/// the hardware catch-up; FNV-1a over four frames of row colours.
+fn palette_race(double_speed: bool) -> u64 {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x143] = 0x80; // CGB
+    let mut prog = Vec::new();
+    if double_speed {
+        prog.extend([0x3E, 0x01, 0xE0, 0x4D, 0x10, 0x00]); // KEY1 = 1; STOP
+    }
+    prog.extend([0xAF, 0xE0, 0x68, 0x06, 0x00]); // BCPS = 0, no increment; LD B,0
+    let top = 0x150 + prog.len();
+    prog.extend([
+        0xF0, 0x41, // LDH A,(STAT)
+        0x4F, // LD C,A
+        0xF0, 0x44, // LDH A,(LY)
+        0xA9, // XOR C
+        0x80, // ADD A,B
+        0xE0, 0x69, // LDH (BCPD),A
+        0x04, // INC B
+    ]);
+    let back = top as i32 - (0x150 + prog.len() as i32 + 2);
+    prog.extend([0x18, back as u8]);
+    rom[0x150..0x150 + prog.len()].copy_from_slice(&prog);
+    let mut gb = boot(rom);
+    let mut h: u64 = 0xcbf29ce484222325;
+    for _ in 0..4 {
+        gb.run_frame(true);
+        for y in 0..144 {
+            for b in gb.frame().colour(0, y).to_le_bytes() {
+                h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+            }
+        }
+    }
+    h
+}
+
 fn main() {
     let which = std::env::args().nth(1).unwrap_or_default();
     match which.as_str() {
@@ -1360,6 +1452,7 @@ fn main() {
         "battery_sram" => std::process::exit((battery_sram() != 0) as i32),
         "rtc" => std::process::exit((rtc() != 0) as i32),
         "savestate" => std::process::exit((savestate() != 0) as i32),
+        "raster_palette" => std::process::exit((raster_palette() != 0) as i32),
         _ => {}
     }
     let mut failed = 0;
